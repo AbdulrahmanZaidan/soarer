@@ -252,7 +252,12 @@ def cmd_debug(a):
         return 1
     print(f"starting {os.path.basename(dbg)} on {out} (Soarer tasks appear under their own names, "
           f"e.g. `b game.soar:12` or `rbreak Player.move`)", file=sys.stderr)
-    return subprocess.run([dbg, "--", out] + a.args if "lldb" in dbg else [dbg, "--args", out] + a.args).returncode
+    if "lldb" in dbg:
+        fmt = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                           "tools", "lldb", "soarer_lldb.py")
+        pre = ["-o", f'command script import "{fmt}"'] if os.path.exists(fmt) else []
+        return subprocess.run([dbg] + pre + ["--", out] + a.args).returncode
+    return subprocess.run([dbg, "--args", out] + a.args).returncode
 
 
 def cmd_profile(a):

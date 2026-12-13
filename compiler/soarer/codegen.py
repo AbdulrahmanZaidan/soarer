@@ -89,6 +89,7 @@ class CodeGen:
         self.md_n = 0
         self.di_files = {}
         self.di_locs = {}
+        self.di_types = {}
         self.di_cu = None
         self.di_sub_type = None
         self.globals = []
@@ -123,6 +124,171 @@ class CodeGen:
         self.mds.append(f"{name} = {text}")
         return name
 
+    def md_reserve(self):
+        """A metadata number whose text is filled in later with md_set (for recursive types)."""
+        name = self.md("!{}")
+        self._md_index = getattr(self, "_md_index", {})
+        self._md_index[name] = len(self.mds) - 1
+        return name
+
+    def md_set(self, name, text):
+        self.mds[self._md_index[name]] = f"{name} = {text}"
+
+    # ---------------------------------------------------------------- debug info: types
+    def di_basic(self, name, bits, enc):
+        key = ("basic", name)
+        if key not in self.di_types:
+            self.di_types[key] = self.md(f'!DIBasicType(name: "{name}", size: {bits}, encoding: {enc})')
+        return self.di_types[key]
+
+    def di_ptr(self, base):
+        b = base if base is not None else "null"
+        return self.md(f"!DIDerivedType(tag: DW_TAG_pointer_type, baseType: {b}, size: 64)")
+
+    def di_struct(self, name, size, members, ident=None, node=None):
+        """members: [(name, di_type, offset_bytes, size_bytes)]"""
+        node = node or self.md_reserve()
+        els = []
+        for mname, mt, off, msz in members:
+            if mt is None:
+                continue
+            els.append(self.md(f'!DIDerivedType(tag: DW_TAG_member, name: "{mname}", scope: {node}, '
+                               f'baseType: {mt}, size: {msz * 8}, offset: {off * 8})'))
+        el = self.md("!{" + ", ".join(els) + "}")
+        idf = f', identifier: "{ident}"' if ident else ""
+        self.md_set(node, f'!DICompositeType(tag: DW_TAG_structure_type, name: "{name}", size: {size * 8}, '
+                          f'elements: {el}{idf})')
+        return node
+
+    def di_fields(self, tys, start=0):
+        """byte offsets of consecutive fields laid out like an LLVM struct, from `start`"""
+        offs, off = [], start
+        for t in tys:
+            sz, al = self.layout.size_align(t)
+            off = (off + al - 1) // al * al
+            offs.append((off, sz))
+            off += sz
+        return offs
+
+    def di_type(self, t):
+        """DWARF type for a Soarer type, or None when it is not described."""
+        t = resolve(t)
+        try:
+            key = zonk(t).key()
+        except Exception:
+            return None
+        if key in self.di_types:
+            return self.di_types[key]
+        r = None
+        if isinstance(t, Prim):
+            if t is VOID or t is NEVER:
+                return None
+            if t is BOOL:
+                r = self.di_basic("bool", 8, "DW_ATE_boolean")
+            elif t is CHAR:
+                r = self.di_basic("char", 32, "DW_ATE_UTF")
+            elif t is CSTR:
+                r = self.di_ptr(self.di_basic("u8", 8, "DW_ATE_unsigned_char"))
+            elif t.kind == "float":
+                r = self.di_basic(str(t), t.bits, "DW_ATE_float")
+            else:
+                signed = str(t).startswith("i") or str(t) == "int"
+                r = self.di_basic(str(t), t.bits, "DW_ATE_signed" if signed else "DW_ATE_unsigned")
+        elif isinstance(t, StrT):
+            # { refs, drop, len, bytes... }: the lldb formatter shows the text
+            node = self.md_reserve()
+            self.di_types[key] = r = self.di_ptr(node)
+            u8 = self.di_basic("u8", 8, "DW_ATE_unsigned_char")
+            sub_ = self.md("!DISubrange(count: -1)")
+            arr = self.md(f"!DICompositeType(tag: DW_TAG_array_type, baseType: {u8}, elements: "
+                          + self.md("!{" + sub_ + "}") + ")")
+            i64 = self.di_type(INT)
+            self.di_struct("str", 24, [("refs", i64, 0, 8), ("len", i64, 16, 8), ("bytes", arr, 24, 0)],
+                           "soar.str", node)
+            return r
+        elif isinstance(t, ListT):
+            node = self.md_reserve()
+            self.di_types[key] = r = self.di_ptr(node)
+            i64 = self.di_type(INT)
+            et = self.di_type(t.elem)
+            self.di_struct(f"List<{zonk(t.elem)}>", 56,
+                           [("refs", i64, 0, 8), ("len", i64, 16, 8), ("cap", i64, 24, 8),
+                            ("data", self.di_ptr(et) if et else None, 40, 8)], f"soar.{key}", node)
+            return r
+        elif isinstance(t, (MapT, SetT)):
+            node = self.md_reserve()
+            self.di_types[key] = r = self.di_ptr(node)
+            i64 = self.di_type(INT)
+            self.di_struct(str(zonk(t)), 24, [("refs", i64, 0, 8), ("len", i64, 16, 8)], f"soar.{key}", node)
+            return r
+        elif isinstance(t, NominalT) and t.info.kind == "object":
+            node = self.md_reserve()
+            self.di_types[key] = r = self.di_ptr(node)
+            self.checker.ensure_fields(t)
+            tys = [f[1] for f in t.fields]
+            offs = self.di_fields(tys, 24)
+            size = (offs[-1][0] + offs[-1][1] + 7) // 8 * 8 if offs else 24
+            mem = [("refs", self.di_type(INT), 0, 8)]
+            for f, (o, sz) in zip(t.fields, offs):
+                mem.append((f[0], self.di_type(f[1]), o, sz))
+            self.di_struct(str(zonk(t)), size, mem, f"soar.{key}", node)
+            return r
+        elif isinstance(t, NominalT) and t.info.kind == "shape":
+            self.checker.ensure_fields(t)
+            if "packed" in getattr(t.info, "attrs", {}):
+                return None
+            node = self.md_reserve()
+            self.di_types[key] = node
+            tys = [f[1] for f in t.fields]
+            offs = self.di_fields(tys)
+            size, _ = self.layout.size_align(t)
+            self.di_struct(str(zonk(t)), size, [(f[0], self.di_type(f[1]), o, sz)
+                                                 for f, (o, sz) in zip(t.fields, offs)], f"soar.{key}", node)
+            return node
+        elif isinstance(t, NominalT) and t.info.kind == "enum" and not t.info.has_payload:
+            base = self.di_type(t.info.base_int)
+            items = [self.md(f'!DIEnumerator(name: "{v[0]}", value: {i})') for i, v in enumerate(t.info.variants)]
+            sz, _ = self.layout.size_align(t)
+            r = self.md(f'!DICompositeType(tag: DW_TAG_enumeration_type, name: "{t.info.name}", '
+                        f'size: {sz * 8}, baseType: {base}, elements: ' + self.md("!{" + ", ".join(items) + "}") + ")")
+        elif isinstance(t, OptT):
+            inner = self.di_type(t.inner)
+            if inner is None:
+                return None
+            offs = self.di_fields([BOOL, t.inner])
+            size, _ = self.layout.size_align(t)
+            r = self.di_struct(f"{zonk(t)}", size, [("has_value", self.di_type(BOOL), 0, 1),
+                                                    ("value", inner, offs[1][0], offs[1][1])])
+        elif isinstance(t, TupleT):
+            offs = self.di_fields(t.elems)
+            size, _ = self.layout.size_align(t)
+            r = self.di_struct(f"{zonk(t)}", size, [(f"_{i}", self.di_type(e), o, sz)
+                                                    for i, (e, (o, sz)) in enumerate(zip(t.elems, offs))])
+        elif isinstance(t, (FutureT, ChannelT, GenT, WeakT, PtrT)):
+            inner = self.di_type(t.pointee) if isinstance(t, PtrT) else None
+            r = self.di_ptr(inner)
+        self.di_types[key] = r
+        return r
+
+    def di_declare(self, slot_ptr, v, arg=0, deref=False):
+        """Describe a variable stored in an alloca (llvm.dbg.declare)."""
+        f = self.f
+        if f.dbg_sp is None or v is None or v.span is None:
+            return
+        ty = self.di_type(v.ty)
+        if ty is None:
+            return
+        if deref:
+            ty = self.di_ptr(ty)
+        fl = self.di_file(v.span.file.path)
+        a = f", arg: {arg}" if arg else ""
+        dv = self.md(f'!DILocalVariable(name: "{v.name}"{a}, scope: {f.dbg_sp}, file: {fl}, '
+                     f'line: {v.span.line}, type: {ty})')
+        loc = self.md(f"!DILocation(line: {v.span.line}, column: {v.span.col}, scope: {f.dbg_sp})")
+        self.decls["llvm.dbg.declare"] = "declare void @llvm.dbg.declare(metadata, metadata, metadata)"
+        f.allocas.append(f"call void @llvm.dbg.declare(metadata ptr {slot_ptr}, metadata {dv}, "
+                         f"metadata !DIExpression()), !dbg {loc}")
+
     def di_file(self, path):
         n = self.di_files.get(path)
         if n is None:
@@ -134,10 +300,19 @@ class CodeGen:
     def di_unit(self, path):
         if self.di_cu is None:
             f = self.di_file(path)
-            self.di_cu = self.md(f'distinct !DICompileUnit(language: DW_LANG_C99, file: {f}, producer: "soarer", '
-                                 f'isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)')
+            self.di_cu = self.md_reserve()
+            self.di_cu_file = f
+            self.di_globals = []
             self.di_sub_type = self.md("!DISubroutineType(types: " + self.md("!{null}") + ")")
         return self.di_cu
+
+    def di_finish_unit(self):
+        g = ""
+        if self.di_globals:
+            g = ", globals: " + self.md("!{" + ", ".join(self.di_globals) + "}")
+        self.md_set(self.di_cu, f'distinct !DICompileUnit(language: DW_LANG_C99, file: {self.di_cu_file}, '
+                                f'producer: "soarer", isOptimized: false, runtimeVersion: 0, '
+                                f'emissionKind: FullDebug{g})')
 
     def di_subprogram(self, fi, llvm_name):
         """A DISubprogram for one LLVM function, or None when debug info is off."""
@@ -560,7 +735,18 @@ class CodeGen:
             n = "@" + qname(f"g.{v.module.name}.{v.name}#{v.id}")
             self.global_names[v.id] = n
             lt = self.lt(v.ty)
-            self.globals.append(f"{n} = internal global {lt} {self.zero(v.ty)}")
+            dbg = ""
+            if self.opts.get("dwarf") and v.span is not None:
+                ty = self.di_type(v.ty)
+                if ty is not None:
+                    cu = self.di_unit(v.span.file.path)
+                    fl = self.di_file(v.span.file.path)
+                    gv = self.md(f'distinct !DIGlobalVariable(name: "{v.name}", scope: {cu}, file: {fl}, '
+                                 f'line: {v.span.line}, type: {ty}, isLocal: true, isDefinition: true)')
+                    ge = self.md(f"!DIGlobalVariableExpression(var: {gv}, expr: !DIExpression())")
+                    self.di_globals.append(ge)
+                    dbg = f", !dbg {ge}"
+            self.globals.append(f"{n} = internal global {lt} {self.zero(v.ty)}{dbg}")
         return n
 
     def fn_sig(self, fi: FnInst):
@@ -623,6 +809,7 @@ class CodeGen:
         parts = head + self.layout.defs + [""] + self.globals + [""] + list(self.decls.values()) + [""] + \
             self.out_funcs + ['attributes #0 = { nounwind "frame-pointer"="all" }']
         if self.di_cu is not None:
+            self.di_finish_unit()
             v1 = self.md('!{i32 7, !"Dwarf Version", i32 4}')
             v2 = self.md('!{i32 2, !"Debug Info Version", i32 3}')
             parts += [f"!llvm.dbg.cu = !{{{self.di_cu}}}", f"!llvm.module.flags = !{{{v1}, {v2}}}"]
@@ -751,20 +938,26 @@ class CodeGen:
                         f.slots[me.id] = ("ref", self.spill_ptr("%me"))
                     else:
                         f.slots[me.id] = ("direct", self.spill_ptr("%me"))
+                    if f.dbg_sp is not None:
+                        kind_, slot_ = f.slots[me.id]
+                        self.di_declare(slot_, me, arg=1, deref=kind_ == "ref")
                     if me.captured:
                         self.box_param(me, "%me" if not (is_shape(fi.owner) or is_enum(fi.owner)) else None)
             if fi.is_lambda:
                 f.env = "%env"
                 for k, v in enumerate(fi.captures):
                     f.slots[v.id] = ("env", k)
+            arg0 = 1 if self.has_me(fi) else 0
             for i, p in enumerate(fi.params):
                 if p.is_ref:
                     f.slots[p.id] = ("ref", self.spill_ptr(f"%p{i}"))
+                    self.di_declare(f.slots[p.id][1], p, arg=arg0 + i + 1, deref=True)
                 else:
                     lt = self.lt(p.ty)
                     a = self.alloca(lt)
                     self.store(lt, f"%p{i}", a)
                     f.slots[p.id] = ("direct", a)
+                    self.di_declare(a, p, arg=arg0 + i + 1)
                     if p.captured:
                         self.box_param(p)
             # locals
@@ -776,6 +969,7 @@ class CodeGen:
                 else:
                     lt = self.lt(v.ty)
                     f.slots[v.id] = ("direct", self.alloca(lt, zero=self.needs_drop(v.ty)))
+                    self.di_declare(f.slots[v.id][1], v)
             self.gen_stmts(fi.body)
             if not f.term:
                 self.cleanup_scopes(0)

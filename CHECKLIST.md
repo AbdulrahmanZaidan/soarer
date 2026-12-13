@@ -74,7 +74,7 @@ Last updated: 2026-12-13.
 | `add`, `remove`, `update`, `publish`, lock file with checksums | Documented | toolchain tests |
 | `bench` | Documented | |
 | `profile` | Documented | tried manually |
-| `debug` | Implemented | builds with DWARF and launches lldb; the interactive session was not exercised here (macOS asks for permission) |
+| `debug` | Implemented | DWARF lines, variables (locals, params, `me`, globals) and types; lldb formatters for str/lists/optionals. Verified statically (lldb `image lookup`, `target variable`, str formatter on literals); a live session and the list/optional formatters are untested here (macOS debugger permission) |
 | `docs` | Documented | |
 | `repl` | Documented | tried manually |
 | Language server (diagnostics, hover, definition, completion, symbols, formatting) | Documented | `tests/tools/lsp_smoke.py` |

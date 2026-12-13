@@ -23,6 +23,9 @@
   `give` and `fail` already did.
 - Runtime compiled with function sections and linked with dead stripping: hello world
   went from 97.7 KB to 52.6 KB.
+- Debugger: DWARF descriptions of variables (locals, parameters, `me`, top-level) and
+  types (objects, shapes, enums, optionals, tuples, lists, strings); `-g` builds use `-O0`;
+  lldb formatters in `tools/lldb/soarer_lldb.py`, loaded by `soarer debug`.
 - Stack overflows and invalid memory accesses report a panic with a stack trace instead of
   a bare "Segmentation fault" (handler on an alternate signal stack, one per thread).
 

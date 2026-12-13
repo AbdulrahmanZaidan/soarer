@@ -323,7 +323,8 @@ def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=
     ll = output + f".{os.getpid()}.{threading.get_ident()}.ll"
     with open(ll, "w") as fh:
         fh.write(ir)
-    level = opt or ("-O1" if debug else "-O2")
+    # a debugger build (-g) keeps every variable in memory, so it is compiled without optimisation
+    level = opt or ("-O0" if debug and dwarf else "-O1" if debug else "-O2")
     cmd = [cc, level, "-x", "ir", ll, "-x", "none"] + objs + ["-o", output, "-lpthread",
                                                                "-Wno-override-module"]
     if debug:

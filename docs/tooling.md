@@ -11,7 +11,7 @@ all options.
 | `soarer build file.soar [-o out] [--release]` | produce a native executable |
 | `soarer check file.soar` | type-check only (fast feedback) |
 | `soarer build --emit-ir out.ll` | also write the LLVM IR |
-| `soarer build -g` | include DWARF line information for debuggers |
+| `soarer build -g` | include debug information (lines, variables, types) for lldb/gdb; compiled at `-O0` |
 | `soarer build --freestanding [--target triple]` | an object file with no runtime or libc (see [memory.md](memory.md#freestanding-mode)) |
 
 Without a file argument, `run`, `build` and `check` use the current project's entry point
@@ -52,13 +52,24 @@ Use `assert(condition, "message")` inside tests.
 
 ## Debugging and profiling
 
-- `soarer debug file.soar` builds with DWARF line information and starts `lldb` (or `gdb`).
-  Breakpoints work by source line (`b game.soar:42`) or by task (`rbreak Player.move`;
-  tasks keep their Soarer names with a numeric suffix such as `Player.move#12`), and
-  backtraces show Soarer file names and lines. Variable inspection is not supported yet
-  (no type descriptions are emitted). On macOS, lldb asks for permission to debug the
-  first time it is used. `soarer build -g` produces the same debug information without
-  starting a debugger.
+- `soarer debug file.soar` builds with full debug information and starts `lldb` (or `gdb`).
+  Such builds are compiled without optimisation (`-O0`), so every variable can be inspected.
+  - Breakpoints work by source line (`b game.soar:42`) or by task (`rbreak Player.move`).
+    Tasks keep their Soarer names with a numeric suffix, such as `Player.move#12`.
+    Backtraces show Soarer file names and lines.
+  - Variables: `frame variable` (or `v`) lists parameters, locals and `me`. `target
+    variable` lists top-level variables.
+  - Types are described too. Numbers and `bool` are shown as they are. Objects are pointers
+    to a struct of their fields (`v *h`, `v h->hp`), shapes are inline structs, `choices`
+    without data are enums, and optionals are `{has_value, value}`.
+  - `soarer debug` loads `tools/lldb/soarer_lldb.py`, which shows `str` values as text,
+    lists as `len=3 [1, 2, 3]` with their elements as children, and optionals as their
+    value or `empty`.
+  - Verified here: the variable and type descriptions (with `dwarfdump` and lldb's static
+    `image lookup`) and the `str` formatter (on string literals in a binary). Not verified
+    here: a live session, because macOS asks for permission to debug the first time lldb
+    is used. The list and optional formatters need a running program, so they are untested.
+  - `soarer build -g` produces the same debug information without starting a debugger.
 - `soarer profile file.soar [--seconds N]` runs a release build and reports wall time, CPU
   time and peak memory. On macOS it also records call-stack samples with `sample`.
 - `soarer bench` runs the benchmark suite (`benchmarks/run.py`); `soarer bench file.soar`

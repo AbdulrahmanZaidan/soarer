@@ -44,6 +44,33 @@ if command -v atos >/dev/null && command -v nm >/dev/null; then
   addr=$(nm "$TMP/oopg" | awk '/Dog.sound/ {print "0x"$1; exit}')
   atos -o "$TMP/oopg.dSYM/Contents/Resources/DWARF/oopg" -l 0x100000000 "$addr" | grep -q "oop.soar:"
 fi
+# variables, their types and the str formatter, read statically by lldb (no process)
+cat > "$TMP/vars.soar" <<'SOAR'
+object Hero
+    name: str
+    hp: int = 100
+end
+task play(rounds: int) -> int
+    h = Hero("Ada")
+    label = "brave"
+    best: int? = 7
+    total = rounds * 2 + h.hp + label.len + (best ?? 0)
+    give total
+end
+level = 3
+show play(level)
+SOAR
+"$SOARER" build -g -q "$TMP/vars.soar" -o "$TMP/vars"
+if command -v lldb >/dev/null; then
+  timeout 120 lldb --batch -o "image lookup -v -r -n ^play" -o "target variable level" "$TMP/vars" > "$TMP/lldb.txt" 2>&1 || true
+  for v in 'name = "rounds", type = "int"' 'name = "h", type = "Hero \*"' 'name = "label", type = "str \*"' \
+           'name = "best", type = "int?"' '(long) level'; do
+    grep -q "$v" "$TMP/lldb.txt" || { echo "missing in lldb output: $v"; cat "$TMP/lldb.txt"; exit 1; }
+  done
+  timeout 120 lldb --batch -o "command script import \"$ROOT/tools/lldb/soarer_lldb.py\"" \
+      -o "command script import \"$ROOT/tests/tools/lldb_formatters.py\"" -o "check_str $TMP/vars" 2>&1 \
+      | grep -q "lldb formatters: ok"
+fi
 pass "debug info"
 
 # freestanding: an object with no undefined symbols, linked into a C host

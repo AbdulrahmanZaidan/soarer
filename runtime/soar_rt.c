@@ -591,17 +591,60 @@ int64_t soar_str_cmp(SoarStr *a, SoarStr *b) {
     return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
 }
 
-uint64_t soar_hash_bytes(const void *p, int64_t n) {
-    const unsigned char *b = (const unsigned char *)p;
-    uint64_t h = 1469598103934665603ULL;
-    for (int64_t i = 0; i < n; i++) {
-        h ^= b[i];
-        h *= 1099511628211ULL;
+/* Hash for map and set keys and str.hash(): word-at-a-time in the style of wyhash
+   (multiply-and-fold with 64x64->128-bit products), several times faster than hashing
+   a byte at a time for keys longer than a few bytes. Values are not stable across
+   Soarer versions, and maps do not promise an iteration order. */
+static inline uint64_t hash_mix(uint64_t a, uint64_t b) {
+    __uint128_t r = (__uint128_t)a * b;
+    return (uint64_t)r ^ (uint64_t)(r >> 64);
+}
+static inline uint64_t hash_rd64(const unsigned char *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline uint64_t hash_rd32(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+uint64_t soar_hash_bytes(const void *key, int64_t n) {
+    const unsigned char *p = (const unsigned char *)key;
+    const uint64_t s0 = 0xa0761d6478bd642fULL, s1 = 0xe7037ed1a0b428dbULL, s2 = 0x8ebc6af09c88c6e3ULL;
+    uint64_t seed = s0 ^ hash_mix(s0 ^ (uint64_t)n, s1);
+    uint64_t a, b;
+    if (n <= 16) {
+        if (n >= 4) {
+            int64_t q = (n >> 3) << 2;
+            a = (hash_rd32(p) << 32) | hash_rd32(p + q);
+            b = (hash_rd32(p + n - 4) << 32) | hash_rd32(p + n - 4 - q);
+        } else if (n > 0) {
+            a = ((uint64_t)p[0] << 16) | ((uint64_t)p[n >> 1] << 8) | p[n - 1];
+            b = 0;
+        } else {
+            a = b = 0;
+        }
+    } else {
+        int64_t i = n;
+        if (i > 48) {
+            uint64_t see1 = seed, see2 = seed;
+            do {
+                seed = hash_mix(hash_rd64(p) ^ s1, hash_rd64(p + 8) ^ seed);
+                see1 = hash_mix(hash_rd64(p + 16) ^ s2, hash_rd64(p + 24) ^ see1);
+                see2 = hash_mix(hash_rd64(p + 32) ^ s0, hash_rd64(p + 40) ^ see2);
+                p += 48;
+                i -= 48;
+            } while (i > 48);
+            seed ^= see1 ^ see2;
+        }
+        while (i > 16) {
+            seed = hash_mix(hash_rd64(p) ^ s1, hash_rd64(p + 8) ^ seed);
+            i -= 16;
+            p += 16;
+        }
+        a = hash_rd64(p + i - 16);
+        b = hash_rd64(p + i - 8);
     }
-    h ^= h >> 29;
-    h *= 0xbf58476d1ce4e5b9ULL;
-    h ^= h >> 32;
-    return h;
+    a ^= s1;
+    b ^= seed;
+    __uint128_t r = (__uint128_t)a * b;
+    a = (uint64_t)r;
+    b = (uint64_t)(r >> 64);
+    return hash_mix(a ^ s0 ^ (uint64_t)n, b ^ s1);
 }
 
 uint64_t soar_str_hash(SoarStr *s) { return soar_hash_bytes(s->data, s->len); }
@@ -1416,3 +1459,184 @@ int64_t soar_system(SoarStr *cmd) {
     fflush(stdout);
     return system(cmd->data);
 }
+
+/* ------------------------------------------------------------------ sorting numbers
+   `sort` on a list of numbers calls these (the compiler picks the element type). Pattern-
+   defeating quicksort, simplified: median of three; block partitioning without branches
+   (Edelkamp & Weiss, "BlockQuicksort"), so random data causes no branch mispredictions;
+   runs equal to the previous pivot are grouped in one pass; insertion sort below 24
+   elements; heapsort when recursion gets too deep, so the worst case is O(n log n).
+   In place, no allocation, not stable. Comparisons use `<` only (NaN stays bounded). */
+#define SOAR_SORT_BLOCK 64
+#define DEFINE_SOAR_SORT(NAME, T)                                                              \
+    static void NAME##_insertion(T *a, int64_t n) {                                            \
+        for (int64_t i = 1; i < n; i++) {                                                      \
+            T x = a[i];                                                                        \
+            int64_t j = i;                                                                     \
+            while (j > 0 && x < a[j - 1]) { a[j] = a[j - 1]; j--; }                            \
+            a[j] = x;                                                                          \
+        }                                                                                      \
+    }                                                                                          \
+    static void NAME##_sift(T *a, int64_t root, int64_t n) {                                   \
+        for (;;) {                                                                             \
+            int64_t c = 2 * root + 1;                                                          \
+            if (c >= n) return;                                                                \
+            if (c + 1 < n && a[c] < a[c + 1]) c++;                                             \
+            if (!(a[root] < a[c])) return;                                                     \
+            T t = a[root]; a[root] = a[c]; a[c] = t;                                           \
+            root = c;                                                                          \
+        }                                                                                      \
+    }                                                                                          \
+    static void NAME##_heapsort(T *a, int64_t n) {                                             \
+        for (int64_t k = n / 2 - 1; k >= 0; k--) NAME##_sift(a, k, n);                         \
+        for (int64_t e = n - 1; e > 0; e--) {                                                  \
+            T t = a[0]; a[0] = a[e]; a[e] = t;                                                 \
+            NAME##_sift(a, 0, e);                                                              \
+        }                                                                                      \
+    }                                                                                          \
+    /* pivot a[0]; elements equal to it end on the left; returns its final index */            \
+    static int64_t NAME##_part_left(T *a, int64_t n) {                                         \
+        T pivot = a[0];                                                                        \
+        int64_t first = 0, last = n;                                                           \
+        while (pivot < a[--last]) {}                                                           \
+        if (last + 1 == n) while (first < last && !(pivot < a[++first])) {}                    \
+        else while (!(pivot < a[++first])) {}                                                  \
+        while (first < last) {                                                                 \
+            T t = a[first]; a[first] = a[last]; a[last] = t;                                   \
+            while (pivot < a[--last]) {}                                                       \
+            while (!(pivot < a[++first])) {}                                                   \
+        }                                                                                      \
+        a[0] = a[last]; a[last] = pivot;                                                       \
+        return last;                                                                           \
+    }                                                                                          \
+    static inline void NAME##_swap_offsets(T *a, int64_t first, int64_t last,                  \
+                                           const unsigned char *ol, const unsigned char *orr,  \
+                                           int64_t num) {                                      \
+        for (int64_t k = 0; k < num; k++) {                                                    \
+            int64_t l = first + ol[k], r = last - orr[k];                                      \
+            T t = a[l]; a[l] = a[r]; a[r] = t;                                                 \
+        }                                                                                      \
+    }                                                                                          \
+    /* pivot a[0]; elements equal to it end on the right; returns its final index */           \
+    static int64_t NAME##_part_right(T *a, int64_t n) {                                        \
+        T pivot = a[0];                                                                        \
+        int64_t first = 0, last = n;                                                           \
+        while (a[++first] < pivot) {}                                                          \
+        if (first - 1 == 0) while (first < last && !(a[--last] < pivot)) {}                    \
+        else while (!(a[--last] < pivot)) {}                                                   \
+        if (first < last) {                                                                    \
+            T t = a[first]; a[first] = a[last]; a[last] = t;                                   \
+            first++;                                                                           \
+            unsigned char offl[SOAR_SORT_BLOCK], offr[SOAR_SORT_BLOCK];                        \
+            int64_t nl = 0, nr = 0, sl = 0, sr = 0;                                            \
+            while (last - first > 2 * SOAR_SORT_BLOCK) {                                       \
+                if (nl == 0) {                                                                 \
+                    sl = 0;                                                                    \
+                    for (int i = 0; i < SOAR_SORT_BLOCK; i++) {                                \
+                        offl[nl] = (unsigned char)i;                                           \
+                        nl += !(a[first + i] < pivot);                                         \
+                    }                                                                          \
+                }                                                                              \
+                if (nr == 0) {                                                                 \
+                    sr = 0;                                                                    \
+                    for (int i = 0; i < SOAR_SORT_BLOCK; i++) {                                \
+                        offr[nr] = (unsigned char)(i + 1);                                     \
+                        nr += a[last - (i + 1)] < pivot;                                       \
+                    }                                                                          \
+                }                                                                              \
+                int64_t num = nl < nr ? nl : nr;                                               \
+                NAME##_swap_offsets(a, first, last, offl + sl, offr + sr, num);                \
+                nl -= num; nr -= num; sl += num; sr += num;                                    \
+                if (nl == 0) first += SOAR_SORT_BLOCK;                                         \
+                if (nr == 0) last -= SOAR_SORT_BLOCK;                                          \
+            }                                                                                  \
+            int64_t unknown = (last - first) - ((nr || nl) ? SOAR_SORT_BLOCK : 0);             \
+            int64_t lsize, rsize;                                                              \
+            if (nr) { lsize = unknown; rsize = SOAR_SORT_BLOCK; }                              \
+            else if (nl) { lsize = SOAR_SORT_BLOCK; rsize = unknown; }                         \
+            else { lsize = unknown / 2; rsize = unknown - lsize; }                             \
+            if (unknown && !nl) {                                                              \
+                sl = 0;                                                                        \
+                for (int64_t i = 0; i < lsize; i++) {                                          \
+                    offl[nl] = (unsigned char)i;                                               \
+                    nl += !(a[first + i] < pivot);                                             \
+                }                                                                              \
+            }                                                                                  \
+            if (unknown && !nr) {                                                              \
+                sr = 0;                                                                        \
+                for (int64_t i = 0; i < rsize; i++) {                                          \
+                    offr[nr] = (unsigned char)(i + 1);                                         \
+                    nr += a[last - (i + 1)] < pivot;                                           \
+                }                                                                              \
+            }                                                                                  \
+            int64_t num = nl < nr ? nl : nr;                                                   \
+            NAME##_swap_offsets(a, first, last, offl + sl, offr + sr, num);                    \
+            nl -= num; nr -= num; sl += num; sr += num;                                        \
+            if (nl == 0) first += lsize;                                                       \
+            if (nr == 0) last -= rsize;                                                        \
+            if (nl) {                                                                          \
+                while (nl--) {                                                                 \
+                    int64_t l = first + offl[sl + nl];                                         \
+                    --last;                                                                    \
+                    T u = a[l]; a[l] = a[last]; a[last] = u;                                   \
+                }                                                                              \
+                first = last;                                                                  \
+            }                                                                                  \
+            if (nr) {                                                                          \
+                while (nr--) {                                                                 \
+                    int64_t r = last - offr[sr + nr];                                          \
+                    T u = a[r]; a[r] = a[first]; a[first] = u;                                 \
+                    ++first;                                                                   \
+                }                                                                              \
+                last = first;                                                                  \
+            }                                                                                  \
+        }                                                                                      \
+        int64_t pos = first - 1;                                                               \
+        a[0] = a[pos]; a[pos] = pivot;                                                         \
+        return pos;                                                                            \
+    }                                                                                          \
+    static void NAME##_loop(T *a, int64_t n, int depth, int leftmost) {                        \
+        while (n > 24) {                                                                       \
+            if (depth-- == 0) { NAME##_heapsort(a, n); return; }                               \
+            int64_t m = n / 2;                                                                 \
+            if (a[m] < a[0]) { T t = a[0]; a[0] = a[m]; a[m] = t; }                            \
+            if (a[n - 1] < a[m]) {                                                             \
+                T t = a[m]; a[m] = a[n - 1]; a[n - 1] = t;                                     \
+                if (a[m] < a[0]) { t = a[0]; a[0] = a[m]; a[m] = t; }                          \
+            }                                                                                  \
+            { T t = a[0]; a[0] = a[m]; a[m] = t; } /* median first; a[n-1] >= it */            \
+            if (!leftmost && !(a[-1] < a[0])) {                                                \
+                /* equal to the previous pivot: group the equal run, which is in place */      \
+                int64_t p = NAME##_part_left(a, n);                                            \
+                a += p + 1; n -= p + 1;                                                        \
+                continue;                                                                      \
+            }                                                                                  \
+            int64_t p = NAME##_part_right(a, n);                                               \
+            if (p < n - p - 1) {                                                               \
+                NAME##_loop(a, p, depth, leftmost);                                            \
+                a += p + 1; n -= p + 1; leftmost = 0;                                          \
+            } else {                                                                           \
+                NAME##_loop(a + p + 1, n - p - 1, depth, 0);                                   \
+                n = p;                                                                         \
+            }                                                                                  \
+        }                                                                                      \
+        NAME##_insertion(a, n);                                                                \
+    }                                                                                          \
+    void NAME(SoarList *l) {                                                                   \
+        int64_t n = l->len;                                                                    \
+        if (n < 2) return;                                                                     \
+        int depth = 2;                                                                         \
+        for (int64_t m = n; m > 1; m >>= 1) depth += 2;                                        \
+        NAME##_loop((T *)l->data, n, depth, 1);                                                \
+    }
+
+DEFINE_SOAR_SORT(soar_sort_i64, int64_t)
+DEFINE_SOAR_SORT(soar_sort_i32, int32_t)
+DEFINE_SOAR_SORT(soar_sort_i16, int16_t)
+DEFINE_SOAR_SORT(soar_sort_i8, int8_t)
+DEFINE_SOAR_SORT(soar_sort_u64, uint64_t)
+DEFINE_SOAR_SORT(soar_sort_u32, uint32_t)
+DEFINE_SOAR_SORT(soar_sort_u16, uint16_t)
+DEFINE_SOAR_SORT(soar_sort_u8, uint8_t)
+DEFINE_SOAR_SORT(soar_sort_f64, double)
+DEFINE_SOAR_SORT(soar_sort_f32, float)

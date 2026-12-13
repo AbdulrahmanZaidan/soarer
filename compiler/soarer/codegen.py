@@ -3440,7 +3440,30 @@ class CodeGen:
             self._no_borrow = saved
         return args
 
+    # `sort` on a list of numbers: a runtime routine with branch-free partitioning
+    SORT_INTRINSICS = {"int": "i64", "i64": "i64", "i32": "i32", "i16": "i16", "i8": "i8", "u64": "u64",
+                       "u32": "u32", "u16": "u16", "u8": "u8", "byte": "u8", "float": "f64", "f64": "f64",
+                       "f32": "f32"}
+
+    def sort_intrinsic(self, e, fi):
+        if not (fi.name == "sort" and fi.module is not None and fi.module.name == "prelude"
+                and len(fi.params) == 1 and not self.opts.get("freestanding")):
+            return None
+        lt_ = resolve(fi.params[0].ty)
+        if not isinstance(lt_, ListT):
+            return None
+        el = resolve(lt_.elem)
+        suffix = self.SORT_INTRINSICS.get(str(el)) if isinstance(el, Prim) else None
+        if suffix is None:
+            return None
+        args = self.gen_args(fi, e.cargs, e.refs, ["ptr"])
+        self.list_type()
+        self.rt(f"soar_sort_{suffix}", "void", ["ptr"], [args[0][1]])
+        return True
+
     def gen_direct_call(self, e, fi, recv):
+        if recv is None and self.sort_intrinsic(e, fi):
+            return None
         ret_lt, ps = self.fn_sig(fi)
         if fi.foreign:
             ret_lt = self.lt(fi.ret)

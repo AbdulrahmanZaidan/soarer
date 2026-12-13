@@ -78,7 +78,7 @@ Last updated: 2026-12-13.
 | `docs` | Documented | |
 | `repl` | Documented | tried manually |
 | Language server (diagnostics, hover, definition, completion, symbols, formatting) | Documented | `tests/tools/lsp_smoke.py` |
-| VS Code extension (grammar, snippets, LSP client) | Implemented | JSON and JS validated; not packaged or installed in VS Code here |
+| VS Code extension (grammar, snippets, LSP client) | Tested | No dependencies (built-in LSP client). `editors/vscode/test/extension.test.js` drives the real extension against the real soarer-lsp, using a stand-in `vscode` module: diagnostics, hover, definition, completion, formatting, symbols, run command, restart, bad server path, shutdown. Packaged as a 9 KB .vsix by `tools/package_vscode.py --check`. Not run inside VS Code itself (not installed here) |
 | CI workflow | Implemented | written for GitHub Actions; not run (no remote) |
 | Hosted package registry | Not started | the registry is a directory |
 
@@ -106,6 +106,7 @@ Last updated: 2026-12-13.
 | Fuzzing: compiler front end, arithmetic, strings, JSON | Verified | `tests/fuzz/` (crashes, hangs and invalid IR; differential against Python models); bugs found were fixed with regression tests |
 | Stress tests: ECS, memory/weak refs, concurrency, allocators, generators | Verified | `tests/fuzz/stress.py`, debug and release, exact results, zero leaks; also run at 20x scale |
 | Leak check over the whole test suite | Verified | top-level variables released before the report; all `tests/run` programs end with 0 live objects |
-| Rust and Go benchmark versions | Not started | toolchains not installed |
+| C++ benchmark versions | Verified | `benchmarks/cpp/` (std::vector, std::sort, std::unordered_map, std::string), outputs match C; in `benchmarks/RESULTS.md` |
+| Rust and Go benchmark versions | Not started | toolchains not installed on the measuring machine |
 | Linux and Windows support | In progress | driver has Linux paths; untested. Windows not started |
 | Version control with meaningful commits | Verified | |

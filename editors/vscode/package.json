@@ -1,23 +1,49 @@
 {
   "name": "soarer-lang",
   "displayName": "Soarer",
-  "description": "Soarer (Simple by design. Fast by nature.) language support: syntax highlighting, snippets, diagnostics, hover, go to definition, completion and formatting via soarer-lsp.",
+  "description": "Soarer (Simple by design. Fast by nature.) language support: syntax highlighting, snippets, diagnostics, hover, go to definition, completion, symbols and formatting via soarer-lsp. No dependencies.",
   "version": "0.1.0",
   "publisher": "soarer-lang",
   "license": "MIT",
-  "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages", "Formatters", "Snippets"],
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Snippets"
+  ],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:soarer"],
+  "activationEvents": [
+    "onLanguage:soarer"
+  ],
   "contributes": {
-    "languages": [{
-      "id": "soarer",
-      "aliases": ["Soarer", "soarer"],
-      "extensions": [".soar"],
-      "configuration": "./language-configuration.json"
-    }],
-    "grammars": [{ "language": "soarer", "scopeName": "source.soar", "path": "./syntaxes/soarer.tmLanguage.json" }],
-    "snippets": [{ "language": "soarer", "path": "./snippets/soarer.json" }],
+    "languages": [
+      {
+        "id": "soarer",
+        "aliases": [
+          "Soarer",
+          "soarer"
+        ],
+        "extensions": [
+          ".soar"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "soarer",
+        "scopeName": "source.soar",
+        "path": "./syntaxes/soarer.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "soarer",
+        "path": "./snippets/soarer.json"
+      }
+    ],
     "configuration": {
       "title": "Soarer",
       "properties": {
@@ -29,9 +55,18 @@
       }
     },
     "commands": [
-      { "command": "soarer.run", "title": "Soarer: Run Current File" },
-      { "command": "soarer.restartServer", "title": "Soarer: Restart Language Server" }
+      {
+        "command": "soarer.run",
+        "title": "Soarer: Run Current File"
+      },
+      {
+        "command": "soarer.restartServer",
+        "title": "Soarer: Restart Language Server"
+      }
     ]
   },
-  "dependencies": { "vscode-languageclient": "^9.0.1" }
+  "scripts": {
+    "test": "node test/extension.test.js",
+    "package": "python3 ../../tools/package_vscode.py"
+  }
 }

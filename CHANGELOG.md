@@ -23,6 +23,13 @@
   `give` and `fail` already did.
 - Runtime compiled with function sections and linked with dead stripping: hello world
   went from 97.7 KB to 52.6 KB.
+- VS Code extension: no dependencies (its own LSP client, with debounced edits). It has an
+  end-to-end test against the real server, and `tools/package_vscode.py` builds the
+  `.vsix` without npm. Fixed: a server path that cannot start no longer hangs restart.
+- C++ benchmark versions next to C and Python.
+- `sort` on lists of numbers uses a runtime pdqsort-style routine (block partitioning
+  without branches): 2.5x faster, close to `std::sort`. Map and set hashing is
+  word-at-a-time, about 25% faster on map-heavy code.
 - Fuzzers and stress tests (`tests/fuzz/`). Fixed what they found:
   - compiler crashes on some invalid programs
   - endless field-default construction, now a compile error

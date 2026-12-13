@@ -22,6 +22,13 @@ grep -q "task double(x: int) -> int" "$TMP/lsp.txt"
 grep -q "member completion: \['push'" "$TMP/lsp.txt"
 pass "lsp"
 
+# VS Code extension: end-to-end against the real soarer-lsp (needs node), and packaging
+if command -v node >/dev/null; then
+  node "$ROOT/editors/vscode/test/extension.test.js" > "$TMP/vscode.txt" 2>&1 || { cat "$TMP/vscode.txt"; exit 1; }
+fi
+python3 "$ROOT/tools/package_vscode.py" --check --out "$TMP" > /dev/null
+pass "vscode extension"
+
 # projects and packages (registry in a temp dir)
 export SOARER_REGISTRY="$TMP/registry"
 cd "$TMP"

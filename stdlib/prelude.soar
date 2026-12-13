@@ -207,7 +207,9 @@ end
 -- short runs, and heapsort when the recursion gets too deep, so the worst case stays
 -- O(n log n). Not stable. The comparison is `<` itself, so it is inlined.
 task sort<T: Comparable>(xs: [T])
-    _introsort_asc(xs, 0, xs.len - 1, _depth_limit(xs.len))
+    when xs.len > 1
+        _introsort_asc(xs, 0, xs.len - 1, _depth_limit(xs.len))
+    end
 end
 
 -- Sorted copy.
@@ -232,15 +234,21 @@ task _depth_limit(n: int) -> int
     give 2 * d + 2
 end
 
+-- The sort's inner loops index through the list's data pointer: every index stays within
+-- lo..hi, which the callers check against xs.len, and the list is not resized while
+-- sorting, so the bounds checks can be skipped.
 task _insertion_asc<T: Comparable>(xs: [T], lo: int, hi: int)
-    loop i from lo + 1 to hi
-        x = xs[i]
-        j = i
-        loop while j > lo and x < xs[j - 1]
-            xs[j] = xs[j - 1]
-            j -= 1
+    unsafe
+        d = xs.data()
+        loop i from lo + 1 to hi
+            x = value (d + i)
+            j = i
+            loop while j > lo and x < value (d + j - 1)
+                value (d + j) = value (d + j - 1)
+                j -= 1
+            end
+            value (d + j) = x
         end
-        xs[j] = x
     end
 end
 
@@ -294,17 +302,21 @@ task _introsort_asc<T: Comparable>(xs: [T], lo0: int, hi0: int, depth0: int)
         pivot = xs[mid]
         i = lo
         j = hi
-        loop while i <= j
-            loop while xs[i] < pivot
-                i += 1
-            end
-            loop while pivot < xs[j]
-                j -= 1
-            end
-            when i <= j
-                xs.swap(i, j)
-                i += 1
-                j -= 1
+        unsafe
+            -- median of three put sentinels at lo and hi, so these scans stay in range
+            d = xs.data()
+            loop while i <= j
+                loop while value (d + i) < pivot
+                    i += 1
+                end
+                loop while pivot < value (d + j)
+                    j -= 1
+                end
+                when i <= j
+                    xs.swap(i, j)
+                    i += 1
+                    j -= 1
+                end
             end
         end
         when j - lo < hi - i

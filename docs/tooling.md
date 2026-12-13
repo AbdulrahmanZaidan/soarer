@@ -28,9 +28,18 @@ What the compiler does for speed, beyond LLVM's own passes:
   memory with list elements, so LLVM keeps them in registers while a loop writes elements.
   This made the sieve benchmark about 2x faster and nbody about 1.8x faster.
 - **Inline `swap`.** `swap` on a list is plain loads and stores, not a runtime call.
-- **`sort` is an introsort** that compares with `<` directly, so the comparison is inlined.
-  It switches to heapsort when recursion gets deep, so even adversarial input stays
-  O(n log n). `sort_by` uses the same algorithm with your comparison.
+- **`sort` on a list of numbers** calls a runtime routine, a simplified pattern-defeating
+  quicksort. It partitions in blocks without branches, so random data causes no branch
+  mispredictions, and it groups runs of equal values in one pass. It falls back to
+  heapsort for O(n log n) worst cases, and works in place with no allocation. It sorts 2M
+  integers in about 38 ms; libc++'s `std::sort` takes about 34 ms.
+- **`sort` on other types** is an introsort that compares with `<` directly, so the
+  comparison is inlined. Its inner loops skip bounds checks: indices are proven in range,
+  and the list cannot change size while sorting. It has the same heapsort fallback.
+  `sort_by` uses this algorithm with your comparison.
+- **Hashing** for map and set keys is word-at-a-time, in the style of wyhash, and about
+  25% faster on map-heavy code than the byte-at-a-time hash it replaced. Map iteration
+  order is not specified.
 - **String building.** Chains such as `a + b + str(n)` and `"$a$b"` are written into one
   builder and allocated once. The builder keeps short strings (up to 104 bytes) on the
   stack, and integers are formatted without `printf`.

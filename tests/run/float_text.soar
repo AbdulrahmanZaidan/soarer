@@ -1,0 +1,6 @@
+-- floats print like Python's repr: the shortest text that reads back as the same value,
+-- in plain notation for exponents from -4 to 15
+each x in [0.1, 0.0001, 0.00012, 0.00001, 6.9e-05, 1e-07, 123.0, 1e15, 1e16, 1.5e300, -0.0, 2.5]
+    show x
+end
+show 1.0 / 3.0, 2.0 ** 0.5

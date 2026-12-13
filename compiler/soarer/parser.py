@@ -35,15 +35,14 @@ class Parser:
         self.r = reporter
         self.p = 0
         self.nl_depth = 0  # newlines at other bracket depths are insignificant
-        self.no_lambda_depth = -1
+        self.no_lambda_depth = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
         # formatter support: block depth of the first token on every line
         self.bd = -1
         self.line_depth: dict[int, int] = {}
         self.stmt_lines: set[int] = set()  # lines where a statement begins (for the formatter)
         self.cont_lines: set[int] = set()  # lines that continue an expression (for the formatter)
-        self.stmt_lines: set[int] = set()
         self.stmt_stack = []  # spans of statements being parsed (for "block opened here" notes)
-        self._last_line = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
+        self._last_line = -1
         self.in_foreign = None
         self.no_struct_lit = False
 
@@ -232,7 +231,6 @@ class Parser:
 
     def _parse_stmt(self):
         t = self.tok
-        self.stmt_lines.add(t.span.line)
         if t.is_("@"):
             attrs = self.parse_attrs()
             s = self.parse_stmt()
@@ -288,8 +286,6 @@ class Parser:
         if self.tok.kind == "op" and self.tok.text in ("++",):
             self.error("Soarer has no `++` operator", help="use `x += 1`")
         if not inline:
-            if self.tok.kind == "ident" and isinstance(e, A.Name) and e.name in ("print", "println", "puts", "echo"):
-                pass
             if self.tok.kind not in ("newline", "eof") and not self.at("end"):
                 help = None
                 if isinstance(e, A.Name) and e.name in ("print", "println", "printf", "console", "puts", "echo"):
@@ -1190,8 +1186,11 @@ class Parser:
                     e = A.Member(e.span.to(nt.span), e, str(nt.value), nt.span)
                     continue
                 if self.tok.kind == "float":  # t.0.1 lexed as float
+                    a, _, b = self.tok.text.partition(".")
+                    if not (a.isascii() and a.isdigit() and b.isascii() and b.isdigit()):
+                        self.error(f"expected a field or method name but found {self.describe(self.tok)}",
+                                   help="tuple fields are numbered: `t.0`, `t.1`")
                     nt = self.advance()
-                    a, b = nt.text.split(".")
                     e = A.Member(e.span.to(nt.span), e, a, nt.span)
                     e = A.Member(e.span.to(nt.span), e, b, nt.span)
                     continue

@@ -1,7 +1,8 @@
 """Differential fuzzer for arithmetic: random integer and float expressions are compiled by
 Soarer (debug and release builds) and compared with the same expressions evaluated in
 Python using Soarer's rules (64-bit integers, `/` truncates toward zero, `%` takes the
-sign of the dividend; IEEE double arithmetic without fused multiply-add).
+sign of the dividend; IEEE double arithmetic, with the fused multiply-adds the compiler
+makes on 64-bit ARM).
 
 Expressions whose exact value leaves the 64-bit range anywhere, or that divide by zero,
 are not generated (debug builds would rightly panic on them).
@@ -12,10 +13,12 @@ Exit status 1 on any mismatch.
 import argparse
 import math
 import os
+import platform
 import random
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOARER = os.path.join(ROOT, "bin", "soarer")
@@ -100,22 +103,39 @@ def gen_bool(rng, vars_, depth):
     return f"({a} {op} {b})", r
 
 
+# On arm64 the compiler fuses a float `a*b + c`, `a*b - c`, `c + a*b` and `c - a*b` into one
+# fused multiply-add (one rounding, like C compilers do there); elsewhere it rounds twice.
+FUSED = platform.machine().lower() in ("arm64", "aarch64") and not os.environ.get("SOARER_TARGET")
+
+
+def fma(a, b, c):
+    """a * b + c with one rounding (math.fma is new in Python 3.13; exact fractions round once)."""
+    if hasattr(math, "fma"):
+        return math.fma(a, b, c)
+    return float(Fraction(a) * Fraction(b) + Fraction(c))
+
+
 def gen_float(rng, fvars, depth):
+    """A random float expression: (source, value, the operand values if it is a product)."""
     if depth <= 0 or rng.random() < 0.25:
         if rng.random() < 0.5:
             name = rng.choice(list(fvars))
-            return name, fvars[name]
+            return name, fvars[name], None
         v = rng.choice([0.0, 1.0, 0.5, 0.1, 3.25, 1e10, 1e-7, round(rng.uniform(-1000, 1000), 3)])
-        return (f"({v!r})" if v < 0 else repr(v)), v
+        return (f"({v!r})" if v < 0 else repr(v)), v, None
     op = rng.choice("+-*/")
-    a, av = gen_float(rng, fvars, depth - 1)
-    b, bv = gen_float(rng, fvars, depth - 1)
+    a, av, ap = gen_float(rng, fvars, depth - 1)
+    b, bv, bp = gen_float(rng, fvars, depth - 1)
     if op == "/" and bv == 0.0:
         raise Reject()
     r = {"+": av + bv, "-": av - bv, "*": av * bv, "/": av / bv if bv else 0.0}[op]
+    if FUSED and op in "+-" and ap is not None:  # a*b +- c
+        r = fma(ap[0], ap[1], bv if op == "+" else -bv)
+    elif FUSED and op in "+-" and bp is not None:  # c +- a*b
+        r = fma(bp[0] if op == "+" else -bp[0], bp[1], av)
     if not math.isfinite(r):
         raise Reject()
-    return f"({a} {op} {b})", r
+    return f"({a} {op} {b})", r, ((av, bv) if op == "*" else None)
 
 
 def make_program(rng, n_exprs):
@@ -134,7 +154,7 @@ def make_program(rng, n_exprs):
                 lines.append(f"show {src}")
                 expect.append(("int", v))
             else:
-                src, v = gen_float(rng, fvars, rng.randrange(1, 5))
+                src, v, _ = gen_float(rng, fvars, rng.randrange(1, 5))
                 lines.append(f"show {src}")
                 expect.append(("float", v))
         except Reject:

@@ -1,0 +1,85 @@
+-- statement errors and recovery
+x = = 1
+if x > 1
+print "hi"
+return 5
+break
+x ++
+a, b
+a, b 3
+show 1 2
+when x then
+end
+when x
+    show 1
+otherwise
+    show 2
+otherwise
+    show 3
+end
+otherwise
+recover
+end
+loop forever
+end
+loop i from 1 10
+end
+each in xs
+end
+each x of xs
+end
+task (
+task 5()
+end
+task f(me) => 1
+task f(x: int): int
+end
+task f(a b)
+end
+fixed X
+fixed = 3
+object
+end
+object lower
+    x
+    1 + 2
+    task f() => 1
+    show 3
+end
+shape S
+    fixed
+end
+choices C
+    1
+    A(x: int) = 3
+    show 1
+end
+alias = int
+alias A = 3
+use
+use "x" as
+use a.
+match x
+    => 1
+    1 2 => 3
+    when x => 4
+end
+attempt
+recover 3
+end
+foreign
+    x = 1
+    task f()
+end
+@inline
+x = 1
+@inline
+show 1
+@attr(
+task g()
+end
+task !=(o: int) -> bool => true
+parallel loop while x
+end
+parallel loop i from 1 to 9 by 2
+end

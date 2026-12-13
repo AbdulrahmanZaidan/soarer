@@ -163,6 +163,8 @@ fi
 # self-hosting: the lexer written in Soarer matches the Python lexer token for token
 python3 "$ROOT/tests/selfhost/check_lexer.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost lexer ($(tail -1 "$TMP/selfhost.txt" | sed 's/^lexer: //'))"
+python3 "$ROOT/tests/selfhost/check_parser.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+pass "selfhost parser ($(tail -1 "$TMP/selfhost.txt" | sed 's/^parser: //'))"
 # documentation: every example compiles and runs; the website builds
 python3 "$ROOT/tests/tools/check_docs.py" >/dev/null
 python3 "$ROOT/website/build.py" >/dev/null

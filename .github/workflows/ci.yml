@@ -29,7 +29,9 @@ jobs:
       - name: Formatting
         run: bin/soarer format --check examples stdlib benchmarks/soarer tests/run selfhost
       - name: Python lint (compiler)
-        run: python -m pyflakes compiler || true
+        run: |
+          python -m pip install --quiet pyflakes
+          python -m pyflakes compiler tests tools benchmarks/run.py website || true
       - name: Benchmarks (smoke, 1 run, no Python)
         run: python benchmarks/run.py --runs 1 --no-python --out /tmp/bench.md
 

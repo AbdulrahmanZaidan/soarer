@@ -8,11 +8,11 @@
 -- or comma, and before a line that starts with `.` (method chains). Comments start with
 -- `--`; block comments are `-[ ... ]-`.
 
--- One piece of a string literal: plain text, or the source of an interpolated expression
--- (`$name` or `${expr}`) with the byte offset where that source starts.
 use fs
 use unicode
 
+-- One piece of a string literal: plain text, or the source of an interpolated expression
+-- (`$name` or `${expr}`) with the byte offset where that source starts.
 shape Part
     text: str
     is_expr: bool
@@ -111,6 +111,7 @@ object Lexer
     depth: int = 0
     tokens: [Token] = []
     errors: [LexError] = []
+    base: int = 0      -- the offset of text[0] in the file (for `${...}` sources)
 
     task at(k: int) -> int
         when k < 0 or k >= n => give -1
@@ -183,12 +184,12 @@ object Lexer
     end
 
     task error(message: str, a: int, b: int, help: str = "")
-        errors.push(LexError(message, a, b, help))
+        errors.push(LexError(message, base + a, base + b, help))
     end
 
     task add(kind: str, word: str, a: int, b: int, space: bool, num: int = 0, too_big: bool = false,
              parts: [Part] = [])
-        tokens.push(Token(kind, word, a, b, num, too_big, parts, space, depth))
+        tokens.push(Token(kind, word, base + a, base + b, num, too_big, parts, space, depth))
     end
 
     task last_is_newline() -> bool => tokens.len > 0 and tokens[tokens.len - 1].kind == "newline"
@@ -300,7 +301,7 @@ object Lexer
         when at(i) == 48 and (at(i + 1) == 120 or at(i + 1) == 88 or at(i + 1) == 98 or at(i + 1) == 66
                 or at(i + 1) == 111 or at(i + 1) == 79)
             p = at(i + 1)
-            base = when p == 120 or p == 88 => 16 otherwise when p == 98 or p == 66 => 2 otherwise 8
+            radix = when p == 120 or p == 88 => 16 otherwise when p == 98 or p == 66 => 2 otherwise 8
             i += 2
             num = 0
             ndigits = 0
@@ -312,11 +313,11 @@ object Lexer
                     skip
                 end
                 h = hex_digit(d)
-                when h < 0 or h >= base => stop
-                when num > (9223372036854775807 - h) / base
+                when h < 0 or h >= radix => stop
+                when num > (9223372036854775807 - h) / radix
                     too_big = true
                 otherwise
-                    num = num * base + h
+                    num = num * radix + h
                 end
                 ndigits += 1
                 i += 1
@@ -499,7 +500,7 @@ object Lexer
                         skip
                     end
                     flush(parts, buf)
-                    parts.push(Part(slice(i + 2, j - 1), true, i + 2))
+                    parts.push(Part(slice(i + 2, j - 1), true, base + i + 2))
                     i = j
                     run = i
                     skip
@@ -508,7 +509,7 @@ object Lexer
                     j = name_end(i + 1)
                     when i > run => buf.push(slice(run, i))
                     flush(parts, buf)
-                    parts.push(Part(slice(i + 1, j), true, i + 1))
+                    parts.push(Part(slice(i + 1, j), true, base + i + 1))
                     i = j
                     run = i
                     skip
@@ -663,9 +664,10 @@ task read_source(path: str) -> str
     give read_file(path).replace("\r\n", "\n").replace("\r", "\n")
 end
 
--- Lexes a whole source text.
-task tokenize(text: str) -> Lexer
+-- Lexes a whole source text, or the source of a `${...}` that starts at offset base.
+task tokenize(text: str, base: int = 0) -> Lexer
     lx = Lexer(text)
+    lx.base = base
     lx.lex()
     give lx
 end

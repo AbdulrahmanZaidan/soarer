@@ -1,0 +1,25 @@
+-- Prints the syntax tree and the diagnostics of each file named on the command line, in the
+-- format tests/selfhost/check_parser.py compares with the Python parser.
+use lexer
+use parser
+
+task dump(path: str) -> str
+    res = parse_text(read_source(path))
+    out: [str] = ["file\t$path"]
+    when res.aborted
+        out.push("aborted")
+    otherwise
+        each s in res.body
+            parts: [str] = []
+            dump_node(s, parts)
+            out.push(join(parts, ""))
+        end
+    end
+    dump_diags(res.rep, out)
+    give join(out, "\n")
+end
+
+files = args()
+loop k from 1 until files.len
+    show dump(files[k])
+end

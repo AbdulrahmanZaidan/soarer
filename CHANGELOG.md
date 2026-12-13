@@ -106,6 +106,18 @@
   demo's scalar path computes `GRAVITY * dt` once, like its SIMD path, so both round
   the same way.
 
+- Self-hosting: the parser is written in Soarer too (`selfhost/parser.soar`). It builds the
+  same syntax tree and reports the same errors, warnings, help texts and notes as the
+  Python parser on every `.soar` file in the repository, on edge cases covering every
+  construct and every parser error, and on thousands of mutated programs
+  (`tests/selfhost/check_parser.py`, `tests/fuzz/fuzz_selfhost_parser.py`). Lexing and
+  parsing a 3.7 MB source takes 415 ms against 4.1 s in Python.
+- Floats print exactly like Python's `repr`: `0.00001` printed as `0.00001` instead of
+  `1e-05` (the switch to scientific notation was one exponent off).
+- `t.1e5` (a tuple field that is not a number) crashed the compiler; it is an error now.
+- The reference states the float rule on 64-bit ARM: `a * b + c` in one expression is a
+  fused multiply-add. The arithmetic fuzzer models it instead of reporting it as a bug.
+- CI installs pyflakes for its Python lint step; before, the step checked nothing.
 - Self-hosting has started: the lexer is written in Soarer (`selfhost/lexer.soar`). It
   produces the same tokens and errors as the Python lexer on every `.soar` file in the
   repository, on edge cases and on random inputs (`tests/selfhost/check_lexer.py`,

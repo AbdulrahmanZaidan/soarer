@@ -36,7 +36,7 @@ Last updated: 2026-12-13.
 | `wait` on a list of futures | Documented | `tests/run/wait_all.soar` |
 | Source-level debug info (DWARF line tables) | Tested | `soarer build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
 | Freestanding / no-runtime mode | Verified | object with no undefined symbols, linked into a C host; cross-compiled for aarch64, x86-64, thumbv7em (not run on real boards) |
-| Self-hosting compiler | In progress | lexer ported to Soarer and Verified: identical tokens and errors to the Python lexer on every repository file, edge cases and random inputs (`selfhost/`, checked in CI); parser, checker and code generator not started |
+| Self-hosting compiler | In progress | lexer and parser ported to Soarer and Verified: identical tokens, syntax trees and diagnostics to the Python compiler on every repository file, edge cases, random inputs and mutated programs (`selfhost/`, checked in CI); checker and code generator not started |
 
 ## Runtime
 

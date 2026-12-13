@@ -87,6 +87,12 @@ Numeric limits are written `int.max`, `u8.min`, `float.epsilon`, and so on.
 Conversions between numeric types are explicit with `as`. In debug builds, integer
 overflow panics; `x as u8` truncates on purpose.
 
+Float arithmetic is IEEE 754, with one exception that follows C compilers: on 64-bit ARM,
+a multiply and an add or subtract written in one expression (`a * b + c`, `c - a * b`,
+`x += a * b`) is a fused multiply-add, rounded once instead of twice. It is faster and
+slightly more accurate, but the last digit can differ from an x86_64 build. Write the
+product to a variable first (`p = a * b` then `p + c`) to get two roundings everywhere.
+
 ```soarer
 a: u8 = 250
 b = a as int + 10

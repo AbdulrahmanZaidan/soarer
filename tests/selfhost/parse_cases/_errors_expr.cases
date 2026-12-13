@@ -1,0 +1,345 @@
+x = (1, 2
+-- case
+y = [1, 2
+-- case
+z = {1: 2, 3}
+-- case
+w = {1, 2: 3}
+-- case
+a = !b
+-- case
+c = 1 +
+-- case
+d = f(1 2)
+-- case
+e = f(a:)
+-- case
+g = x.
+-- case
+h = x.1e5
+-- case
+i = x.0.1.2
+-- case
+j = x.match
+-- case
+k = t.
+-- case
+l = 3 as
+-- case
+m = 3 is
+-- case
+n: = 1
+-- case
+o: [ = 1
+-- case
+p: {int = 1
+-- case
+q: (int, = 1
+-- case
+r: task(int -> int = 1
+-- case
+s: Map<int, = 1
+-- case
+t: 3 = 1
+-- case
+u = when a => b
+-- case
+v = when a b otherwise c
+-- case
+aa = match x
+    1 => 2
+-- case
+bb = "bad ${1 +} interp"
+-- case
+cc = "two ${a b} parts"
+-- case
+dd = "unterminated ${a
+-- case
+ee = "nested ${"inner ${x}"}"
+-- case
+ff = 'ab'
+-- case
+gg = 1 2
+-- case
+hh = alloc
+-- case
+ii = sizeof()
+-- case
+jj = value
+-- case
+kk = - - 9223372036854775808
+-- case
+ll = -(-9223372036854775808)
+-- case
+mm = [N]int
+-- case
+nn: [N]int = 1
+-- case
+oo: [MAX_N] = 1
+-- case
+pp: [Ab]int = 1
+-- case
+qq = x < y > z
+-- case
+rr = f<int, >(1)
+-- case
+ss = f<int>> 3
+-- case
+tt = (a, b) =>
+-- case
+uu = task(n: int)
+-- case
+vv = task(x) -> => 1
+-- case
+show x.0.1.2
+-- case
+show f<int, str>(1)
+-- case
+show f<A<B<C>>>(1)
+-- case
+show f<A<B<C>>=(1)
+-- case
+show a < b, c > (d)
+-- case
+show f<int>
+(1)
+-- case
+x: [N]int = 1
+-- case
+x: [N] = 1
+-- case
+x: [Nm]int = 1
+-- case
+x: [N]
+
+-- case
+x: [3]int = 1
+-- case
+x: [99999999999999999999]int = 1
+-- case
+show t.99999999999999999999
+-- case
+show t.0xFFFFFFFFFFFFFFFFF
+-- case
+show t.0b1
+-- case
+show -9223372036854775809
+-- case
+show --9223372036854775808
+-- case
+show - -5
+-- case
+show -0.0, -1e400, 1e400, 0.1e-3
+-- case
+show ((a, b) => a)(1, 2)
+-- case
+show (a,
+ b) => a
+-- case
+show (1 +
+ 2)
+-- case
+show [
+1,
+2
+]
+-- case
+show {
+}
+-- case
+show {
+1: 2,
+}
+-- case
+show f(
+a: 1,
+b: 2
+)
+-- case
+when (a > b) => show a
+-- case
+when x => y => 1
+-- case
+match x
+    n when (n > 1) => show n
+end
+-- case
+x = task()
+    show 1
+end
+-- case
+x = task() => 1
+-- case
+x = task(a: int) -> int
+    give a
+end
+-- case
+show "${}"
+-- case
+show "${a}${b}"
+-- case
+show "$a$b"
+-- case
+show "${a
+b}"
+-- case
+show "${ x  }"
+-- case
+show "${a] }"
+-- case
+show "${(}"
+-- case
+show "x ${1 + "y ${2}"} z"
+-- case
+task f(...)
+end
+-- case
+foreign
+    task f(...) -> int
+    task g(a: int, ...)
+end
+-- case
+task f(a: int...) => a
+-- case
+object O
+    task end() => 1
+    task task() => 1
+    task show(x: int) => x
+end
+-- case
+choices C
+    A, B, C
+end
+-- case
+choices C
+    A(x: int) = 1,
+    B
+end
+-- case
+choices C
+    @inline
+    task f() => 1
+    show 1
+end
+-- case
+trait T
+    task a()
+    task b() -> int
+    @x
+    task c()
+end
+-- case
+trait T
+    task a() show 1
+end
+-- case
+@a @b
+task f() => 1
+-- case
+@a
+object O
+end
+-- case
+@a
+choices C
+    A
+end
+-- case
+@a
+foreign
+end
+-- case
+@a
+fixed X = 1
+-- case
+x = 1 -- comment
+-[ block ]- y = 2
+-- case
+show a
+    .b
+    .c()
+-- case
+loop i from 1 to 10 by
+end
+-- case
+each a, in xs
+end
+-- case
+each (a, b in xs
+end
+-- case
+parallel each x in y
+end
+-- case
+parallel show 1
+end
+-- case
+match x
+end
+-- case
+match x
+    1 =>
+        show 1
+    2 => show 2
+end
+-- case
+attempt
+recover
+    show 1
+end
+-- case
+defer
+    show 1
+
+-- case
+unsafe
+
+-- case
+x = when a => b
+otherwise c
+-- case
+x = when a
+ => b otherwise c
+-- case
+x = [when a => b otherwise c]
+-- case
+x = match y
+    1 => 2
+    default => 3
+end + 1
+-- case
+show 1 ?? 2 ?? 3, a or b and c, not a == b, a & b | c ^ d << 1 >> 2, a % b // c
+-- case
+show x is not y
+-- case
+show x in y, x not in y
+-- case
+show a .. b
+-- case
+show a..b..c
+-- case
+x.y.z = 1
+-- case
+x[1] = 2
+-- case
+x.0 = 1
+-- case
+f() = 1
+-- case
+(a, b) = (1, 2)
+-- case
+a, = 1
+-- case
+task f() -> int:
+    give 1
+end
+-- case
+task f()
+    give 1, 2
+end
+-- case
+give
+-- case
+stop 1
+-- case
+skip x

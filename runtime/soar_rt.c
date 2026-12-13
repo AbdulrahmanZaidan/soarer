@@ -988,11 +988,11 @@ static int fmt_double(char *buf, size_t sz, double v, int maxprec) {
     for (int p = 1; p <= maxprec; p++) {
         n = snprintf(buf, sz, "%.*g", p, v);
         if (maxprec <= 9 ? (float)strtod(buf, NULL) == (float)v : strtod(buf, NULL) == v) {
-            /* like Python: plain notation for exponents in [-5, 16) */
+            /* like Python's repr: plain notation for exponents in [-4, 16) */
             char *e = strchr(buf, 'e');
             if (e) {
                 int ex = atoi(e + 1);
-                if (ex >= -5 && ex < 16) {
+                if (ex >= -4 && ex < 16) {
                     int dec = p - 1 - ex;
                     if (dec < 0) dec = 0;
                     n = snprintf(buf, sz, "%.*f", dec, v);

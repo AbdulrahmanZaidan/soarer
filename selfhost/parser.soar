@@ -1,0 +1,2066 @@
+-- The Soarer parser, written in Soarer: the second part of the self-hosted compiler.
+--
+-- It builds the same syntax tree as compiler/soarer/parser.py, and reports the same errors,
+-- checked by tests/selfhost/check_parser.py over every .soar file in the repository.
+-- Recursive descent for statements and types, precedence climbing for expressions.
+--
+-- Every syntax tree node is a `Node`. Its `kind` is the name of the matching class in
+-- compiler/soarer/syntax.py, and NODE_FIELDS below says where each of that class's fields
+-- is kept. A parse error unwinds with `fail PARSE` to the statement being parsed, which is
+-- skipped; after 40 errors `fail TOO_MANY` stops the whole parse.
+use lexer
+use unicode
+
+-- a range of byte offsets in the source, end exclusive
+shape Span
+    a: int
+    b: int
+
+    -- from the start of this span to the end of `o` (never shrinking)
+    task to(o: Span) -> Span => Span(a, max(b, o.b))
+end
+
+object Node
+    kind: str
+    span: Span
+    text: str = ""          -- the first text field (a name, an operator, a string's text)
+    text2: str = ""         -- the second one (TypeDecl: the name)
+    num: int = 0            -- IntLit: the value
+    big: int = 0            -- IntLit beyond 64 bits: 1 when the value is 2^63, 2 when larger
+    real: float = 0.0       -- FloatLit: the value
+    flag: bool = false      -- the first bool field
+    flag2: bool = false     -- the second one
+    span2: Span = Span(0, 0)  -- a second span (the name of a declaration or a loop variable)
+    kids: [Node] = []       -- node, list and optional fields, in order
+    extra: [Node] = []      -- attributes attached to a node that has no `attrs` field
+    has_extra: bool = false
+end
+
+-- Where each kind keeps its fields, in the order syntax.py declares them:
+-- t text, x text2, i num/big, r real, b flag, c flag2, @ span2, k the next kid.
+NODE_FIELDS: {str: str} = {
+    "TName": "tkk", "TList": "k", "TArray": "kk", "TMap": "kk", "TSet": "k", "TTuple": "k",
+    "TOptional": "k", "TUnion": "k", "TPtr": "k", "TFunc": "kk",
+    "IntLit": "i", "FloatLit": "r", "BoolLit": "b", "CharLit": "t", "StrLit": "t", "Interp": "k",
+    "EmptyLit": "", "Name": "t", "Me": "", "ListLit": "k", "MapLit": "kk", "SetLit": "k",
+    "TupleLit": "k", "Unary": "tk", "Binary": "tkk", "RangeExpr": "kkb", "Call": "kkk",
+    "Arg": "kkbc", "Member": "kt@", "Index": "kk", "Lambda": "kkkb", "Cast": "kk", "IsExpr": "kk",
+    "AddressOf": "k", "Deref": "k", "Alloc": "kk", "SizeOf": "k", "MatchExpr": "kk",
+    "WhenExpr": "kkk", "WaitExpr": "k",
+    "ExprStmt": "k", "Show": "k", "Ask": "kkk", "Assign": "kkkkb", "Destructure": "kk",
+    "When": "kk", "LoopTimes": "kk", "LoopRange": "t@kkkkb", "LoopWhile": "kkb", "Each": "kkkb",
+    "Give": "k", "Stop": "", "Skip": "", "MatchArm": "kkk", "Match": "kk", "Attempt": "kkk",
+    "Defer": "k", "Parallel": "k", "Unsafe": "k", "Free": "k", "Fail": "k", "Yield": "k",
+    "Wait": "k", "Block": "k",
+    "PWild": "", "PValue": "k", "PRange": "kkb", "PBind": "tk", "PVariant": "tkk", "PTuple": "k",
+    "PEmpty": "",
+    "Attribute": "tk", "Param": "tkkbc", "TypeParam": "tk", "FuncDecl": "t@kkkkkbkc",
+    "FieldDecl": "tkkb", "TypeDecl": "tx@kkkkk", "Variant": "tkk", "EnumDecl": "t@kkkk",
+    "AliasDecl": "tkk", "UseDecl": "kkk", "ForeignBlock": "kkk"
+}
+
+-- the kid that holds the `attrs` list of the declarations that have one
+task attrs_slot(kind: str) -> int
+    give match kind
+        "FuncDecl" => 4
+        "TypeDecl" => 4
+        "EnumDecl" => 2
+        "ForeignBlock" => 2
+        default => -1
+    end
+end
+
+-- Kinds that only group other nodes: a list `[...]`, a tuple `(...)`, a string, a span, and
+-- the missing value.
+NONE: Node = Node("none", Span(0, 0))
+
+task is_none(n: Node) -> bool => n.kind == "none"
+
+task node(kind: str, span: Span, kids: [Node]) -> Node
+    n = Node(kind, span)
+    n.kids = kids
+    give n
+end
+
+task named(kind: str, span: Span, text: str, kids: [Node]) -> Node
+    n = Node(kind, span)
+    n.text = text
+    n.kids = kids
+    give n
+end
+
+task lst(items: [Node]) -> Node => node("list", Span(0, 0), items)
+
+task tup(items: [Node]) -> Node => node("tuple", Span(0, 0), items)
+
+task txt(s: str) -> Node => named("text", Span(0, 0), s, [])
+
+task span_ref(s: Span) -> Node => node("span", s, [])
+
+task with_flag(n: Node, f: bool) -> Node
+    n.flag = f
+    give n
+end
+
+task with_span2(n: Node, s: Span) -> Node
+    n.span2 = s
+    give n
+end
+
+-- ------------------------------------------------------------------ diagnostics
+fixed PARSE = "parse error"
+fixed TOO_MANY = "too many errors"
+fixed MAX_ERRORS = 40
+
+shape Note
+    message: str
+    span: Span
+end
+
+shape Diag
+    level: str      -- error or warning
+    message: str
+    span: Span
+    help: str       -- "" when there is none
+    code: str       -- "style" for style warnings
+    notes: [Note]
+end
+
+-- Collects diagnostics like compiler/soarer/diagnostics.py: the same message at the same
+-- place is kept once, and the 40th error stops compilation.
+object Reporter
+    diags: [Diag] = []
+
+    task add(d: Diag)
+        each o in diags
+            when o.message == d.message and o.span == d.span and o.level == d.level => give
+        end
+        diags.push(d)
+        when error_count() >= MAX_ERRORS => fail TOO_MANY
+    end
+
+    task error(message: str, span: Span, help: str = "")
+        add(Diag("error", message, span, help, "", []))
+    end
+
+    task warning(message: str, span: Span, help: str = "", code: str = "")
+        add(Diag("warning", message, span, help, code, []))
+    end
+
+    task error_count() -> int
+        k = 0
+        each d in diags
+            when d.level == "error" => k += 1
+        end
+        give k
+    end
+
+    task truncate(n: int)
+        loop while diags.len > n
+            diags.pop()
+        end
+    end
+end
+
+-- ------------------------------------------------------------------ tables
+BINARY_PREC: {str: int} = {
+    "??": 1, "or": 2, "and": 3,
+    "==": 5, "!=": 5, "<": 5, ">": 5, "<=": 5, ">=": 5, "is": 5, "in": 5,
+    "..": 6, "..<": 6,
+    "|": 7, "^": 8, "&": 9, "<<": 10, ">>": 10,
+    "+": 11, "-": 11, "*": 12, "/": 12, "%": 12,
+    "as": 13, "**": 15
+}
+-- the keywords that are binary operators
+WORD_OPERATORS: {str} = {"and", "or", "is", "in", "as"}
+fixed UNARY_PREC = 14
+fixed NOT_PREC = 4
+
+COMPOUND: {str: str} = {
+    "+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%", "&=": "&", "|=": "|",
+    "^=": "^", "<<=": "<<", ">>=": ">>", "**=": "**"
+}
+
+-- operators a type can define (`!=` is refused with an error: it comes from `==`)
+OPERATOR_METHODS: {str} = {
+    "+", "-", "*", "/", "%", "==", "<", "[", "**", "&", "|", "^", "<<", ">>", "~", "!="
+}
+
+-- keywords allowed as member names (`map.value`)
+MEMBER_KEYWORDS: {str} = {
+    "value", "free", "alloc", "to", "from", "in", "times", "end", "default", "empty", "wait",
+    "show", "match", "is", "until", "into"
+}
+
+-- names from other languages, with the Soarer way to say them
+task foreign_keyword_hint(name: str) -> str
+    give match name
+        "if" => "Soarer uses `when cond ... otherwise ... end`"
+        "else" => "Soarer uses `otherwise`"
+        "elif" => "Soarer uses `otherwise when cond`"
+        "for" => "Soarer uses `each x in items` or `loop i from 1 to 10`"
+        "def", "fn", "func", "function" => "Soarer declares functions with `task name(params) ... end`"
+        "return" => "Soarer returns values with `give value`"
+        "let", "var" => "Soarer declares variables by assigning: `x = 5`"
+        "const" => "Soarer declares constants with `fixed name = value`"
+        "class" => "Soarer declares classes with `object Name ... end`"
+        "struct" => "Soarer declares value types with `shape Name ... end`"
+        "enum" => "Soarer declares enumerations with `choices Name ... end`"
+        "import" => "Soarer imports modules with `use name`"
+        "break" => "Soarer leaves a loop with `stop`"
+        "continue" => "Soarer jumps to the next iteration with `skip`"
+        "try", "catch" => "Soarer handles errors with `attempt ... recover err ... end`"
+        "switch" => "Soarer uses `match value ... end`"
+        "case" => "Soarer uses `match value` with arms `pattern => statement`"
+        "null", "nil", "None" => "Soarer uses `empty` for missing values"
+        "pass" => "an empty block is allowed in Soarer; just write nothing"
+        default => ""
+    end
+end
+
+PRINT_NAMES: {str} = {"print", "println", "printf", "console", "puts", "echo"}
+
+FOREIGN_NAMES: {str} = {
+    "if", "else", "elif", "for", "def", "fn", "func", "function", "return", "let", "var",
+    "const", "class", "struct", "enum", "import", "break", "continue", "try", "catch",
+    "switch", "case", "null", "nil", "None"
+}
+
+NOT_KEYWORDS: {str} = {"break", "continue", "return", "None", "null", "nil", "pass"}
+
+-- ------------------------------------------------------------------ token helpers
+task tok_span(t: Token) -> Span => Span(t.begin, t.finish)
+
+-- whether t is the keyword or operator s
+task tis(t: Token, s: str) -> bool => t.text == s and (t.kind == "kw" or t.kind == "op")
+
+task describe(t: Token) -> str
+    give match t.kind
+        "newline" => "end of line"
+        "eof" => "end of file"
+        "kw" => "keyword `${t.text}`"
+        default => "`${t.text}`"
+    end
+end
+
+-- the text of a string literal without its interpolations (`use "path"`, `foreign "lib"`)
+task literal_text(t: Token) -> str
+    pieces: [str] = []
+    each part in t.parts
+        when not part.is_expr => pieces.push(part.text)
+    end
+    give join(pieces, "")
+end
+
+task is_ascii_word(s: str) -> bool
+    when s.len == 0 => give false
+    loop k from 0 until s.len
+        when not is_ascii_letter(s[k] as int) => give false
+    end
+    give true
+end
+
+task is_ascii_digits(s: str) -> bool
+    when s.len == 0 => give false
+    loop k from 0 until s.len
+        when not is_digit(s[k] as int) => give false
+    end
+    give true
+end
+
+-- The digits of an int literal and their radix: `0x1F` gives ("1F", 16).
+task literal_digits(text: str) -> (str, int)
+    clean = text.replace("_", "")
+    when clean.len > 1 and clean[0] == 48
+        p = clean[1] as int
+        when p == 120 or p == 88 => give (clean[2..<clean.len], 16)
+        when p == 98 or p == 66 => give (clean[2..<clean.len], 2)
+        when p == 111 or p == 79 => give (clean[2..<clean.len], 8)
+    end
+    give (clean, 10)
+end
+
+-- The decimal text of an int literal of any size (a tuple field `t.0x1F` is `t.31`).
+task int_literal_text(t: Token) -> str
+    when not t.too_big => give str(t.number)
+    ds, radix = literal_digits(t.text)
+    -- decimal digits, least significant first
+    dec: [int] = [0]
+    loop k from 0 until ds.len
+        carry = hex_digit(ds[k] as int)
+        loop j from 0 until dec.len
+            v = dec[j] * radix + carry
+            dec[j] = v % 10
+            carry = v / 10
+        end
+        loop while carry > 0
+            dec.push(carry % 10)
+            carry = carry / 10
+        end
+    end
+    out: [str] = []
+    k = dec.len - 1
+    loop while k > 0 and dec[k] == 0
+        k -= 1
+    end
+    loop while k >= 0
+        out.push(str(dec[k]))
+        k -= 1
+    end
+    give join(out, "")
+end
+
+-- An int literal node. Values that do not fit in 64 bits keep `big`: 1 for exactly 2^63 (so
+-- that `-9223372036854775808` is a valid literal), 2 for anything larger.
+task int_lit(span: Span, t: Token) -> Node
+    n = Node("IntLit", span)
+    when t.too_big
+        n.big = when int_literal_text(t) == "9223372036854775808" => 1 otherwise 2
+    otherwise
+        n.num = t.number
+    end
+    give n
+end
+
+task negate_int(span: Span, e: Node) -> Node
+    n = Node("IntLit", span)
+    when e.big == 1
+        n.num = -9223372036854775807 - 1
+    otherwise when e.big == 2
+        n.big = 2
+    otherwise when e.num == -9223372036854775807 - 1
+        n.big = 1
+    otherwise
+        n.num = -e.num
+    end
+    give n
+end
+
+-- the line (from 1) of a byte offset
+task line_of(source: str, offset: int) -> int
+    line = 1
+    stop_at = min(offset, source.len)
+    loop k from 0 until stop_at
+        when source[k] == 10 => line += 1
+    end
+    give line
+end
+
+-- ------------------------------------------------------------------ the parser
+object Parser
+    toks: [Token]
+    source: str                 -- the whole file, for line numbers in notes
+    rep: Reporter
+    pos: int = 0
+    nl_depth: int = 0           -- newlines at other bracket depths are insignificant
+    no_lambda_depth: int = -1   -- `x => ...` is not a lambda at this depth (when/guard conditions)
+    in_foreign: bool = false
+    foreign_lib: str = ""
+    stmt_stack: [Span] = []     -- statements being parsed (for "block opened here" notes)
+
+    -- ---------------------------------------------------------- tokens
+    task visible(k: int) -> bool => toks[k].kind != "newline" or toks[k].depth == nl_depth
+
+    -- moves past newlines that do not count here
+    task settle()
+        last = toks.len - 1
+        loop while pos < last and not visible(pos)
+            pos += 1
+        end
+    end
+
+    task tok() -> Token
+        settle()
+        give toks[pos]
+    end
+
+    task kind() -> str
+        settle()
+        give toks[pos].kind
+    end
+
+    task word() -> str
+        settle()
+        give toks[pos].text
+    end
+
+    task here() -> Span
+        settle()
+        give tok_span(toks[pos])
+    end
+
+    task prev_span() -> Span => tok_span(toks[pos - 1])
+
+    task peek(k: int = 1) -> Token
+        settle()
+        i = pos
+        left = k
+        last = toks.len - 1
+        loop while left > 0 and i < last
+            i += 1
+            when visible(i) => left -= 1
+        end
+        give toks[i]
+    end
+
+    task at(s: str) -> bool
+        settle()
+        give tis(toks[pos], s)
+    end
+
+    -- In a type, `>>` (and `>=`, `>>=`) closing nested generics is really `>` followed by the
+    -- rest: split the token so `List<Weak<A>>` parses.
+    task split_angle()
+        t = tok()
+        when t.kind == "op" and (t.text == ">>" or t.text == ">=" or t.text == ">>=")
+            first = Token(t.kind, ">", t.begin, t.begin + 1, t.number, t.too_big, t.parts, t.space_before,
+                t.depth)
+            rest = Token(t.kind, t.text[1..<t.text.len], t.begin + 1, t.finish, t.number, t.too_big, t.parts,
+                false, t.depth)
+            toks[pos] = first
+            toks.insert(pos + 1, rest)
+        end
+    end
+
+    task advance() -> Token
+        t = tok()
+        when pos < toks.len - 1 => pos += 1
+        give t
+    end
+
+    task accept(s: str) -> bool
+        when at(s)
+            advance()
+            give true
+        end
+        give false
+    end
+
+    task error(message: str, help: str = "")
+        error_at(message, here(), help)
+    end
+
+    task error_at(message: str, span: Span, help: str = "")
+        rep.error(message, span, help)
+        fail PARSE
+    end
+
+    task expect(s: str, help: str = "") -> Token
+        when at(s) => give advance()
+        error("expected `$s` but found ${describe(tok())}", help)
+        give tok()
+    end
+
+    task expect_ident(what: str = "a name") -> Token
+        when kind() == "ident" => give advance()
+        help = ""
+        when kind() == "kw" => help = "`${word()}` is a reserved keyword and cannot be used as a name"
+        error("expected $what but found ${describe(tok())}", help)
+        give tok()
+    end
+
+    task skip_newlines()
+        loop while kind() == "newline"
+            advance()
+        end
+    end
+
+    task end_stmt()
+        when kind() == "newline"
+            advance()
+            give
+        end
+        when kind() == "eof" or at("end") => give
+        help = ""
+        when word() == "then"
+            help = "Soarer does not use `then`; start the block on the next line"
+        otherwise when kind() == "op" and word() == "="
+            help = "did you mean `==` to compare values?"
+        end
+        error("unexpected ${describe(tok())} after statement", help)
+    end
+
+    -- error recovery: skip to the start of the next statement
+    task sync()
+        depth = 0
+        loop while kind() != "eof"
+            when kind() == "newline" and depth <= 0
+                advance()
+                give
+            end
+            when kind() == "op"
+                w = word()
+                when w == "(" or w == "[" or w == "{" => depth += 1
+                when w == ")" or w == "]" or w == "}" => depth -= 1
+            end
+            advance()
+        end
+    end
+
+    -- ---------------------------------------------------------- program
+    task parse_module() -> [Node] => parse_block(["end"], true)
+
+    task parse_block(terms: [str], top: bool = false) -> [Node]
+        stmts: [Node] = []
+        skip_newlines()
+        loop
+            when kind() == "eof"
+                when not top
+                    want: [str] = []
+                    each t in terms
+                        want.push("`$t`")
+                    end
+                    notes: [Note] = []
+                    when stmt_stack.len > 0
+                        opener = stmt_stack[stmt_stack.len - 1]
+                        line = line_of(source, opener.a)
+                        notes.push(Note("the block that is never closed starts here (line $line)", opener))
+                    end
+                    message = "unexpected end of file; expected ${join(want, " or ")} to close the block"
+                    help = "every `when`, `loop`, `each`, `task`, `object`, ... block is closed with `end`"
+                    rep.add(Diag("error", message, here(), help, "", notes))
+                    fail PARSE
+                end
+                stop
+            end
+            when not top and kind() == "kw" and terms.contains(word()) => stop
+            when top and at("end")
+                rep.error("unexpected `end` with no open block", here(),
+                    "remove this `end`, or check for a missing `when`/`loop`/`task` above")
+                advance()
+                skip_newlines()
+                skip
+            end
+            attempt
+                s = parse_stmt()
+                when not is_none(s) => stmts.push(s)
+            recover err
+                when err.message == TOO_MANY => fail TOO_MANY
+                sync()
+            end
+            skip_newlines()
+        end
+        give stmts
+    end
+
+    -- ---------------------------------------------------------- statements
+    task parse_attrs() -> [Node]
+        attrs: [Node] = []
+        loop while at("@")
+            start = tok_span(advance())
+            name = expect_ident("an attribute name").text
+            args: [Node] = []
+            when at("(") and not tok().space_before
+                advance()
+                loop while not at(")")
+                    when kind() == "ident" and tis(peek(), ":")
+                        key = advance().text
+                        advance()
+                        args.push(tup([txt(key), parse_expr()]))
+                    otherwise
+                        args.push(parse_expr())
+                    end
+                    when not accept(",") => stop
+                end
+                expect(")")
+            end
+            attrs.push(named("Attribute", start.to(prev_span()), name, [lst(args)]))
+            skip_newlines()
+        end
+        give attrs
+    end
+
+    task parse_stmt() -> Node
+        stmt_stack.push(here())
+        defer stmt_stack.pop()
+        give parse_stmt_inner()
+    end
+
+    task parse_stmt_inner() -> Node
+        t = tok()
+        when tis(t, "@")
+            attrs = parse_attrs()
+            s = parse_stmt()
+            slot = attrs_slot(s.kind)
+            when slot >= 0
+                s.kids[slot] = lst(attrs + s.kids[slot].kids)
+            otherwise when s.kind == "Assign"
+                set_extra_attrs(s, attrs)
+            otherwise
+                rep.error("attributes can only be attached to declarations", attrs[0].span)
+            end
+            give s
+        end
+        when t.kind == "kw"
+            give match t.text
+                "show" => stmt_show()
+                "ask" => stmt_ask()
+                "when" => stmt_when()
+                "loop" => stmt_loop()
+                "each" => stmt_each(false)
+                "task" => stmt_task(false, false)
+                "give" => stmt_give()
+                "stop" => stmt_stop("Stop")
+                "skip" => stmt_stop("Skip")
+                "use" => stmt_use()
+                "fixed" => stmt_fixed()
+                "object" => type_decl("object")
+                "shape" => type_decl("shape")
+                "trait" => type_decl("trait")
+                "choices" => stmt_choices()
+                "alias" => stmt_alias()
+                "match" => stmt_match()
+                "attempt" => stmt_attempt()
+                "defer" => stmt_defer()
+                "parallel" => stmt_parallel()
+                "unsafe" => stmt_unsafe()
+                "free" => stmt_unary("Free")
+                "fail" => stmt_unary("Fail")
+                "yield" => stmt_unary("Yield")
+                "wait" => stmt_unary("Wait")
+                "foreign" => stmt_foreign()
+                "otherwise" => stmt_error("`otherwise` without a matching `when`")
+                "recover" => stmt_error("`recover` without a matching `attempt`")
+                "end" => stmt_error("unexpected `end`")
+                default => parse_simple_stmt(false)
+            end
+        end
+        give parse_simple_stmt(false)
+    end
+
+    -- attributes on a node without an `attrs` field
+    task set_extra_attrs(n: Node, attrs: [Node])
+        n.extra = attrs
+        n.has_extra = true
+    end
+
+    task stmt_error(message: str) -> Node
+        error(message)
+        give NONE
+    end
+
+    task parse_simple_stmt(inline: bool) -> Node
+        start = here()
+        e = parse_expr()
+        when at(",")
+            targets = [e]
+            loop while accept(",")
+                targets.push(parse_expr())
+            end
+            when not at("=")
+                error("expected `=` after a list of assignment targets",
+                    "write `a, b = b, a` to assign several values at once")
+            end
+            advance()
+            val = parse_expr_list_as_tuple()
+            when not inline => end_stmt()
+            give node("Destructure", start.to(val.span), [lst(targets), val])
+        end
+        when at(":")
+            advance()
+            ty = parse_type()
+            val = NONE
+            when accept("=") => val = parse_expr_list_as_tuple()
+            when not inline => end_stmt()
+            give node("Assign", start.to(prev_span()), [e, val, NONE, ty])
+        end
+        when at("=")
+            advance()
+            val = parse_expr_list_as_tuple()
+            when not inline => end_stmt()
+            give node("Assign", start.to(val.span), [e, val, NONE, NONE])
+        end
+        when kind() == "op" and COMPOUND.has(word())
+            op = COMPOUND[advance().text]
+            val = parse_expr()
+            when not inline => end_stmt()
+            give node("Assign", start.to(val.span), [e, val, txt(op), NONE])
+        end
+        when kind() == "op" and word() == "++" => error("Soarer has no `++` operator", "use `x += 1`")
+        when not inline
+            when kind() != "newline" and kind() != "eof" and not at("end")
+                help = ""
+                when e.kind == "Name" and PRINT_NAMES.has(e.text)
+                    help = "to print text use `show`, e.g. show \"Hello\""
+                otherwise when e.kind == "Name" and FOREIGN_NAMES.has(e.text)
+                    help = foreign_keyword_hint(e.text)
+                end
+                error("unexpected ${describe(tok())} after expression", help)
+            end
+            end_stmt()
+        end
+        when e.kind == "Name" and NOT_KEYWORDS.has(e.text)
+            rep.error("`${e.text}` is not a Soarer keyword", e.span, foreign_keyword_hint(e.text))
+        end
+        give node("ExprStmt", e.span, [e])
+    end
+
+    task parse_expr_list_as_tuple() -> Node
+        e = parse_expr()
+        when at(",")
+            items = [e]
+            loop while accept(",")
+                items.push(parse_expr())
+            end
+            give node("TupleLit", e.span.to(items[items.len - 1].span), [lst(items)])
+        end
+        give e
+    end
+
+    task stmt_show() -> Node
+        start = tok_span(advance())
+        args: [Node] = []
+        when kind() != "newline" and kind() != "eof"
+            args.push(parse_expr())
+            loop while accept(",")
+                args.push(parse_expr())
+            end
+        end
+        end_stmt()
+        give node("Show", start, [lst(args)])
+    end
+
+    task stmt_ask() -> Node
+        start = tok_span(advance())
+        prompt = NONE
+        when not at("into") => prompt = parse_expr()
+        expect("into", "write `ask \"Question?\" into variable`")
+        target = parse_postfix(parse_primary())
+        ty = NONE
+        when target.kind == "Name" and accept(":") => ty = parse_type()
+        end_stmt()
+        give node("Ask", start.to(target.span), [prompt, target, ty])
+    end
+
+    task parse_inline_stmt() -> Node
+        t = tok()
+        when t.kind == "kw"
+            give match t.text
+                "give" => stmt_give()
+                "stop" => stmt_stop("Stop")
+                "skip" => stmt_stop("Skip")
+                "show" => stmt_show()
+                "fail" => stmt_unary("Fail")
+                "free" => stmt_unary("Free")
+                "wait" => stmt_unary("Wait")
+                "yield" => stmt_unary("Yield")
+                "defer" => stmt_defer()
+                default => parse_simple_stmt(false)
+            end
+        end
+        give parse_simple_stmt(false)
+    end
+
+    -- an expression in which `x => ...` at this depth is not a lambda (a condition followed
+    -- by `=>`)
+    task parse_condition(depth: int) -> Node
+        saved = no_lambda_depth
+        no_lambda_depth = depth
+        defer no_lambda_depth = saved
+        give parse_expr()
+    end
+
+    task stmt_when() -> Node
+        kw = advance()
+        start = tok_span(kw)
+        cond = parse_condition(kw.depth)
+        when kind() != "newline"
+            -- inline form:  when x > 3 give x   or   when x > 3 => show x
+            accept("=>")
+            when at("end") => error("expected a statement after the condition")
+            s = parse_inline_stmt()
+            give node("When", start.to(s.span), [lst([tup([cond, lst([s])])]), NONE])
+        end
+        branches = [tup([cond, lst(parse_block(["otherwise", "end"]))])]
+        other = NONE
+        loop while at("otherwise")
+            ot = advance()
+            when at("when")
+                advance()
+                c = parse_expr()
+                branches.push(tup([c, lst(parse_block(["otherwise", "end"]))]))
+                skip
+            end
+            when kind() != "newline" and is_none(other) and kind() != "eof"
+                s = NONE
+                when not at("end") => s = parse_inline_stmt()
+                other = lst(when is_none(s) => [] otherwise [s])
+                skip_newlines()
+                when at("end") => stop
+                skip
+            end
+            other = lst(parse_block(["end", "otherwise"]))
+            when at("otherwise")
+                error_at("`otherwise` without a condition must be the last branch", tok_span(ot))
+            end
+        end
+        fin = expect("end")
+        end_stmt()
+        give node("When", start.to(tok_span(fin)), [lst(branches), other])
+    end
+
+    task stmt_loop() -> Node
+        start = tok_span(advance())
+        when kind() == "newline"
+            body = parse_block(["end"])
+            fin = expect("end")
+            end_stmt()
+            give node("LoopWhile", start.to(tok_span(fin)), [NONE, lst(body)])
+        end
+        when at("while") or at("until")
+            is_until = advance().text == "until"
+            cond = parse_expr()
+            body = parse_block(["end"])
+            fin = expect("end")
+            end_stmt()
+            give with_flag(node("LoopWhile", start.to(tok_span(fin)), [cond, lst(body)]), is_until)
+        end
+        when kind() == "ident" and tis(peek(), "from")
+            var = advance()
+            advance()
+            lo = parse_expr()
+            exclusive = false
+            when at("until")
+                exclusive = true
+                advance()
+            otherwise
+                expect("to", "write `loop i from 1 to 10`")
+            end
+            hi = parse_expr()
+            step = NONE
+            when accept("by") => step = parse_expr()
+            body = parse_block(["end"])
+            fin = expect("end")
+            end_stmt()
+            n = named("LoopRange", start.to(tok_span(fin)), var.text, [lo, hi, step, lst(body)])
+            n.span2 = tok_span(var)
+            give with_flag(n, exclusive)
+        end
+        count = parse_expr()
+        expect("times",
+            "write `loop 10 times`, `loop i from 1 to 10`, `loop while cond` or `loop until cond`")
+        body = parse_block(["end"])
+        fin = expect("end")
+        end_stmt()
+        give node("LoopTimes", start.to(tok_span(fin)), [count, lst(body)])
+    end
+
+    task loop_var() -> Node
+        t = expect_ident("a loop variable")
+        give tup([txt(t.text), span_ref(tok_span(t))])
+    end
+
+    task stmt_each(is_parallel: bool) -> Node
+        start = tok_span(advance())
+        paren = accept("(")
+        vars = [loop_var()]
+        loop while accept(",")
+            vars.push(loop_var())
+        end
+        when paren => expect(")")
+        expect("in", "write `each item in list`")
+        it = parse_expr()
+        body = parse_block(["end"])
+        fin = expect("end")
+        end_stmt()
+        give with_flag(node("Each", start.to(tok_span(fin)), [lst(vars), it, lst(body)]), is_parallel)
+    end
+
+    task parse_type_params() -> [Node]
+        tps: [Node] = []
+        when at("<")
+            advance()
+            loop while not at(">")
+                nt = expect_ident("a type parameter")
+                bounds: [Node] = []
+                when accept(":")
+                    bounds.push(parse_type(false))
+                    loop while accept("+")
+                        bounds.push(parse_type(false))
+                    end
+                end
+                tps.push(named("TypeParam", tok_span(nt), nt.text, [lst(bounds)]))
+                when not accept(",") => stop
+            end
+            expect(">")
+        end
+        give tps
+    end
+
+    task parse_params(allow_c_variadic: bool) -> [Node]
+        expect("(")
+        params: [Node] = []
+        loop while not at(")")
+            skip_newlines()
+            st = here()
+            when at("...") and allow_c_variadic and tis(peek(), ")")
+                advance()
+                p = named("Param", st, "...", [NONE, NONE])
+                p.flag2 = true
+                params.push(p)
+                stop
+            end
+            is_ref = accept("ref")
+            variadic = accept("...")
+            when at("me") => error("`me` is implicit inside methods; do not list it as a parameter")
+            name = expect_ident("a parameter name")
+            ty = NONE
+            dflt = NONE
+            when accept(":")
+                ty = parse_type()
+                when accept("...") => variadic = true  -- `nums: int...` is the same as `...nums: int`
+            end
+            when accept("=") => dflt = parse_expr()
+            p = named("Param", st.to(prev_span()), name.text, [ty, dflt])
+            p.flag = is_ref
+            p.flag2 = variadic
+            params.push(p)
+            when not accept(",") => stop
+        end
+        skip_newlines()
+        expect(")")
+        give params
+    end
+
+    task func_decl(span: Span, name: str, name_span: Span, tps: [Node], params: [Node], ret: Node,
+            body: Node, is_method: bool, lib: Node) -> Node
+        n = named("FuncDecl", span, name, [lst(tps), lst(params), ret, body, lst([]), lib])
+        n.span2 = name_span
+        n.flag = is_method
+        give n
+    end
+
+    task stmt_task(owner: bool, in_trait: bool) -> Node
+        when tis(peek(), "(") => give parse_simple_stmt(false)  -- an anonymous task as a statement
+        start = tok_span(advance())
+        name = ""
+        name_span = Span(0, 0)
+        when kind() == "op" and OPERATOR_METHODS.has(word())
+            nt = advance()
+            name = nt.text
+            when name == "["
+                expect("]")
+                name = "[]"
+                when at("=") and tis(peek(), "(")
+                    advance()
+                    name = "[]="
+                end
+            end
+            when name == "!=" => rep.error("`!=` cannot be overloaded; it is derived from `==`", tok_span(nt))
+            name = "op" + name
+            name_span = tok_span(nt)
+        otherwise
+            nt = tok()
+            -- methods may use keyword names: `arena.alloc()`
+            w = word()
+            keyword_name = kind() == "kw" and is_ascii_word(w) and w != "task" and w != "end"
+            when owner and keyword_name and tis(peek(), "(")
+                nt = advance()
+            otherwise
+                nt = expect_ident("a task name")
+            end
+            name = nt.text
+            name_span = tok_span(nt)
+        end
+        tps = parse_type_params()
+        params = parse_params(in_foreign)
+        ret = NONE
+        when accept("->")
+            ret = parse_type()
+        otherwise when at(":") and peek().kind == "ident"
+            error("return types are written with `->`", "write `task $name(...) -> ${peek().text}`")
+        end
+        when at("=>")
+            advance()
+            e = parse_expr()
+            body = lst([node("Give", e.span, [e])])
+            end_stmt()
+            give func_decl(start.to(e.span), name, name_span, tps, params, ret, body, owner, NONE)
+        end
+        when in_foreign
+            end_stmt()
+            lib = txt(foreign_lib)
+            give func_decl(start.to(prev_span()), name, name_span, tps, params, ret, NONE, false, lib)
+        end
+        when in_trait
+            end_stmt()
+            skip_newlines()
+            when at("task") or at("end") or at("@")
+                give func_decl(start, name, name_span, tps, params, ret, NONE, true, NONE)
+            end
+        end
+        body = parse_block(["end"])
+        fin = expect("end", "close the task `$name` with `end`")
+        end_stmt()
+        give func_decl(start.to(tok_span(fin)), name, name_span, tps, params, ret, lst(body), owner, NONE)
+    end
+
+    task stmt_give() -> Node
+        start = tok_span(advance())
+        val = NONE
+        when kind() != "newline" and kind() != "eof" and not at("end") => val = parse_expr_list_as_tuple()
+        end_stmt()
+        give node("Give", when is_none(val) => start otherwise start.to(val.span), [val])
+    end
+
+    -- `stop` and `skip`
+    task stmt_stop(kind_name: str) -> Node
+        t = advance()
+        end_stmt()
+        give node(kind_name, tok_span(t), [])
+    end
+
+    task stmt_use() -> Node
+        start = tok_span(advance())
+        when kind() == "string"
+            st = advance()
+            path = literal_text(st)
+            as_name = NONE
+            when accept("as") => as_name = txt(expect_ident().text)
+            end_stmt()
+            give node("UseDecl", start.to(tok_span(st)), [lst([]), as_name, txt(path)])
+        end
+        parts = [txt(expect_ident("a module name").text)]
+        loop while accept(".")
+            parts.push(txt(expect_ident("a module name").text))
+        end
+        as_name = NONE
+        when accept("as") => as_name = txt(expect_ident().text)
+        end_stmt()
+        give node("UseDecl", start.to(prev_span()), [lst(parts), as_name, NONE])
+    end
+
+    task stmt_fixed() -> Node
+        start = tok_span(advance())
+        nt = expect_ident("a constant name")
+        ty = NONE
+        when accept(":") => ty = parse_type()
+        expect("=", "constants need a value: `fixed name = value`")
+        val = parse_expr_list_as_tuple()
+        end_stmt()
+        target = named("Name", tok_span(nt), nt.text, [])
+        give with_flag(node("Assign", start.to(val.span), [target, val, NONE, ty]), true)
+    end
+
+    task parse_bases() -> [Node]
+        bases: [Node] = []
+        when accept("from")
+            bases.push(parse_type(false))
+            loop while accept(",")
+                bases.push(parse_type(false))
+            end
+        end
+        give bases
+    end
+
+    -- the fields and tasks of an object, shape or trait, up to its `end`
+    task parse_type_body(decl: Node) -> Node
+        skip_newlines()
+        loop while not at("end")
+            when kind() == "eof" => error("unexpected end of file inside `${decl.text2}`; expected `end`")
+            attempt
+                type_member(decl)
+            recover err
+                when err.message == TOO_MANY => fail TOO_MANY
+                sync()
+            end
+            skip_newlines()
+        end
+        fin = expect("end")
+        end_stmt()
+        decl.span = decl.span.to(tok_span(fin))
+        give decl
+    end
+
+    task type_member(decl: Node)
+        attrs = parse_attrs()
+        when at("task")
+            f = stmt_task(true, decl.text == "trait")
+            when f.kind == "FuncDecl"
+                f.kids[4] = lst(attrs)
+            otherwise
+                set_extra_attrs(f, attrs)
+            end
+            decl.kids[3].kids.push(f)
+        otherwise when at("fixed") or kind() == "ident"
+            is_fixed = accept("fixed")
+            nt = expect_ident("a field name")
+            ty = NONE
+            dflt = NONE
+            when accept(":") => ty = parse_type()
+            when accept("=") => dflt = parse_expr()
+            when is_none(ty) and is_none(dflt)
+                error_at("field `${nt.text}` needs a type or a default value", tok_span(nt),
+                    "write `${nt.text}: int` or `${nt.text} = 0`")
+            end
+            fd = with_flag(named("FieldDecl", tok_span(nt), nt.text, [ty, dflt]), is_fixed)
+            set_extra_attrs(fd, attrs)
+            decl.kids[2].kids.push(fd)
+            end_stmt()
+        otherwise
+            error("unexpected ${describe(tok())} inside `${decl.text} ${decl.text2}`",
+                "type bodies contain fields (`name: type` or `name = value`) and tasks")
+        end
+    end
+
+    task type_decl(kind_name: str) -> Node
+        start = tok_span(advance())
+        nt = expect_ident("a $kind_name name")
+        when is_lower_cp(nt.text.chars()[0] as int)
+            message = "$kind_name names conventionally start with an uppercase letter"
+            rep.warning(message, tok_span(nt), "", "style")
+        end
+        tps = parse_type_params()
+        bases = parse_bases()
+        decl = named("TypeDecl", start, kind_name, [lst(tps), lst(bases), lst([]), lst([]), lst([])])
+        decl.text2 = nt.text
+        decl.span2 = tok_span(nt)
+        give parse_type_body(decl)
+    end
+
+    task stmt_choices() -> Node
+        start = tok_span(advance())
+        nt = expect_ident("an enumeration name")
+        base = NONE
+        when accept(":") => base = parse_type()
+        skip_newlines()
+        variants: [Node] = []
+        methods: [Node] = []
+        loop while not at("end")
+            when kind() == "eof" => error("unexpected end of file; expected `end`")
+            when at("task") or tis(tok(), "@")
+                m = parse_stmt()
+                when m.kind == "FuncDecl"
+                    methods.push(m)
+                otherwise
+                    message = "only tasks can be declared inside `choices` besides the choices themselves"
+                    rep.error(message, m.span)
+                end
+                skip_newlines()
+                skip
+            end
+            vt = expect_ident("a choice name")
+            val = NONE
+            fields = NONE
+            when at("(") => fields = lst(parse_params(false))
+            when accept("=") => val = parse_expr()
+            variants.push(named("Variant", tok_span(vt), vt.text, [val, fields]))
+            when not accept(",") => end_stmt()
+            skip_newlines()
+        end
+        fin = expect("end")
+        end_stmt()
+        d = named("EnumDecl", start.to(tok_span(fin)), nt.text, [lst(variants), base, lst([]), lst(methods)])
+        d.span2 = tok_span(nt)
+        give d
+    end
+
+    task stmt_alias() -> Node
+        start = tok_span(advance())
+        nt = expect_ident("an alias name")
+        tps = parse_type_params()
+        expect("=")
+        ty = parse_type()
+        end_stmt()
+        give named("AliasDecl", start.to(ty.span), nt.text, [lst(tps), ty])
+    end
+
+    task parse_pattern() -> Node
+        st = here()
+        when at("default")
+            advance()
+            give node("PWild", st, [])
+        end
+        when kind() == "ident" and word() == "_"
+            advance()
+            give node("PWild", st, [])
+        end
+        when at("empty")
+            advance()
+            give node("PEmpty", st, [])
+        end
+        when at("(")
+            advance()
+            items: [Node] = []
+            loop while not at(")")
+                items.push(parse_pattern())
+                when not accept(",") => stop
+            end
+            expect(")")
+            give node("PTuple", st.to(prev_span()), [lst(items)])
+        end
+        when kind() == "ident"
+            -- binding, typed binding, variant, qualified variant or a constant
+            when tis(peek(), ":")
+                nt = advance()
+                advance()
+                ty = parse_type(false)
+                give named("PBind", tok_span(nt).to(ty.span), nt.text, [ty])
+            end
+            when tis(peek(), ".") and peek(2).kind == "ident"
+                en = advance().text
+                advance()
+                vt = advance()
+                subs = variant_subpats()
+                give named("PVariant", st.to(prev_span()), vt.text, [txt(en), subs])
+            end
+            when tis(peek(), "(")
+                vt = advance()
+                subs = variant_subpats()
+                give named("PVariant", st.to(prev_span()), vt.text, [NONE, subs])
+            end
+            nx = peek()
+            when not (nx.kind == "op" and (nx.text == ".." or nx.text == "..<"))
+                nt = advance()
+                give named("PBind", tok_span(nt), nt.text, [NONE])
+            end
+        end
+        lo = parse_expr(7)
+        when at("..") or at("..<")
+            inclusive = advance().text == ".."
+            hi = parse_expr(7)
+            give with_flag(node("PRange", lo.span.to(hi.span), [lo, hi]), inclusive)
+        end
+        give node("PValue", lo.span, [lo])
+    end
+
+    task variant_subpats() -> Node
+        when not at("(") => give NONE
+        advance()
+        subs: [Node] = []
+        loop while not at(")")
+            subs.push(parse_pattern())
+            when not accept(",") => stop
+        end
+        expect(")")
+        give lst(subs)
+    end
+
+    task parse_arm(expr_arms: bool) -> Node
+        st = here()
+        pats = [parse_pattern()]
+        loop while accept(",")
+            pats.push(parse_pattern())
+        end
+        guard = NONE
+        when at("when")
+            kw = advance()
+            guard = parse_condition(kw.depth)
+        end
+        expect("=>", "each match arm is written `pattern => statement`")
+        body = NONE
+        when expr_arms
+            body = parse_expr()
+            end_stmt()
+        otherwise when kind() == "newline"
+            body = lst(parse_block(["end"]))
+            expect("end", "a multi-line match arm is closed with `end`")
+            end_stmt()
+        otherwise
+            body = lst([parse_inline_stmt()])
+        end
+        give node("MatchArm", st.to(prev_span()), [lst(pats), guard, body])
+    end
+
+    task stmt_match() -> Node
+        start = tok_span(advance())
+        subject = parse_expr()
+        skip_newlines()
+        arms: [Node] = []
+        loop while not at("end")
+            when kind() == "eof" => error("unexpected end of file inside `match`; expected `end`")
+            attempt
+                arms.push(parse_arm(false))
+            recover err
+                when err.message == TOO_MANY => fail TOO_MANY
+                sync()
+            end
+            skip_newlines()
+        end
+        fin = expect("end")
+        end_stmt()
+        give node("Match", start.to(tok_span(fin)), [subject, lst(arms)])
+    end
+
+    task stmt_attempt() -> Node
+        start = tok_span(advance())
+        body = parse_block(["recover", "end"])
+        err_name = NONE
+        rec: [Node] = []
+        when accept("recover")
+            when kind() == "ident" => err_name = txt(advance().text)
+            rec = parse_block(["end"])
+        end
+        fin = expect("end")
+        end_stmt()
+        give node("Attempt", start.to(tok_span(fin)), [lst(body), err_name, lst(rec)])
+    end
+
+    task stmt_defer() -> Node
+        start = tok_span(advance())
+        when kind() == "newline"
+            body = parse_block(["end"])
+            fin = expect("end")
+            end_stmt()
+            give node("Defer", start.to(tok_span(fin)), [node("Block", start, [lst(body)])])
+        end
+        s = parse_inline_stmt()
+        give node("Defer", start.to(s.span), [s])
+    end
+
+    task stmt_parallel() -> Node
+        start = here()
+        when tis(peek(), "each")
+            advance()
+            s = stmt_each(true)
+            s.span = start.to(s.span)
+            give s
+        end
+        when tis(peek(), "loop")
+            advance()
+            s = stmt_loop()
+            when s.kind != "LoopRange"
+                rep.error("`parallel loop` needs a range: `parallel loop i from 0 to n`", s.span)
+                give s
+            end
+            -- a parallel range loop is represented as a parallel `each` over a range
+            lo = s.kids[0]
+            hi = s.kids[1]
+            rng = with_flag(node("RangeExpr", lo.span.to(hi.span), [lo, hi]), not s.flag)
+            when not is_none(s.kids[2]) => rep.error("`parallel loop` does not support `by`", s.kids[2].span)
+            var = tup([txt(s.text), span_ref(s.span2)])
+            give with_flag(node("Each", start.to(s.span), [lst([var]), rng, s.kids[3]]), true)
+        end
+        advance()
+        body = parse_block(["end"])
+        fin = expect("end")
+        end_stmt()
+        give node("Parallel", start.to(tok_span(fin)), [lst(body)])
+    end
+
+    task stmt_unsafe() -> Node
+        start = tok_span(advance())
+        body = parse_block(["end"])
+        fin = expect("end")
+        end_stmt()
+        give node("Unsafe", start.to(tok_span(fin)), [lst(body)])
+    end
+
+    -- `free`, `fail`, `yield` and `wait`: a keyword and an expression
+    task stmt_unary(kind_name: str) -> Node
+        start = tok_span(advance())
+        e = parse_expr()
+        end_stmt()
+        give node(kind_name, start.to(e.span), [e])
+    end
+
+    task stmt_foreign() -> Node
+        start = tok_span(advance())
+        lib = NONE
+        when kind() == "string" => lib = txt(literal_text(advance()))
+        skip_newlines()
+        funcs = foreign_body(when is_none(lib) => "" otherwise lib.text)
+        fin = expect("end")
+        end_stmt()
+        give node("ForeignBlock", start.to(tok_span(fin)), [lib, lst(funcs), lst([])])
+    end
+
+    task foreign_body(lib: str) -> [Node]
+        in_foreign = true
+        foreign_lib = lib
+        defer in_foreign = false
+        funcs: [Node] = []
+        loop while not at("end")
+            when kind() == "eof" => error("unexpected end of file inside `foreign`; expected `end`")
+            attempt
+                attrs = parse_attrs()
+                when not at("task") => error("a `foreign` block may only contain task signatures")
+                f = stmt_task(false, false)
+                when f.kind == "FuncDecl"
+                    f.kids[4] = lst(attrs)
+                otherwise
+                    set_extra_attrs(f, attrs)
+                end
+                funcs.push(f)
+            recover err
+                when err.message == TOO_MANY => fail TOO_MANY
+                sync()
+            end
+            skip_newlines()
+        end
+        give funcs
+    end
+
+    -- ---------------------------------------------------------- types
+    task parse_type(allow_union: bool = true) -> Node
+        t = parse_type_postfix()
+        when allow_union and at("|")
+            opts = [t]
+            loop while accept("|")
+                opts.push(parse_type_postfix())
+            end
+            give node("TUnion", t.span.to(opts[opts.len - 1].span), [lst(opts)])
+        end
+        give t
+    end
+
+    task parse_type_postfix() -> Node
+        t = parse_type_atom()
+        loop while at("?")
+            q = advance()
+            t = node("TOptional", t.span.to(tok_span(q)), [t])
+        end
+        give t
+    end
+
+    task parse_type_list(close: str) -> [Node]
+        items: [Node] = []
+        loop while not at(close)
+            items.push(parse_type())
+            when not accept(",") => stop
+        end
+        give items
+    end
+
+    task parse_type_atom() -> Node
+        st = here()
+        when at("*")
+            advance()
+            inner = parse_type_postfix()
+            give node("TPtr", st.to(inner.span), [inner])
+        end
+        when at("[")
+            advance()
+            -- [N]T  fixed array   vs   [T]  list
+            when kind() == "int" and tis(peek(), "]")
+                n = advance()
+                expect("]")
+                elem = parse_type_postfix()
+                give node("TArray", st.to(elem.span), [elem, int_lit(tok_span(n), n)])
+            end
+            when kind() == "ident" and tis(peek(), "]") and is_upper_text(word()) and array_size_follows()
+                n = advance()
+                expect("]")
+                elem = parse_type_postfix()
+                give node("TArray", st.to(elem.span), [elem, named("Name", tok_span(n), n.text, [])])
+            end
+            elem = parse_type()
+            fin = expect("]")
+            give node("TList", st.to(tok_span(fin)), [elem])
+        end
+        when at("{")
+            advance()
+            k = parse_type()
+            when accept(":")
+                v = parse_type()
+                fin = expect("}")
+                give node("TMap", st.to(tok_span(fin)), [k, v])
+            end
+            fin = expect("}")
+            give node("TSet", st.to(tok_span(fin)), [k])
+        end
+        when at("(")
+            advance()
+            elems = parse_type_list(")")
+            fin = expect(")")
+            when elems.len == 1 => give elems[0]
+            give node("TTuple", st.to(tok_span(fin)), [lst(elems)])
+        end
+        when at("task")
+            advance()
+            expect("(")
+            ps = parse_type_list(")")
+            expect(")")
+            ret = NONE
+            when accept("->") => ret = parse_type()
+            give node("TFunc", st.to(prev_span()), [lst(ps), ret])
+        end
+        when kind() == "ident"
+            nt = advance()
+            module = NONE
+            name = nt.text
+            when at(".") and peek().kind == "ident"
+                advance()
+                module = txt(name)
+                name = advance().text
+            end
+            args: [Node] = []
+            when at("<")
+                advance()
+                loop while not at(">")
+                    args.push(parse_type())
+                    split_angle()
+                    when not accept(",") => stop
+                end
+                split_angle()
+                expect(">")
+            end
+            give named("TName", st.to(prev_span()), name, [lst(args), module])
+        end
+        error("expected a type but found ${describe(tok())}",
+            "types look like `int`, `float`, `str`, `[int]`, `{str: int}`, `Player`, `int?`")
+        give NONE
+    end
+
+    -- after `[N` in a type: whether `N]` is the size of a fixed array (`[N]float`), not the
+    -- element type of a list (`[T]`)
+    task array_size_follows() -> bool
+        t = peek(2)
+        when t.kind != "ident" and t.kind != "op" => give false
+        give not [")", ",", "=", "]", ">", "|", "?"].contains(t.text)
+    end
+
+    -- ---------------------------------------------------------- expressions
+    task parse_expr(min_prec: int = 0) -> Node
+        left = parse_unary()
+        loop
+            t = tok()
+            when t.kind != "op" and t.kind != "kw" => stop
+            op = t.text
+            when not BINARY_PREC.has(op) => stop
+            prec = BINARY_PREC[op]
+            when prec < min_prec => stop
+            when t.kind == "op" and (op == "and" or op == "or") => stop
+            when t.kind == "kw" and not WORD_OPERATORS.has(op) => stop
+            advance()
+            when op == "as"
+                ty = parse_type(false)
+                left = node("Cast", left.span.to(ty.span), [left, ty])
+                skip
+            end
+            when op == "is"
+                when at("empty")
+                    e = advance()
+                    left = node("IsExpr", left.span.to(tok_span(e)), [left, NONE])
+                otherwise when at("not") and tis(peek(), "empty")
+                    advance()
+                    e = advance()
+                    sp = left.span.to(tok_span(e))
+                    left = named("Unary", sp, "not", [node("IsExpr", sp, [left, NONE])])
+                otherwise
+                    ty = parse_type(false)
+                    left = node("IsExpr", left.span.to(ty.span), [left, ty])
+                end
+                skip
+            end
+            right = parse_expr(when op == "**" => prec otherwise prec + 1)
+            when op == ".." or op == "..<"
+                left = with_flag(node("RangeExpr", left.span.to(right.span), [left, right]), op == "..")
+            otherwise
+                left = named("Binary", left.span.to(right.span), op, [left, right])
+            end
+        end
+        give left
+    end
+
+    task parse_unary() -> Node
+        t = tok()
+        st = tok_span(t)
+        when t.kind == "kw" or t.kind == "op"
+            match t.text
+                "not" =>
+                    advance()
+                    e = parse_expr(NOT_PREC)
+                    give named("Unary", st.to(e.span), "not", [e])
+                end
+                "-", "~" =>
+                    advance()
+                    e = parse_expr(UNARY_PREC)
+                    when e.kind == "IntLit" and t.text == "-" => give negate_int(st.to(e.span), e)
+                    when e.kind == "FloatLit" and t.text == "-"
+                        f = Node("FloatLit", st.to(e.span))
+                        f.real = -e.real
+                        give f
+                    end
+                    give named("Unary", st.to(e.span), t.text, [e])
+                end
+                "!" => error("use `not` for logical negation", "write `not done` instead of `!done`")
+                "address" =>
+                    advance()
+                    e = parse_expr(UNARY_PREC)
+                    give node("AddressOf", st.to(e.span), [e])
+                end
+                "value" =>
+                    advance()
+                    e = parse_expr(UNARY_PREC)
+                    give node("Deref", st.to(e.span), [e])
+                end
+                "alloc" =>
+                    advance()
+                    ty = parse_type(false)
+                    count = NONE
+                    when accept(",") => count = parse_expr(UNARY_PREC)
+                    give node("Alloc", st.to(prev_span()), [ty, count])
+                end
+                "sizeof" =>
+                    advance()
+                    paren = accept("(")
+                    ty = parse_type()
+                    when paren => expect(")")
+                    give node("SizeOf", st.to(prev_span()), [ty])
+                end
+                "wait" =>
+                    advance()
+                    e = parse_expr(UNARY_PREC)
+                    give node("WaitExpr", st.to(e.span), [e])
+                end
+                default => give parse_postfix(parse_primary())
+            end
+        end
+        give parse_postfix(parse_primary())
+    end
+
+    task parse_args() -> [Node]
+        expect("(")
+        args: [Node] = []
+        loop
+            skip_newlines()
+            when at(")") => stop
+            st = here()
+            name = NONE
+            is_ref = false
+            spread = false
+            when kind() == "ident" and tis(peek(), ":")
+                name = txt(advance().text)
+                advance()
+            end
+            when accept("ref") => is_ref = true
+            when accept("...") => spread = true
+            v = parse_expr()
+            a = node("Arg", st.to(v.span), [v, name])
+            a.flag = is_ref
+            a.flag2 = spread
+            args.push(a)
+            skip_newlines()
+            when not accept(",") => stop
+        end
+        skip_newlines()
+        expect(")", "arguments are separated by commas")
+        give args
+    end
+
+    -- Speculatively parses `<T, U>` followed by `(`: the type arguments of a call, or NONE.
+    task try_type_args() -> Node
+        save = pos
+        nerr = rep.diags.len
+        result = NONE
+        attempt
+            result = type_args_then_paren()
+        recover err
+            result = NONE
+        end
+        rep.truncate(nerr)
+        when is_none(result) => pos = save
+        give result
+    end
+
+    task type_args_then_paren() -> Node
+        advance()
+        args: [Node] = []
+        loop while not at(">")
+            args.push(parse_type())
+            split_angle()
+            when not accept(",") => stop
+        end
+        split_angle()
+        expect(">")
+        when at("(") and not tok().space_before => give lst(args)
+        give NONE
+    end
+
+    task parse_postfix(first: Node) -> Node
+        e = first
+        loop
+            t = tok()
+            when tis(t, "(") and not t.space_before
+                args = parse_args()
+                e = node("Call", e.span.to(prev_span()), [e, lst(args), lst([])])
+            otherwise when tis(t, "<") and not t.space_before and (e.kind == "Name" or e.kind == "Member")
+                targs = try_type_args()
+                when is_none(targs) => stop
+                args = parse_args()
+                e = node("Call", e.span.to(prev_span()), [e, lst(args), targs])
+            otherwise when tis(t, "[") and not t.space_before
+                advance()
+                idx = parse_expr()
+                fin = expect("]")
+                e = node("Index", e.span.to(tok_span(fin)), [e, idx])
+            otherwise when tis(t, ".")
+                advance()
+                when kind() == "int"  -- tuple field  t.0
+                    nt = advance()
+                    field = named("Member", e.span.to(tok_span(nt)), int_literal_text(nt), [e])
+                    e = with_span2(field, tok_span(nt))
+                    skip
+                end
+                when kind() == "float"  -- t.0.1 is lexed as a float
+                    dot = word().find(".")
+                    a = word()[0..<max(dot, 0)]
+                    b = when dot < 0 => "" otherwise word()[dot + 1..<word().len]
+                    when dot < 0 or not is_ascii_digits(a) or not is_ascii_digits(b)
+                        error("expected a field or method name but found ${describe(tok())}",
+                            "tuple fields are numbered: `t.0`, `t.1`")
+                    end
+                    nt = advance()
+                    e = with_span2(named("Member", e.span.to(tok_span(nt)), a, [e]), tok_span(nt))
+                    e = with_span2(named("Member", e.span.to(tok_span(nt)), b, [e]), tok_span(nt))
+                    skip
+                end
+                nt = tok()
+                when kind() == "kw" and MEMBER_KEYWORDS.has(word())
+                    nt = advance()  -- keywords are allowed as member names (e.g. map.value)
+                otherwise
+                    nt = expect_ident("a field or method name")
+                end
+                e = with_span2(named("Member", e.span.to(tok_span(nt)), nt.text, [e]), tok_span(nt))
+            otherwise
+                stop
+            end
+        end
+        give e
+    end
+
+    task parse_primary() -> Node
+        t = tok()
+        st = tok_span(t)
+        k = t.kind
+        when k == "int"
+            advance()
+            give int_lit(st, t)
+        end
+        when k == "float"
+            advance()
+            f = Node("FloatLit", st)
+            f.real = t.text.replace("_", "").toFloat()
+            give f
+        end
+        when k == "char"
+            advance()
+            give named("CharLit", st, when t.number < 0 => "" otherwise char_text(t.number), [])
+        end
+        when k == "string"
+            advance()
+            give string_expr(t)
+        end
+        when k == "ident"
+            when tis(peek(), "=>") and t.depth != no_lambda_depth
+                advance()
+                advance()
+                body = parse_expr()
+                param = named("Param", st, t.text, [NONE, NONE])
+                give node("Lambda", st.to(body.span), [lst([param]), body, NONE])
+            end
+            advance()
+            give named("Name", st, t.text, [])
+        end
+        when k == "kw"
+            when t.text == "true" or t.text == "false"
+                advance()
+                give with_flag(node("BoolLit", st, []), t.text == "true")
+            end
+            when t.text == "empty"
+                advance()
+                give node("EmptyLit", st, [])
+            end
+            when t.text == "me"
+                advance()
+                give node("Me", st, [])
+            end
+            when t.text == "task" => give parse_block_lambda()
+            when t.text == "match" => give parse_match_expr()
+            when t.text == "when" => give parse_when_expr()
+        end
+        when tis(t, "(") => give paren_expr(st)
+        when tis(t, "[")
+            advance()
+            items: [Node] = []
+            loop
+                skip_newlines()
+                when at("]") => stop
+                items.push(parse_expr())
+                skip_newlines()
+                when not accept(",") => stop
+            end
+            skip_newlines()
+            fin = expect("]")
+            give node("ListLit", st.to(tok_span(fin)), [lst(items)])
+        end
+        when tis(t, "{") => give brace_expr(st)
+        help = ""
+        msg = ""
+        when t.kind == "newline"
+            msg = "expected an expression but the line ended"
+        otherwise
+            msg = "expected an expression but found ${describe(t)}"
+            when t.kind == "kw" => help = "`${t.text}` is a keyword and cannot be used here"
+        end
+        error(msg, help)
+        give NONE
+    end
+
+    -- `(...)`: a lambda, a tuple, or an expression in parentheses
+    task paren_expr(st: Span) -> Node
+        when is_lambda_params() => give parse_paren_lambda()
+        advance()
+        skip_newlines()
+        when at(")")
+            fin = advance()
+            give node("TupleLit", st.to(tok_span(fin)), [lst([])])
+        end
+        e = parse_expr()
+        skip_newlines()
+        when at(",")
+            items = [e]
+            loop while accept(",")
+                skip_newlines()
+                when at(")") => stop
+                items.push(parse_expr())
+            end
+            fin = expect(")")
+            give node("TupleLit", st.to(tok_span(fin)), [lst(items)])
+        end
+        expect(")")
+        give e
+    end
+
+    -- `{...}`: a map or a set
+    task brace_expr(st: Span) -> Node
+        advance()
+        skip_newlines()
+        when at("}")
+            fin = advance()
+            give node("MapLit", st.to(tok_span(fin)), [lst([]), lst([])])
+        end
+        first = parse_expr()
+        when accept(":")
+            keys = [first]
+            vals = [parse_expr()]
+            loop while accept(",")
+                skip_newlines()
+                when at("}") => stop
+                keys.push(parse_expr())
+                expect(":")
+                vals.push(parse_expr())
+            end
+            skip_newlines()
+            fin = expect("}")
+            give node("MapLit", st.to(tok_span(fin)), [lst(keys), lst(vals)])
+        end
+        items = [first]
+        loop while accept(",")
+            skip_newlines()
+            when at("}") => stop
+            items.push(parse_expr())
+        end
+        skip_newlines()
+        fin = expect("}")
+        give node("SetLit", st.to(tok_span(fin)), [lst(items)])
+    end
+
+    -- whether the `(` here starts the parameters of a lambda: `(a, b) => ...`
+    task is_lambda_params() -> bool
+        n = toks.len
+        j = pos + 1
+        depth = 1
+        loop while j < n
+            tk = toks[j]
+            when tk.kind == "op" and (tk.text == "(" or tk.text == "[" or tk.text == "{")
+                depth += 1
+            otherwise when tk.kind == "op" and (tk.text == ")" or tk.text == "]" or tk.text == "}")
+                depth -= 1
+                when depth == 0 => stop
+            otherwise when tk.kind == "eof" or (tk.kind == "newline" and tk.depth < toks[pos].depth)
+                give false
+            end
+            j += 1
+        end
+        j += 1
+        loop while j < n and toks[j].kind == "newline" and not visible(j)
+            j += 1
+        end
+        when j >= n => give false
+        nx = toks[j]
+        -- in `when (a > b) => ...` the arrow belongs to the `when`, not to a lambda
+        give nx.kind == "op" and (nx.text == "=>" or nx.text == "->") and
+            not (nx.text == "=>" and nx.depth == no_lambda_depth)
+    end
+
+    task parse_paren_lambda() -> Node
+        st = here()
+        params = parse_params(false)
+        ret = NONE
+        when accept("->") => ret = parse_type()
+        expect("=>")
+        body = parse_expr()
+        give node("Lambda", st.to(body.span), [lst(params), body, ret])
+    end
+
+    task parse_block_lambda() -> Node
+        kw = advance()
+        params = parse_params(false)
+        give block_lambda_rest(kw.depth, tok_span(kw), params)
+    end
+
+    task block_lambda_rest(depth: int, st: Span, params: [Node]) -> Node
+        saved = nl_depth
+        nl_depth = depth
+        defer nl_depth = saved
+        ret = NONE
+        when accept("->") => ret = parse_type()
+        when accept("=>")
+            body = parse_expr()
+            give node("Lambda", st.to(body.span), [lst(params), body, ret])
+        end
+        body = parse_block(["end"])
+        fin = expect("end")
+        give with_flag(node("Lambda", st.to(tok_span(fin)), [lst(params), lst(body), ret]), true)
+    end
+
+    task parse_match_expr() -> Node
+        st = tok_span(advance())
+        subject = parse_expr()
+        skip_newlines()
+        arms: [Node] = []
+        loop while not at("end")
+            when kind() == "eof" => error("unexpected end of file inside `match`")
+            arms.push(parse_arm(true))
+            skip_newlines()
+        end
+        fin = expect("end")
+        give node("MatchExpr", st.to(tok_span(fin)), [subject, lst(arms)])
+    end
+
+    -- the value form:  when cond => a otherwise b
+    task parse_when_expr() -> Node
+        kw = advance()
+        st = tok_span(kw)
+        cond = parse_condition(kw.depth)
+        expect("=>", "a `when` expression is written `when cond => a otherwise b`")
+        a = parse_expr()
+        -- a long `when` expression may continue on the next line with `otherwise`
+        when kind() == "newline" and tis(peek(), "otherwise") => advance()
+        expect("otherwise")
+        b = parse_expr()
+        give node("WhenExpr", st.to(b.span), [cond, a, b])
+    end
+
+    task string_expr(t: Token) -> Node
+        when t.parts.len == 1 and not t.parts[0].is_expr
+            give named("StrLit", tok_span(t), t.parts[0].text, [])
+        end
+        parts: [Node] = []
+        each part in t.parts
+            when not part.is_expr
+                parts.push(txt(part.text))
+            otherwise
+                lx = tokenize(part.text, part.offset)
+                each le in lx.errors
+                    rep.error(le.message, Span(le.begin, le.finish), le.help)
+                end
+                sub = Parser(lx.tokens, source, rep)
+                e = sub.parse_expr()
+                sub.skip_newlines()
+                when sub.kind() != "eof" => rep.error("unexpected text inside `\${...}`", sub.here())
+                parts.push(e)
+            end
+        end
+        give node("Interp", tok_span(t), [lst(parts)])
+    end
+end
+
+-- ------------------------------------------------------------------ entry points
+object Parsed
+    body: [Node] = []
+    aborted: bool = false     -- stopped after too many errors
+    rep: Reporter = Reporter()
+end
+
+-- Lexes and parses a whole source file.
+task parse_text(text: str) -> Parsed
+    res = Parsed()
+    attempt
+        lx = tokenize(text)
+        each le in lx.errors
+            res.rep.error(le.message, Span(le.begin, le.finish), le.help)
+        end
+        ps = Parser(lx.tokens, text, res.rep)
+        res.body = ps.parse_module()
+    recover err
+        res.aborted = true
+    end
+    give res
+end
+
+-- ------------------------------------------------------------------ dump
+-- The syntax tree as text, in the format of tests/selfhost/check_parser.py.
+task quote(s: str) -> str
+    e = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+    give "\"" + e.replace("\r", "\\r").replace("\0", "\\0") + "\""
+end
+
+task span_text(s: Span) -> str => "${s.a}-${s.b}"
+
+task dump_node(n: Node, out: [str])
+    k = n.kind
+    when k == "none"
+        out.push("_")
+        give
+    end
+    when k == "text"
+        out.push(quote(n.text))
+        give
+    end
+    when k == "span"
+        out.push("@" + span_text(n.span))
+        give
+    end
+    when k == "list" or k == "tuple"
+        out.push(when k == "list" => "[" otherwise "(")
+        loop i from 0 until n.kids.len
+            when i > 0 => out.push(" ")
+            dump_node(n.kids[i], out)
+        end
+        out.push(when k == "list" => "]" otherwise ")")
+        give
+    end
+    out.push("(" + k + " " + span_text(n.span))
+    spec = NODE_FIELDS[k]
+    kid = 0
+    loop i from 0 until spec.len
+        out.push(" ")
+        c = spec[i] as int
+        when c == 107  -- k
+            dump_node(n.kids[kid], out)
+            kid += 1
+        otherwise when c == 116  -- t
+            out.push(quote(n.text))
+        otherwise when c == 120  -- x
+            out.push(quote(n.text2))
+        otherwise when c == 105  -- i
+            out.push(when n.big != 0 => "too-big" otherwise str(n.num))
+        otherwise when c == 114  -- r
+            out.push(str(n.real))
+        otherwise when c == 98  -- b
+            out.push(str(n.flag))
+        otherwise when c == 99  -- c
+            out.push(str(n.flag2))
+        otherwise when c == 64  -- @
+            out.push("@" + span_text(n.span2))
+        end
+    end
+    when n.has_extra
+        out.push(" attrs=")
+        dump_node(lst(n.extra), out)
+    end
+    out.push(")")
+end
+
+task dump_diags(rep: Reporter, out: [str])
+    each d in rep.diags
+        line = "${d.level}\t${span_text(d.span)}\t${quote(d.message)}\t${quote(d.help)}\t${quote(d.code)}"
+        each note in d.notes
+            line = line + "\tnote ${span_text(note.span)} ${quote(note.message)}"
+        end
+        out.push(line)
+    end
+end

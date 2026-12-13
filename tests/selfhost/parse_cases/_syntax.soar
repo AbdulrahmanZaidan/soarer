@@ -1,0 +1,154 @@
+-- every construct the parser knows, in valid form
+use math
+use "lib/helpers.soar" as helpers
+use a.b.c as abc
+
+@inline
+@export("name", key: 1)
+task add<T: Number + Comparable, U>(a: T, ref b: int = 2, ...rest: int) -> T => a
+
+task nums(xs: int...) -> [int]
+    give xs
+end
+
+fixed LIMIT: int = 10
+fixed PAIR = 1, 2
+x: {str: [int?]} = {}
+y: (int, str) = (1, "a")
+z: task(int, float) -> bool | empty = empty
+grid: [4][N]float = []
+w: *u8 = address x
+p: Weak<List<Weak<A>>> = empty
+q: std.Map<str, int>? = empty
+a, b = b, a
+total += 1
+total **= 2
+total <<= 1
+show
+show 1, -2, - 3.5, -9223372036854775808, 9223372036854775808, 99999999999999999999, 0x7FFF_FFFF
+show not a and b or c ?? d, a is empty, a is not empty, a is Player, a as f32, 1..10, 0..<n
+show x.0, t.0.1, t.0x1, m.value, m.end, f<int>(1), f <int> (2), g(name: 1, ref r, ...xs)
+show [1, 2,], {1, 2}, {"a": 1, "b": 2,}, (), (1,), (1, 2), ((1)), [ ]
+show x => x + 1, (a, b) => a * b, (a: int) -> int => a, task(n: int) -> int => n
+show task(n: int)
+    give n * 2
+end
+show match v
+    1, 2 => "small"
+    3..5 => "mid"
+    n when n > 10 => "big"
+    default => "other"
+end
+show when a > b => a otherwise b
+show when a > b => a
+    otherwise b
+show "plain", "interp $name and ${a + b}", r"raw $x", 'c', '\n', alloc Node, alloc int, 4, sizeof(int), sizeof Node
+show value p, ~bits, wait job, -x ** 2, 2 ** 3 ** 2, a[1][2], a.b.c(d).e
+ask "name?" into name
+ask into age: int
+when x > 1 => show x
+when x > 1 give x
+when x
+    show 1
+otherwise when y
+    show 2
+otherwise
+    show 3
+end
+when x
+    show 1
+otherwise show 2
+end
+loop
+    stop
+end
+loop while x < 3
+    skip
+end
+loop until done
+end
+loop i from 1 to 10 by 2
+end
+loop i from 0 until n
+end
+loop 3 times
+end
+each k, v in m
+end
+each (k, v) in m
+end
+parallel each e in items
+end
+parallel loop i from 0 until n
+end
+parallel
+    show 1
+end
+match shape
+    Circle(r) => show r
+    Shape.Square(s) => show s
+    Dot => show 0
+    (a, _) => show a
+    n: int => show n
+    empty => show "none"
+    LIMIT => show "limit"
+    "a", 'b' =>
+        show "multi"
+    end
+end
+attempt
+    fail "bad"
+recover err
+    show err
+end
+attempt
+    risky()
+end
+defer show "bye"
+defer
+    show "block"
+end
+unsafe
+    free p
+end
+object Player from Base, Named
+    name: str
+    fixed MAX = 3
+    hp = 100
+    @inline
+    task +(o: Player) -> Player => o
+    task [](i: int) -> int => i
+    task []=(i: int, v: int)
+    end
+    task ==(o: Player) -> bool => true
+    task alloc() -> int => 1
+end
+shape Point<T>
+    x: T
+end
+trait Named
+    task name_of() -> str
+    task shout() -> str => name_of()
+end
+choices Color: u8
+    Red = 1, Green
+    Blue(x: int, y: int)
+    task is_red() -> bool => true
+end
+alias Grid<T> = [[T]]
+foreign "libc"
+    task puts(s: *u8) -> i32
+    task printf(fmt: *u8, ...) -> i32
+end
+foreign
+    @link("m")
+    task cos(x: float) -> float
+end
+task gen() -> Generator<int>
+    yield 1
+end
+wait job
+items.map(x => x * 2)
+    .filter(x => x > 2)
+total = 1 +
+    2

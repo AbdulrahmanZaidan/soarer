@@ -1,0 +1,4 @@
+-- expect-error: expected a field or method name but found `1e5`
+-- a float token after `.` that is not two numbers crashed the compiler before
+t = (1, 2)
+x = t.1e5

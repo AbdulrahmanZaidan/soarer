@@ -1,0 +1,4 @@
+task f()
+    when x
+        loop
+            show 1

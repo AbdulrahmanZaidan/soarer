@@ -1,0 +1,19 @@
+task f()
+    s = """
+        first line
+          indented
+        last $name
+        ${x} at start
+        """
+    t = """one line"""
+    u = """
+    text
+  less indented
+    """
+    v = """a
+b"""
+    w = """
+        trailing spaces   
+        x = ${a + b}
+    end"""
+end

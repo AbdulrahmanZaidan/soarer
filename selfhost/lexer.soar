@@ -1,0 +1,671 @@
+-- The Soarer lexer, written in Soarer: the first part of the self-hosted compiler.
+--
+-- It turns source text into tokens exactly as compiler/soarer/lexer.py does (checked by
+-- tests/selfhost/check_lexer.py over every .soar file in the repository). Positions are
+-- byte offsets into the UTF-8 text.
+--
+-- Newlines end statements, except inside (), [] and {}, after a trailing binary operator
+-- or comma, and before a line that starts with `.` (method chains). Comments start with
+-- `--`; block comments are `-[ ... ]-`.
+
+-- One piece of a string literal: plain text, or the source of an interpolated expression
+-- (`$name` or `${expr}`) with the byte offset where that source starts.
+use fs
+use unicode
+
+shape Part
+    text: str
+    is_expr: bool
+    offset: int
+end
+
+shape Token
+    kind: str          -- ident int float string char kw op newline eof
+    text: str          -- the source text of the token
+    begin: int         -- byte offsets, finish exclusive
+    finish: int
+    number: int        -- int literals: the value; char literals: the code point
+    too_big: bool      -- an int literal that does not fit in 64 bits
+    parts: [Part]      -- string literals
+    space_before: bool
+    depth: int         -- bracket nesting depth where the token appears
+end
+
+shape LexError
+    message: str
+    begin: int
+    finish: int
+    help: str          -- "" when there is no hint
+end
+
+KEYWORDS: {str} = {
+    -- mandated by the language brief
+    "show", "ask", "into", "when", "otherwise", "loop", "times", "from", "to",
+    "while", "until", "each", "in", "task", "give", "stop", "skip", "use",
+    "fixed", "object", "shape", "choices", "empty", "wait", "address", "value",
+    "alloc", "free", "ref", "sizeof", "unsafe", "match", "default", "attempt",
+    "recover", "defer", "parallel", "end",
+    -- additional keywords (kept deliberately small)
+    "and", "or", "not", "true", "false", "as", "is", "me", "trait", "foreign",
+    "fail", "yield", "by", "alias"
+}
+
+-- multi-character operators first, so the longest match wins
+OPERATORS: [str] = [
+    "..<", "**=", "<<=", ">>=", "...",
+    "=>", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "^=", "<<", ">>", "**", "..", "??",
+    "+", "-", "*", "/", "%", "=", "<", ">", "(", ")", "[", "]", "{", "}", ",",
+    ".", ":", "&", "|", "^", "~", "@", "?", "!"
+]
+
+-- a line ending in one of these continues on the next line
+CONTINUATION: {str} = {
+    "+", "-", "*", "/", "%", "=", "==", "!=", "<", "<=", ">=", "and", "or",
+    "not", ",", "->", "+=", "-=", "*=", "/=", "%=", "&", "|", "^", "<<",
+    "**", "..", "..<", "??", "(", "[", "{", ".", "&=", "|=", "^=", "as", "is"
+}
+
+fixed TAB = 9
+fixed NL = 10
+fixed CR = 13
+fixed SPACE = 32
+fixed QUOTE = 34
+fixed DOLLAR = 36
+fixed APOS = 39
+fixed DASH = 45
+fixed DOT = 46
+fixed BACKSLASH = 92
+fixed LBRACE = 123
+fixed RBRACE = 125
+fixed UNDERSCORE = 95
+
+task is_ascii_letter(c: int) -> bool => (c >= 97 and c <= 122) or (c >= 65 and c <= 90)
+
+task is_digit(c: int) -> bool => c >= 48 and c <= 57
+
+task hex_digit(c: int) -> int
+    when c >= 48 and c <= 57 => give c - 48
+    when c >= 97 and c <= 102 => give c - 87
+    when c >= 65 and c <= 70 => give c - 55
+    give -1
+end
+
+-- whitespace as Python's str.strip() sees it, for ASCII
+task is_space(c: int) -> bool => c == SPACE or (c >= 9 and c <= 13) or (c >= 28 and c <= 31)
+
+-- the number of bytes in the UTF-8 sequence that starts with byte c
+task utf8_len(c: int) -> int
+    when c >= 240 => give 4
+    when c >= 224 => give 3
+    when c >= 192 => give 2
+    give 1
+end
+
+task char_text(cp: int) -> str => str(cp as char)
+
+object Lexer
+    text: str
+    n: int = 0
+    i: int = 0
+    depth: int = 0
+    tokens: [Token] = []
+    errors: [LexError] = []
+
+    task at(k: int) -> int
+        when k < 0 or k >= n => give -1
+        give text[k] as int
+    end
+
+    task starts(k: int, s: str) -> bool
+        when k + s.len > n => give false
+        loop j from 0 until s.len
+            when text[k + j] != s[j] => give false
+        end
+        give true
+    end
+
+    -- the first position at or after k where s starts, or -1
+    task find_from(k: int, s: str) -> int
+        p = k
+        loop while p + s.len <= n
+            when starts(p, s) => give p
+            p += 1
+        end
+        give -1
+    end
+
+    -- text[a..<b], clamped to the text (a lone `\` at the very end moves i past it)
+    -- the code point of the UTF-8 sequence at k, which is w bytes long
+    task code_point(k: int, w: int) -> int
+        c = at(k)
+        when w == 1 => give c
+        cp = c % (128 >> w)  -- the lead byte's payload bits
+        loop j from 1 until w
+            cp = cp * 64 + at(k + j) % 64
+        end
+        give cp
+    end
+
+    -- the byte length of the character at k when it can start a name (a letter or `_`), else 0
+    task name_start_width(k: int) -> int
+        c = at(k)
+        when c < 0 => give 0
+        when c < 128 => give when is_ascii_letter(c) or c == UNDERSCORE => 1 otherwise 0
+        w = min(utf8_len(c), n - k)
+        give when is_alpha_cp(code_point(k, w)) => w otherwise 0
+    end
+
+    -- the byte length of the character at k when it can continue a name, else 0
+    task name_char_width(k: int) -> int
+        c = at(k)
+        when c < 0 => give 0
+        when c < 128 => give when is_ascii_letter(c) or is_digit(c) or c == UNDERSCORE => 1 otherwise 0
+        w = min(utf8_len(c), n - k)
+        give when is_alnum_cp(code_point(k, w)) => w otherwise 0
+    end
+
+    -- the end of the name that continues at k
+    task name_end(k: int) -> int
+        p = k
+        loop while p < n
+            w = name_char_width(p)
+            when w == 0 => stop
+            p += w
+        end
+        give p
+    end
+
+    task slice(a: int, b: int) -> str
+        hi = min(b, n)
+        when hi <= a => give ""
+        give text[a..<hi]
+    end
+
+    task error(message: str, a: int, b: int, help: str = "")
+        errors.push(LexError(message, a, b, help))
+    end
+
+    task add(kind: str, word: str, a: int, b: int, space: bool, num: int = 0, too_big: bool = false,
+             parts: [Part] = [])
+        tokens.push(Token(kind, word, a, b, num, too_big, parts, space, depth))
+    end
+
+    task last_is_newline() -> bool => tokens.len > 0 and tokens[tokens.len - 1].kind == "newline"
+
+    -- Newlines inside brackets are kept (tagged with their depth) so that block lambdas such
+    -- as `spawn(task() ... end)` can use them; the parser ignores newlines at other depths.
+    task newline(pos: int)
+        when tokens.len == 0 or last_is_newline() => give
+        last = tokens[tokens.len - 1]
+        when (last.kind == "op" or last.kind == "kw") and CONTINUATION.has(last.text) => give
+        add("newline", "\\n", pos, pos + 1, false)
+    end
+
+    task lex()
+        n = text.len
+        space = false
+        loop while i < n
+            c = at(i)
+            when c == NL
+                newline(i)
+                i += 1
+                space = true
+                skip
+            end
+            when c == SPACE or c == TAB or c == CR
+                i += 1
+                space = true
+                skip
+            end
+            when c == BACKSLASH and at(i + 1) == NL
+                i += 2
+                skip
+            end
+            when starts(i, "-[")
+                close = find_from(i + 2, "]-")
+                when close < 0
+                    error("unterminated block comment", i, i + 2, "block comments are written -[ ... ]-")
+                    i = n
+                otherwise
+                    i = close + 2
+                end
+                space = true
+                skip
+            end
+            when starts(i, "--")
+                eol = find_from(i, "\n")
+                i = when eol < 0 => n otherwise eol
+                space = true
+                skip
+            end
+            -- method chain continuation: a newline followed by `.` (not `..`)
+            when c == DOT and last_is_newline() and not starts(i, "..")
+                tokens.pop()
+            end
+            start = i
+            when name_start_width(i) > 0
+                i = name_end(i)
+                word = slice(start, i)
+                when word == "r" and at(i) == QUOTE
+                    lex_string(start, true, space)
+                otherwise
+                    add(when KEYWORDS.has(word) => "kw" otherwise "ident", word, start, i, space)
+                end
+            otherwise when is_digit(c)
+                lex_number(space)
+            otherwise when c == QUOTE
+                lex_string(start, false, space)
+            otherwise when c == APOS
+                lex_char(space)
+            otherwise
+                lex_operator(c, start, space)
+            end
+            space = false
+        end
+        newline(n)
+        depth = 0
+        newline(n)
+        add("eof", "<end of file>", n, n, false)
+    end
+
+    task lex_operator(c: int, start: int, space: bool)
+        each op in OPERATORS
+            when starts(i, op)
+                i += op.len
+                when op == "(" or op == "[" or op == "{"
+                    depth += 1
+                otherwise when op == ")" or op == "]" or op == "}"
+                    depth = max(0, depth - 1)
+                end
+                add("op", op, start, i, space)
+                give
+            end
+        end
+        hint = ""
+        when c == 59
+            hint = "Soarer does not use semicolons; put each statement on its own line"
+        otherwise when c == 35
+            hint = "comments in Soarer start with `--`"
+        otherwise when c == 96
+            hint = "strings use double quotes, e.g. \"text\""
+        end
+        width = min(utf8_len(c), n - start)
+        error("unexpected character `${slice(start, start + width)}`", start, start + width, hint)
+        i += width
+    end
+
+    task lex_number(space: bool)
+        start = i
+        when at(i) == 48 and (at(i + 1) == 120 or at(i + 1) == 88 or at(i + 1) == 98 or at(i + 1) == 66
+                or at(i + 1) == 111 or at(i + 1) == 79)
+            p = at(i + 1)
+            base = when p == 120 or p == 88 => 16 otherwise when p == 98 or p == 66 => 2 otherwise 8
+            i += 2
+            num = 0
+            ndigits = 0
+            too_big = false
+            loop while i < n
+                d = at(i)
+                when d == UNDERSCORE
+                    i += 1
+                    skip
+                end
+                h = hex_digit(d)
+                when h < 0 or h >= base => stop
+                when num > (9223372036854775807 - h) / base
+                    too_big = true
+                otherwise
+                    num = num * base + h
+                end
+                ndigits += 1
+                i += 1
+            end
+            when ndigits == 0
+                error("malformed number literal", start, i)
+                num = 0
+                too_big = false
+            end
+            add("int", slice(start, i), start, i, space, num, too_big)
+            give
+        end
+        is_float = false
+        loop while i < n and (is_digit(at(i)) or at(i) == UNDERSCORE)
+            i += 1
+        end
+        when at(i) == DOT and is_digit(at(i + 1))
+            is_float = true
+            i += 1
+            loop while i < n and (is_digit(at(i)) or at(i) == UNDERSCORE)
+                i += 1
+            end
+        end
+        when at(i) == 101 or at(i) == 69
+            j = i + 1
+            when at(j) == 43 or at(j) == DASH
+                j += 1
+            end
+            when is_digit(at(j))
+                is_float = true
+                i = j
+                loop while i < n and is_digit(at(i))
+                    i += 1
+                end
+            end
+        end
+        word = slice(start, i)
+        digits = word.replace("_", "")
+        when is_float
+            add("float", word, start, i, space)
+        otherwise
+            num = 0
+            too_big = false
+            loop k from 0 until digits.len
+                d = digits[k] as int - 48
+                when num > (9223372036854775807 - d) / 10
+                    too_big = true
+                otherwise
+                    num = num * 10 + d
+                end
+            end
+            add("int", word, start, i, space, num, too_big)
+        end
+        when name_start_width(i) > 0
+            s = i
+            i = name_end(i)
+            suffix = slice(s, i)
+            error("unexpected suffix `$suffix` after number", s, i,
+                  "to give a literal a specific type use a cast, e.g. `$digits as $suffix`")
+        end
+    end
+
+    -- reads the escape sequence at i (a backslash) and returns the text it stands for
+    task read_escape() -> str
+        c = at(i + 1)
+        simple = match c
+            110 => "\n"
+            116 => "\t"
+            114 => "\r"
+            48 => "\0"
+            92 => "\\"
+            34 => "\""
+            39 => "'"
+            36 => "\$"
+            101 => "\e"
+            default => ""
+        end
+        when simple.len > 0
+            i += 2
+            give simple
+        end
+        when c == 117 and at(i + 2) == LBRACE  -- \u{hex}
+            close = find_from(i + 3, "}")
+            when close > 0 and close > i + 3
+                cp = 0
+                ok = true
+                loop k from i + 3 until close
+                    h = hex_digit(at(k))
+                    when h < 0 or cp > 1114111
+                        ok = false
+                        stop
+                    end
+                    cp = cp * 16 + h
+                end
+                -- a Unicode scalar value: not a surrogate, at most U+10FFFF
+                when ok and close - (i + 3) <= 8 and cp <= 1114111 and (cp < 55296 or cp > 57343)
+                    i = close + 1
+                    give char_text(cp)
+                end
+            end
+        end
+        when c == 120 and i + 3 < n  -- \xHH, a code point below 256
+            hi = hex_digit(at(i + 2))
+            lo = hex_digit(at(i + 3))
+            when hi >= 0 and lo >= 0
+                i += 4
+                give char_text(hi * 16 + lo)
+            end
+        end
+        width = when c < 0 => 0 otherwise utf8_len(c)
+        name = slice(i + 1, min(n, i + 1 + width))
+        error("unknown escape sequence `\\$name`", i, i + 1 + max(width, 1),
+              "valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\\$ \\u{hex} \\xHH")
+        i += 1 + max(width, 1)
+        give name
+    end
+
+    task lex_string(start: int, raw: bool, space: bool)
+        triple = starts(i, "\"\"\"")
+        i += when triple => 3 otherwise 1
+        parts: [Part] = []
+        buf: [str] = []      -- pieces of literal text not yet stored in parts
+        run = i              -- start of plain text not yet copied into buf
+        loop while true
+            when i >= n
+                when i > run => buf.push(slice(run, i))
+                error("unterminated string literal", start, i, "add a closing `\"`")
+                stop
+            end
+            c = at(i)
+            when triple and starts(i, "\"\"\"")
+                when i > run => buf.push(slice(run, i))
+                i += 3
+                stop
+            end
+            when not triple and c == QUOTE
+                when i > run => buf.push(slice(run, i))
+                i += 1
+                stop
+            end
+            when not triple and c == NL
+                when i > run => buf.push(slice(run, i))
+                error("unterminated string literal", start, i,
+                      "strings cannot span lines; use \"\"\"triple quotes\"\"\" for multi-line text")
+                stop
+            end
+            when c == BACKSLASH and not raw
+                when i > run => buf.push(slice(run, i))
+                buf.push(read_escape())
+                run = i
+                skip
+            end
+            when c == DOLLAR and not raw and i + 1 < n
+                nx = at(i + 1)
+                when nx == LBRACE
+                    -- find the matching brace
+                    j = i + 2
+                    d = 1
+                    loop while j < n and d > 0
+                        cj = at(j)
+                        when cj == LBRACE
+                            d += 1
+                        otherwise when cj == RBRACE
+                            d -= 1
+                        otherwise when cj == QUOTE
+                            j += 1
+                            loop while j < n and at(j) != QUOTE
+                                j += when at(j) == BACKSLASH => 2 otherwise 1
+                            end
+                        otherwise when cj == NL and not triple
+                            stop
+                        end
+                        j += 1
+                    end
+                    when i > run => buf.push(slice(run, i))
+                    when d != 0
+                        error("unterminated `\${` in string", i, i + 2)
+                        i = j
+                        run = i
+                        skip
+                    end
+                    flush(parts, buf)
+                    parts.push(Part(slice(i + 2, j - 1), true, i + 2))
+                    i = j
+                    run = i
+                    skip
+                end
+                when name_start_width(i + 1) > 0
+                    j = name_end(i + 1)
+                    when i > run => buf.push(slice(run, i))
+                    flush(parts, buf)
+                    parts.push(Part(slice(i + 1, j), true, i + 1))
+                    i = j
+                    run = i
+                    skip
+                end
+            end
+            i += 1
+        end
+        when buf.len > 0 or parts.len == 0
+            parts.push(Part(join(buf, ""), false, 0))
+        end
+        when triple
+            parts = dedent_parts(parts)
+        end
+        add("string", slice(start, i), start, i, space, 0, false, parts)
+    end
+
+    task flush(parts: [Part], buf: [str])
+        when buf.len > 0
+            parts.push(Part(join(buf, ""), false, 0))
+            buf.clear()
+        end
+    end
+
+    task lex_char(space: bool)
+        start = i
+        i += 1
+        num = 0
+        when at(i) == BACKSLASH
+            ch = read_escape()
+            num = when ch.len == 0 => -1 otherwise first_code_point(ch)
+        otherwise when i < n
+            w = min(utf8_len(at(i)), n - i)
+            num = first_code_point(slice(i, i + w))
+            i += w
+        end
+        when at(i) == APOS
+            i += 1
+        otherwise
+            error("unterminated character literal", start, i,
+                  "character literals hold exactly one character, e.g. 'a'; use \"...\" for text")
+            loop while i < n and at(i) != APOS and at(i) != NL
+                i += 1
+            end
+            when at(i) == APOS
+                i += 1
+            end
+        end
+        add("char", slice(start, i), start, i, space, num)
+    end
+end
+
+task first_code_point(s: str) -> int
+    cs = s.chars()
+    give when cs.len == 0 => 0 otherwise cs[0] as int
+end
+
+-- the length of s without leading spaces (" " only, as Python's lstrip(" "))
+task leading_spaces(s: str) -> int
+    k = 0
+    loop while k < s.len and s[k] as int == SPACE
+        k += 1
+    end
+    give k
+end
+
+task is_blank(s: str) -> bool
+    loop k from 0 until s.len
+        when not is_space(s[k] as int) => give false
+    end
+    give true
+end
+
+task strip_left(s: str) -> str
+    k = 0
+    loop while k < s.len and is_space(s[k] as int)
+        k += 1
+    end
+    give when k == 0 => s otherwise s[k..<s.len]
+end
+
+task drop_front(s: str, k: int) -> str
+    when k <= 0 => give s
+    when k >= s.len => give ""
+    give s[k..<s.len]
+end
+
+task take_front(s: str, k: int) -> str
+    when k >= s.len => give s
+    when k <= 0 => give ""
+    give s[0..<k]
+end
+
+-- Triple-quoted strings: drop a leading newline and the common indentation; closing
+-- quotes on their own line add no newline.
+task dedent_parts(input: [Part]) -> [Part]
+    parts = input.copy()
+    when parts.len > 0 and not parts[0].is_expr and parts[0].text.startsWith("\n")
+        parts[0] = Part(drop_front(parts[0].text, 1), false, 0)
+    end
+    pieces: [str] = []
+    each p in parts
+        pieces.push(when p.is_expr => "\0" otherwise p.text)
+    end
+    ind = -1
+    each line in join(pieces, "").split("\n")
+        when not is_blank(line)
+            k = leading_spaces(line)
+            when ind < 0 or k < ind => ind = k
+        end
+    end
+    when ind < 0 => ind = 0
+    out: [Part] = []
+    each p in parts
+        when p.is_expr
+            out.push(p)
+            skip
+        end
+        ls = p.text.split("\n")
+        fixed_lines: [str] = [ls[0]]
+        loop k from 1 until ls.len
+            l = ls[k]
+            fixed_lines.push(when is_blank(take_front(l, ind)) => drop_front(l, ind) otherwise strip_left(l))
+        end
+        out.push(Part(join(fixed_lines, "\n"), false, 0))
+    end
+    when out.len > 0 and not out[0].is_expr and is_blank(take_front(out[0].text, ind))
+        out[0] = Part(drop_front(out[0].text, ind), false, 0)
+    end
+    last = out.len - 1
+    when last >= 0 and not out[last].is_expr
+        tail = out[last].text
+        k = last_newline(tail)
+        when k >= 0 and is_blank(drop_front(tail, k + 1))
+            out[last] = Part(take_front(tail, k), false, 0)
+        end
+    end
+    give out
+end
+
+task last_newline(s: str) -> int
+    k = s.len - 1
+    loop while k >= 0
+        when s[k] as int == NL => give k
+        k -= 1
+    end
+    give -1
+end
+
+-- Reads a source file as the compiler sees it: line endings "\r\n" and "\r" become "\n"
+-- (Python's text mode does the same for the bootstrap compiler).
+task read_source(path: str) -> str
+    give read_file(path).replace("\r\n", "\n").replace("\r", "\n")
+end
+
+-- Lexes a whole source text.
+task tokenize(text: str) -> Lexer
+    lx = Lexer(text)
+    lx.lex()
+    give lx
+end

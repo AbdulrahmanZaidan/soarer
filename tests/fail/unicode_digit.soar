@@ -1,0 +1,3 @@
+-- expect-error: unexpected character `²`
+-- number literals use ASCII digits; this crashed the compiler before
+x = ²

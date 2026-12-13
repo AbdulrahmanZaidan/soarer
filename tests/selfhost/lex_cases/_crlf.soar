@@ -1,0 +1,5 @@
+x = 1
+y = "two"
+when x > 0
+    show y
+end

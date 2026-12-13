@@ -106,6 +106,19 @@
   demo's scalar path computes `GRAVITY * dt` once, like its SIMD path, so both round
   the same way.
 
+- Self-hosting has started: the lexer is written in Soarer (`selfhost/lexer.soar`). It
+  produces the same tokens and errors as the Python lexer on every `.soar` file in the
+  repository, on edge cases and on random inputs (`tests/selfhost/check_lexer.py`,
+  `tests/fuzz/fuzz_selfhost_lexer.py`, both in CI). A release build lexes about 9x faster
+  than the Python lexer.
+- Lexer fixes found while porting: `x = ²` crashed the compiler (number literals now use
+  ASCII digits only); `\x` and `\u{}` escapes accepted other scripts' digits, spaces and
+  signs as hex digits; `\u{}` accepted surrogates. The reference now states the lexical
+  rules, and no longer shows `2.5f32`, which was never valid (`2.5 as f32` is).
+- Formatter: a line continuing an expression inside brackets, such as `or x == 2)`, kept
+  its hanging indent instead of moving to the block's indentation, and a closing bracket
+  on its own line lines up with its statement.
+
 ## 0.1.0 (unreleased, 2026-12-13)
 
 First working version.

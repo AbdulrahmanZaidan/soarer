@@ -1,0 +1,23 @@
+total = 1 +
+    2
+items = [
+    1,
+    2,
+]
+result = list
+    .map(f)
+    .filter(g)
+range = a
+    ..b
+long = 1 + \
+    2
+when a and
+    b
+    show "x"
+end
+spawn(task()
+    show "inside"
+end)
+-[ a block
+comment ]- after = 1 -- trailing comment
+nested = ((([1, 2])))

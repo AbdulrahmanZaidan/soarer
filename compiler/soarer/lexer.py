@@ -31,6 +31,10 @@ OPERATORS = [
     ".", ":", "&", "|", "^", "~", "@", "?", "!",
 ]
 
+# number literals use ASCII digits only: str.isdigit() also accepts characters such as
+# `²` that int() rejects, which crashed the compiler
+DIGITS = frozenset("0123456789")
+
 # a line ending in one of these continues on the next line
 CONTINUATION = {
     "+", "-", "*", "/", "%", "=", "==", "!=", "<", "<=", ">=", "and", "or",
@@ -135,7 +139,7 @@ class Lexer:
                     self.lex_string(start, raw=True, space=space)
                 else:
                     self.add("kw" if word in KEYWORDS else "ident", word, start, self.i, space=space)
-            elif c.isdigit():
+            elif c in DIGITS:
                 self.lex_number(space)
             elif c == '"':
                 self.lex_string(start, raw=False, space=space)
@@ -188,21 +192,21 @@ class Lexer:
                 val = 0
             self.add("int", t[start:self.i], start, self.i, val, space=space)
             return
-        while self.i < n and (t[self.i].isdigit() or t[self.i] == "_"):
+        while self.i < n and (t[self.i] in DIGITS or t[self.i] == "_"):
             self.i += 1
-        if self.i + 1 < n and t[self.i] == "." and t[self.i + 1].isdigit():
+        if self.i + 1 < n and t[self.i] == "." and t[self.i + 1] in DIGITS:
             is_float = True
             self.i += 1
-            while self.i < n and (t[self.i].isdigit() or t[self.i] == "_"):
+            while self.i < n and (t[self.i] in DIGITS or t[self.i] == "_"):
                 self.i += 1
         if self.i < n and t[self.i] in "eE":
             j = self.i + 1
             if j < n and t[j] in "+-":
                 j += 1
-            if j < n and t[j].isdigit():
+            if j < n and t[j] in DIGITS:
                 is_float = True
                 self.i = j
-                while self.i < n and t[self.i].isdigit():
+                while self.i < n and t[self.i] in DIGITS:
                     self.i += 1
         txt = t[start:self.i].replace("_", "")
         if is_float:
@@ -227,20 +231,16 @@ class Lexer:
             return self.ESCAPES[c]
         if c == "u" and self.i + 2 < len(t) and t[self.i + 2] == "{":
             end = t.find("}", self.i + 3)
-            if end > 0:
-                try:
-                    ch = chr(int(t[self.i + 3:end], 16))
-                    self.i = end + 1
-                    return ch
-                except ValueError:
-                    pass
+            cp = _hex(t[self.i + 3:end]) if end > 0 else None
+            # a Unicode scalar value: not a surrogate, at most U+10FFFF
+            if cp is not None and cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF:
+                self.i = end + 1
+                return chr(cp)
         if c == "x" and self.i + 3 < len(t):
-            try:
-                ch = chr(int(t[self.i + 2:self.i + 4], 16))
+            cp = _hex(t[self.i + 2:self.i + 4])
+            if cp is not None:
                 self.i += 4
-                return ch
-            except ValueError:
-                pass
+                return chr(cp)
         self.error(f"unknown escape sequence `\\{c}`", self.i, self.i + 2,
                    help="valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\$ \\u{hex} \\xHH")
         self.i += 2
@@ -337,6 +337,17 @@ class Lexer:
             if self.i < len(t) and t[self.i] == "'":
                 self.i += 1
         self.add("char", t[start:self.i], start, self.i, ch, space=space)
+
+
+HEX = frozenset("0123456789abcdefABCDEF")
+
+
+def _hex(s):
+    """The value of s if it is made of ASCII hex digits only (int() also accepts other
+    scripts' digits, spaces, signs and `_`), else None."""
+    if not s or len(s) > 8 or any(ch not in HEX for ch in s):
+        return None
+    return int(s, 16)
 
 
 def _dedent_parts(parts):

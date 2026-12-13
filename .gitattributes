@@ -5,3 +5,6 @@ benchmarks/cpp/** linguist-vendored
 benchmarks/rust/** linguist-vendored
 benchmarks/go/** linguist-vendored
 benchmarks/python/** linguist-vendored
+
+# keep the CRLF line endings this lexer test needs
+tests/selfhost/lex_cases/_crlf.soar -text

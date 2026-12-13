@@ -27,7 +27,7 @@ jobs:
           SOARER_SKIP_GPU: "1"   # hosted runners have no reliable OpenGL context
         run: tests/tools/run_tools_tests.sh
       - name: Formatting
-        run: bin/soarer format --check examples stdlib benchmarks/soarer tests/run
+        run: bin/soarer format --check examples stdlib benchmarks/soarer tests/run selfhost
       - name: Python lint (compiler)
         run: python -m pyflakes compiler || true
       - name: Benchmarks (smoke, 1 run, no Python)

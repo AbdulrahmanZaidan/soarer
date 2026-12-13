@@ -45,3 +45,14 @@ task grade(c: int) -> int
     give g
 end
 show grade(4)
+
+task hanging(i: int) -> bool
+    when i == 48 and (i == 120 or i == 88
+            or i == 79)
+        give true
+    end
+    names = [
+        "a", "b"
+    ]
+    give false
+end

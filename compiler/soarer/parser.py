@@ -39,6 +39,7 @@ class Parser:
         # formatter support: block depth of the first token on every line
         self.bd = -1
         self.line_depth: dict[int, int] = {}
+        self.stmt_lines: set[int] = set()  # lines where a statement begins (for the formatter)
         self.cont_lines: set[int] = set()  # lines that continue an expression (for the formatter)
         self.stmt_lines: set[int] = set()
         self.stmt_stack = []  # spans of statements being parsed (for "block opened here" notes)
@@ -222,6 +223,7 @@ class Parser:
         return attrs
 
     def parse_stmt(self):
+        self.stmt_lines.add(self.tok.span.line)
         self.stmt_stack.append(self.tok.span)
         try:
             return self._parse_stmt()

@@ -1,0 +1,13 @@
+x = 1; y = 2
+# not a comment
+s = `backtick`
+arrow → here
+c1 = 'a'
+c2 = '\n'
+c3 = 'é'
+c4 = 'ab'
+c5 = '
+z = 3
+unterminated = "no end
+-[ block comment
+spanning ]- after = 1

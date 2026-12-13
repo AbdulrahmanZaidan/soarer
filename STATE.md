@@ -57,7 +57,8 @@ Linux CI jobs (written, not yet run on GitHub).
    run there; check the macOS job on `macos-latest`.
 2. nbody now matches C (1.01x) and is about 1.25x Rust (Rust uses a fixed-size array).
    sieve is about 1.11x C: the inner marking loop keeps a bounds check C does not have.
-   Self-hosting: the compiler is being ported to Soarer, starting with the lexer.
+   Self-hosting: the lexer is ported (`selfhost/`, checked against the Python lexer in CI);
+   the parser is next, checked the same way (compare syntax-tree dumps).
 3. Try the VS Code extension inside VS Code itself (tested only against a stand-in API).
 4. Wider SIMD: 256-bit types where AVX2 is available, lane masks/select, conversions
    between vector types (`f32x4` to `i32x4`).
@@ -65,7 +66,7 @@ Linux CI jobs (written, not yet run on GitHub).
 6. Freestanding: run the thumbv7em object on a real board or QEMU; fixed-capacity
    collections that work without a heap.
 7. Windows support.
-8. Start the self-hosted compiler: port the lexer to Soarer first.
+8. Continue the self-hosted compiler: parser, then checker, then code generator.
 
 ## Linux test VM
 

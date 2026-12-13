@@ -47,7 +47,17 @@ def format_source(text: str, path: str = "<input>") -> str | None:
 
     def is_start(ln):
         i = first_tok[ln]
-        return (i == 0 or toks[i - 1].kind == "newline") and ln not in p.cont_lines
+        if i == 0:
+            return True
+        prev, t = toks[i - 1], toks[i]
+        if prev.kind != "newline" or ln in p.cont_lines:
+            return False
+        # Inside brackets the lexer keeps newlines (block lambdas need them), so a line there
+        # starts a statement only if the parser began one on it; otherwise it continues an
+        # expression, such as `or x == 2)` on its own line, and keeps its hanging indent.
+        if prev.depth > 0 and ln not in p.stmt_lines:
+            return t.kind == "kw" and t.text in ("end", "otherwise", "recover")
+        return True
 
     out = []
     blank_run = 0
@@ -74,7 +84,11 @@ def format_source(text: str, path: str = "<input>") -> str | None:
                 base_orig, base_new = orig_indent, new
             else:
                 delta = orig_indent - base_orig
-                new = base_new + (delta if delta > 0 else INDENT)
+                t = toks[first_tok[ln]]
+                if delta <= 0 and t.kind == "op" and t.text in (")", "]", "}"):
+                    new = base_new  # a closing bracket lines up with the statement it closes
+                else:
+                    new = base_new + (delta if delta > 0 else INDENT)
         else:
             # comment-only line: indent like the next code line
             new = None

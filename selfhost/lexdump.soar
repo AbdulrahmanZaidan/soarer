@@ -1,0 +1,41 @@
+-- Prints the tokens and errors of each file named on the command line, one per line, in
+-- the format tests/selfhost/check_lexer.py compares with the Python lexer's.
+use lexer
+
+task esc(s: str) -> str
+    e = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+    give e.replace("\r", "\\r").replace("\0", "\\0")
+end
+
+task flag(b: bool) -> str => when b => "1" otherwise "0"
+
+task dump(path: str) -> str
+    lx = tokenize(read_source(path))
+    out: [str] = ["file\t$path"]
+    each t in lx.tokens
+        extra = match t.kind
+            "int" => when t.too_big => "too-big" otherwise str(t.number)
+            "char" => str(t.number)
+            default => ""
+        end
+        pos = "${t.begin}\t${t.finish}\t${t.depth}\t${flag(t.space_before)}"
+        line = "${t.kind}\t$pos\t${esc(t.text)}\t$extra"
+        when t.kind == "string"
+            pieces: [str] = []
+            each p in t.parts
+                pieces.push(when p.is_expr => "E${p.offset}:${esc(p.text)}" otherwise "L:${esc(p.text)}")
+            end
+            line = line + "\t" + join(pieces, "\t")
+        end
+        out.push(line)
+    end
+    each e in lx.errors
+        out.push("error\t${e.begin}\t${e.finish}\t${esc(e.message)}\t${esc(e.help)}")
+    end
+    give join(out, "\n")
+end
+
+files = args()
+loop k from 1 until files.len
+    show dump(files[k])
+end

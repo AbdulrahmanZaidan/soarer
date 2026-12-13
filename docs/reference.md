@@ -32,7 +32,7 @@ is an error; use a union type (`int | str`) if a variable must hold either.
 | Kind | Examples |
 |---|---|
 | integers | `42`, `-7`, `1_000_000`, `0xFF`, `0b1010` |
-| floats | `3.14`, `1.0e-3`, `2.5f32` |
+| floats | `3.14`, `1.0e-3`, `2.5 as f32` |
 | booleans | `true`, `false` |
 | characters | `'A'`, `'\n'` |
 | strings | `"Hello $name, ${x + 1}"`, `r"raw \n"`, `"""multi-line"""` |
@@ -45,6 +45,18 @@ is an error; use a union type (`int | str`) if a variable must hold either.
 
 String interpolation inserts `$name` or `${expression}` and converts the value with its
 `text()` task if it has one.
+
+Lexical rules:
+
+- **Names** start with a letter or `_` and continue with letters, digits or `_`. Letters
+  and digits may come from any script (`café`, `مرحبا`, `x²`).
+- **Number literals** use the ASCII digits `0`-`9`, with `_` allowed among the digits
+  (`1_000_000`), and `0x`, `0b` and `0o` prefixes for hexadecimal, binary and octal. A
+  literal takes no type suffix: write `2.5 as f32`.
+- **Escapes** in strings and characters: `\n \t \r \0 \\ \" \' \$ \e`, `\xHH` (two hex digits:
+  the character with that code, below 256) and `\u{H...}` (one to eight hex digits: a
+  Unicode scalar value, so not a surrogate and at most `10FFFF`). Hex digits are ASCII.
+- Line endings `\r\n` and `\r` read as `\n`.
 
 ## 3. Types
 

@@ -1,0 +1,10 @@
+-- escapes, interpolation and raw strings
+a = "tab\there\nnew \\ back \"q\" \$ dollar \e esc \0 nul 'apos'"
+b = "unicode \u{1F600} \u{e9} latin \xE9 hex \x41"
+c = "name $user and ${x + 1} and ${call("in}ner", y)} done $"
+d = r"raw \n $not ${interp}"
+e = "end with dollar $ and $_under ${a}${b}"
+f = "unicode text: café ñ 日本語 مرحبا"
+g = ""
+h = "${x}"
+i = "bad escape \q and \u{zz} and \u{110000} and \xZZ"

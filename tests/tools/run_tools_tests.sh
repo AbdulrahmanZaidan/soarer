@@ -23,11 +23,13 @@ grep -q "member completion: \['push'" "$TMP/lsp.txt"
 pass "lsp"
 
 # VS Code extension: end-to-end against the real soarer-lsp (needs node), and packaging
-if command -v node >/dev/null; then
-  node "$ROOT/editors/vscode/test/extension.test.js" > "$TMP/vscode.txt" 2>&1 || { cat "$TMP/vscode.txt"; exit 1; }
-fi
 python3 "$ROOT/tools/package_vscode.py" --check --out "$TMP" > /dev/null
-pass "vscode extension"
+if command -v node >/dev/null && node --version >/dev/null 2>&1; then
+  node "$ROOT/editors/vscode/test/extension.test.js" > "$TMP/vscode.txt" 2>&1 || { cat "$TMP/vscode.txt"; exit 1; }
+  pass "vscode extension"
+else
+  pass "vscode extension (packaging only: node is missing or does not start, end-to-end test skipped)"
+fi
 
 # projects and packages (registry in a temp dir)
 export SOARER_REGISTRY="$TMP/registry"
@@ -136,7 +138,11 @@ for demo in window_input comet_garden render3d ecs_swarm; do
   SOARER_FRAMES=20 SWARM=2000 COMET_BOT=1 "$SOARER" run --release "examples/games/$demo.soar" > "$TMP/$demo.txt"
 done
 pass "demos (headless)"
-"$SOARER" run --release examples/games/allocators.soar | grep -q "blocks in use after run: 0"
+for mode in "" --release; do
+  "$SOARER" run $mode examples/games/allocators.soar > "$TMP/alloc.txt"
+  grep -q "blocks in use after run: 0" "$TMP/alloc.txt"
+  grep -q "peak 100000 bytes, checksum 3749250000.0" "$TMP/alloc.txt"
+done
 pass "allocators"
 if [ -z "$SOARER_SKIP_GPU" ]; then
   unset SDL_VIDEODRIVER SDL_RENDER_DRIVER

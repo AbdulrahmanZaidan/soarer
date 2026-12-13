@@ -45,25 +45,32 @@ Expected: 50 passed in both modes; "all tool tests passed"; all doc examples ok.
 - `stdlib/`: prelude, math, fs, json, net, time, window, gl, ecs, memory.
 - `tests/`: `run/` (programs with expected output), `fail/` (expected errors), `tools/`
   (CLI, LSP, debugger, demos, docs), `fuzz/` (fuzzers and stress tests).
-- `editors/vscode/`, `tools/lldb/`, `website/`, `benchmarks/` (Soarer, C, C++, Python).
+- `editors/vscode/`, `tools/lldb/`, `website/`, `benchmarks/` (Soarer, C, C++, Rust, Go, Python).
 
 ## Next actions (in priority order)
 
-Done since the last list: VS Code extension packaged (`tools/package_vscode.py`), generators
-as LLVM coroutines (also in objects and lambdas), `net` and `time` modules, DWARF variables
-and types with lldb formatters, fuzzers and stress tests, SIMD vector types.
+Done since the last list: Linux (arm64 VM, every test and tool test), x86_64 through
+Rosetta on macOS and Linux (`--target`, `SOARER_TARGET`), Rust and Go benchmark versions,
+Linux CI jobs (written, not yet run on GitHub).
 
-1. Test on Linux and x86-64 (paths in `driver.LIB_FLAGS`, `dladdr`, the OpenGL library
-   name, SSE2 lowering of vector types) and run the CI workflow on GitHub. Needs a Linux
-   machine or container, which needs the user's approval to download.
-2. Rust and Go benchmark versions (toolchains not installed; installing needs approval).
+1. Run the CI workflow on GitHub (needs a remote) and test on a real x86_64 machine.
+2. nbody is about 1.17x C and 1.4x Rust: the inner loop is clean (no bounds checks, TBAA),
+   so compare the generated assembly with C's and Rust's. sieve is about 1.25x C.
 3. Try the VS Code extension inside VS Code itself (tested only against a stand-in API).
 4. Wider SIMD: 256-bit types where AVX2 is available, lane masks/select, conversions
    between vector types (`f32x4` to `i32x4`).
 5. A live lldb session test (needs debugger permission on macOS); list/optional formatters.
 6. Freestanding: run the thumbv7em object on a real board or QEMU; fixed-capacity
    collections that work without a heap.
-7. Start the self-hosted compiler: port the lexer to Soarer first.
+7. Windows support.
+8. Start the self-hosted compiler: port the lexer to Soarer first.
+
+## Linux test VM
+
+`limactl start soarer-linux` (Ubuntu 26.04 arm64, Rosetta enabled, no host folders mounted).
+Copy the project in with tar (`COPYFILE_DISABLE=1` so macOS adds no `._*` files), then run
+`bin/soarer test` and `xvfb-run -a -s "-screen 0 1280x800x24" tests/tools/run_tools_tests.sh`.
+x86_64 Linux: `SOARER_TARGET=x86_64-linux-gnu` with `LD_LIBRARY_PATH=/usr/x86_64-linux-gnu/lib`.
 
 ## Known limitations
 

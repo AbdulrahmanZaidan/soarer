@@ -39,6 +39,7 @@ class Parser:
         # formatter support: block depth of the first token on every line
         self.bd = -1
         self.line_depth: dict[int, int] = {}
+        self.cont_lines: set[int] = set()  # lines that continue an expression (for the formatter)
         self.stmt_lines: set[int] = set()
         self.stmt_stack = []  # spans of statements being parsed (for "block opened here" notes)
         self._last_line = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
@@ -1395,7 +1396,12 @@ class Parser:
         # a long `when` expression may continue on the next line with `otherwise`
         if self.tok.kind == "newline" and self.peek().is_("otherwise"):
             self.advance()
+            self.cont_lines.add(self.tok.span.line)
+        # advance() lowers the block depth for an `otherwise` that starts a line, as for a
+        # `when` statement's branch; an expression's `otherwise` opens no block, so undo it
+        bd = self.bd
         self.expect("otherwise")
+        self.bd = bd
         b = self.parse_expr()
         return A.WhenExpr(st.to(b.span), cond, a, b)
 

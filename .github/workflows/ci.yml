@@ -17,6 +17,11 @@ jobs:
         run: bin/soarer test
       - name: Compiler test suite (release)
         run: bin/soarer test --release
+      - name: Compiler test suite built for x86_64, run through Rosetta
+        run: |
+          softwareupdate --install-rosetta --agree-to-license || true
+          SOARER_TARGET=x86_64-apple-macos13 bin/soarer test
+          SOARER_TARGET=x86_64-apple-macos13 python tests/fuzz/stress.py
       - name: Toolchain tests (format, LSP, packages, headless demos)
         env:
           SOARER_SKIP_GPU: "1"   # hosted runners have no reliable OpenGL context
@@ -27,3 +32,28 @@ jobs:
         run: python -m pyflakes compiler || true
       - name: Benchmarks (smoke, 1 run, no Python)
         run: python benchmarks/run.py --runs 1 --no-python --out /tmp/bench.md
+
+  # Same checks on Linux, x86_64 and arm64. Verified locally in an Ubuntu 26.04 arm64 VM
+  # (Lima) and as x86_64 through Rosetta; these hosted-runner jobs have not run yet.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang, SDL2 and Mesa (software OpenGL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libsdl2-dev libgl-dev libgl1-mesa-dri xvfb xauth
+      - name: Compiler test suite (debug)
+        run: bin/soarer test
+      - name: Compiler test suite (release)
+        run: bin/soarer test --release
+      - name: Toolchain tests, GPU demos on Mesa llvmpipe under Xvfb
+        run: xvfb-run -a -s "-screen 0 1280x800x24" tests/tools/run_tools_tests.sh
+      - name: Stress tests (10x scale)
+        run: python3 tests/fuzz/stress.py --scale 10
+      - name: Benchmarks (smoke, 1 run, no Python)
+        run: python3 benchmarks/run.py --runs 1 --no-python --out /tmp/bench.md

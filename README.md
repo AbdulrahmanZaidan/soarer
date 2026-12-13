@@ -43,8 +43,8 @@ end
 
 ## Quick start
 
-Requirements: macOS on Apple silicon or Intel (Linux support is written but untested), Python 3.11+,
-clang (Xcode command-line tools), and SDL2 for windowed programs (`brew install sdl2`).
+Requirements: macOS or Linux (x86_64 or arm64), Python 3.11+, clang, and SDL2 for windowed
+programs (`brew install sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
 
 ```bash
 export PATH="$PWD/bin:$PATH"

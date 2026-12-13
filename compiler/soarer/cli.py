@@ -51,6 +51,8 @@ def cmd_build(a):
             print(f"built {out} (freestanding object, {time.time() - t:.2f}s)", file=sys.stderr)
         return 0
     out = a.output or _default_output(f)
+    if a.target:
+        os.environ["SOARER_TARGET"] = a.target
     t = time.time()
     build(f, out, debug=not a.release, emit_ir=a.emit_ir, keep=a.keep_ir,
           dwarf=a.g, extra=("-g",) if a.g else ())
@@ -317,7 +319,8 @@ def main(argv=None):
     b.add_argument("-g", action="store_true", help="include source-level debug information (DWARF)")
     b.add_argument("--freestanding", action="store_true",
                    help="build an object file that needs no C library or Soarer runtime (for kernels, firmware)")
-    b.add_argument("--target", help="target triple for --freestanding, e.g. aarch64-none-elf")
+    b.add_argument("--target", help="target triple, e.g. aarch64-none-elf with --freestanding, or x86_64-apple-macos13 "
+                        "for a hosted build for another CPU (also settable with SOARER_TARGET)")
     b.add_argument("-q", "--quiet", action="store_true")
 
     r = add("run", cmd_run, "compile and run a program (or the current project)")

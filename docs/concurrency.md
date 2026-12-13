@@ -106,6 +106,7 @@ show counter.get(), names.len
 ## Performance notes
 
 Measured on the development machine (Apple M4, 10 cores), updating one million entities
-per step: 1.14 ms/step serially and 0.75 ms/step with `parallel each`
-(`benchmarks/soarer/entities.soar`). The work per element is small, so memory bandwidth
+per step: about 1.5 ms/step serially and 0.84 ms/step with `parallel each`
+(`benchmarks/micro/entities_parallel.soar`; the serial loop runs at the same speed as the
+C version in `benchmarks/c/entities.c`). The work per element is small, so memory bandwidth
 limits the speed-up; heavier per-element work scales better.

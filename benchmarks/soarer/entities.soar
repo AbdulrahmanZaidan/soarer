@@ -1,4 +1,5 @@
--- Large entity update: 1,000,000 entities, 60 steps, serial and parallel.
+-- Large entity update: 1,000,000 entities, 30 serial steps (same work as the C, C++,
+-- Rust and Go versions). benchmarks/micro/entities_parallel.soar adds `parallel each`.
 use math
 
 shape Particle
@@ -26,27 +27,10 @@ task step_serial(ps: [Particle], dt: float)
     end
 end
 
-task step_parallel(ps: [Particle], dt: float)
-    parallel each i, p in ps
-        v = p.vel + Vec3(0.0, -9.8, 0.0) * dt
-        np = p.pos + v * dt
-        when np.y < 0.0
-            np.y = -np.y
-            v.y = -v.y * 0.8
-        end
-        ps[i] = Particle(np, v)
-    end
-end
-
 t0 = clock()
 loop 30 times
     step_serial(ps, 0.016)
 end
 t1 = clock()
-loop 30 times
-    step_parallel(ps, 0.016)
-end
-t2 = clock()
 show "serial:   ${round((t1 - t0) / 30.0 * 1e5) / 100.0} ms/step"
-show "parallel: ${round((t2 - t1) / 30.0 * 1e5) / 100.0} ms/step"
 show "check: ${round(ps[n - 1].pos.y * 1000.0)}"

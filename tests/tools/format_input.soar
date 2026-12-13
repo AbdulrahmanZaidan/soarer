@@ -38,3 +38,11 @@ wait f
 
 
 show add(1, 2)   
+task grade(c: int) -> int
+  g = when c > 5 => 1
+      otherwise when c > 2 => 2
+      otherwise 3
+  when g < 0 => give -1
+  give g
+end
+show grade(4)

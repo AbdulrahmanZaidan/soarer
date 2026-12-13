@@ -4,11 +4,16 @@
 
 You need:
 
-- macOS (Apple silicon or Intel). Linux support is written into the driver but has not been
-  tested yet.
+- macOS (Apple silicon or Intel) or Linux (x86_64 or arm64). Windows is not supported yet.
 - Python 3.11 or newer (the bootstrap compiler is written in Python).
-- clang, from the Xcode command-line tools: `xcode-select --install`.
-- SDL2, only for windowed programs: `brew install sdl2`.
+- clang. On macOS it comes with the Xcode command-line tools: `xcode-select --install`.
+  On Debian or Ubuntu: `sudo apt-get install clang`.
+- SDL2, only for windowed programs: `brew install sdl2`, or `sudo apt-get install libsdl2-dev`
+  (add `libgl-dev` for the OpenGL demos).
+
+Tested on macOS 27 (Apple M4) and on Ubuntu 26.04 arm64; x86_64 builds were tested
+through Rosetta (macOS and Linux), not on an Intel or AMD machine. See
+[Platforms](tooling.md#platforms-and-cross-compiling).
 
 Put the `bin` folder of this repository on your `PATH`:
 

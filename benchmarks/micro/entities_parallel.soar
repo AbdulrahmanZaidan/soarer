@@ -1,0 +1,53 @@
+-- Large entity update: 1,000,000 entities, 30 serial steps then 30 `parallel each` steps.
+-- Not part of the cross-language table (the other languages' versions are serial only).
+use math
+
+shape Particle
+    pos: Vec3
+    vel: Vec3
+end
+
+n = 1_000_000
+ps: [Particle] = []
+ps.reserve(n)
+loop i from 0 until n
+    f = i as float
+    ps.push(Particle(Vec3(f * 0.001, 0.0, 0.0), Vec3(1.0, f * 0.000001, -1.0)))
+end
+
+task step_serial(ps: [Particle], dt: float)
+    each i, p in ps
+        v = p.vel + Vec3(0.0, -9.8, 0.0) * dt
+        np = p.pos + v * dt
+        when np.y < 0.0
+            np.y = -np.y
+            v.y = -v.y * 0.8
+        end
+        ps[i] = Particle(np, v)
+    end
+end
+
+task step_parallel(ps: [Particle], dt: float)
+    parallel each i, p in ps
+        v = p.vel + Vec3(0.0, -9.8, 0.0) * dt
+        np = p.pos + v * dt
+        when np.y < 0.0
+            np.y = -np.y
+            v.y = -v.y * 0.8
+        end
+        ps[i] = Particle(np, v)
+    end
+end
+
+t0 = clock()
+loop 30 times
+    step_serial(ps, 0.016)
+end
+t1 = clock()
+loop 30 times
+    step_parallel(ps, 0.016)
+end
+t2 = clock()
+show "serial:   ${round((t1 - t0) / 30.0 * 1e5) / 100.0} ms/step"
+show "parallel: ${round((t2 - t1) / 30.0 * 1e5) / 100.0} ms/step"
+show "check: ${round(ps[n - 1].pos.y * 1000.0)}"

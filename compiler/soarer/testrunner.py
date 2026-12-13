@@ -32,7 +32,7 @@ def find_tests(paths):
         for root, dirs, files in os.walk(p):
             dirs.sort()
             for f in sorted(files):
-                if f.endswith(".soar") and not f.startswith("_"):
+                if f.endswith(".soar") and not f.startswith(("_", ".")):
                     out.append(os.path.join(root, f))
     return out
 

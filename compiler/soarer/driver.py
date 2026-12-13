@@ -162,6 +162,10 @@ def frontend(path, reporter, text=None, debug=True, target_os=None):
 
 
 def host_os():
+    t = os.environ.get("SOARER_TARGET") or ""
+    for key, name in (("linux", "linux"), ("apple", "macos"), ("darwin", "macos"), ("windows", "windows")):
+        if key in t:
+            return name
     if sys.platform == "darwin":
         return "macos"
     if sys.platform.startswith("linux"):
@@ -177,6 +181,25 @@ def compile_ir(path, reporter, text=None, debug=True, dwarf=False):
     ir = cg.generate()
     reporter.check()
     return ir, ch
+
+
+def hosted_target():
+    """Target triple for a hosted (non-freestanding) build: `--target` or SOARER_TARGET.
+    None means the C toolchain's default, the machine Soarer runs on. A different CPU
+    with the same OS works with the system SDK (e.g. x86_64-apple-macos13 on Apple
+    silicon, run through Rosetta); another OS needs that OS's C library and linker."""
+    return os.environ.get("SOARER_TARGET") or None
+
+
+def target_flags():
+    t = hosted_target()
+    if not t:
+        return []
+    flags = ["-target", t]
+    # GNU ld only links its own CPU; LLD links every ELF target, so cross builds use it
+    if sys.platform.startswith("linux") and shutil.which("ld.lld"):
+        flags.append("-fuse-ld=lld")
+    return flags
 
 
 def find_cc():
@@ -201,6 +224,7 @@ def _runtime_objects(cc, debug):
              "-fdata-sections"]
     if not debug:
         flags.append("-DNDEBUG")
+    flags += target_flags()
     h = hashlib.sha256()
     for f in RUNTIME_SRCS + ["soar_rt.h"]:
         with open(os.path.join(RUNTIME, f), "rb") as fh:
@@ -326,7 +350,9 @@ def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=
     # a debugger build (-g) keeps every variable in memory, so it is compiled without optimisation
     level = opt or ("-O0" if debug and dwarf else "-O1" if debug else "-O2")
     cmd = [cc, level, "-x", "ir", ll, "-x", "none"] + objs + ["-o", output, "-lpthread",
-                                                               "-Wno-override-module"]
+                                                               "-Wno-override-module"] + target_flags()
+    # the runtime uses libm and dladdr; macOS keeps both in libSystem, glibc < 2.34 does not
+    cmd += ["-lm"] + (["-ldl"] if "linux" in (hosted_target() or sys.platform) else [])
     if debug:
         cmd += ["-rdynamic"]
     else:
@@ -339,5 +365,31 @@ def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=
         except OSError:
             pass
     if res.returncode != 0:
-        raise CompileError("native code generation failed (this is a compiler bug):\n" + res.stderr[-6000:])
+        raise CompileError(link_error_message(res.stderr, ch.foreign_libs))
     return output
+
+
+def link_error_message(stderr, libs):
+    """Explain a failed native build: a missing or unusable foreign library is the program's
+    environment, not a compiler bug, so say which library and how to fix it."""
+    lines = stderr.strip().splitlines()
+    wrong_arch = [l for l in lines if "ignoring file" in l and "architecture" in l]
+    missing = [l for l in lines if re.search(r"library .*not found|cannot find -l|unable to find library", l)]
+    undefined = [l.strip().split('"')[1] for l in lines if l.strip().startswith('"') and "referenced from" in l]
+    undefined += [l.split("undefined reference to")[-1].strip(" `'") for l in lines if "undefined reference to" in l]
+    if libs and (wrong_arch or missing or undefined):
+        msg = ["error: linking failed: a foreign library this program uses could not be linked"]
+        for l in (wrong_arch + missing)[:4]:
+            msg.append("  " + l.replace("ld: warning: ", "").replace("ld: ", ""))
+        if undefined:
+            names = sorted({u.split(",")[0].lstrip("_") for u in undefined})
+            msg.append(f"  {len(names)} undefined symbol(s), e.g. " + ", ".join(names[:5]))
+        msg.append("  libraries: " + ", ".join(sorted(libs)))
+        if wrong_arch:
+            msg.append("  help: the library was built for a different CPU than the target; install a build "
+                       "for the target, or build without --target / SOARER_TARGET")
+        else:
+            msg.append("  help: install the library (for example with your package manager) or check the "
+                       "name in `foreign \"...\"`")
+        return "\n".join(msg)
+    return "native code generation failed (this is a compiler bug):\n" + stderr[-6000:]

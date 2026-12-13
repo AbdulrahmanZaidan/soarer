@@ -47,7 +47,7 @@ def format_source(text: str, path: str = "<input>") -> str | None:
 
     def is_start(ln):
         i = first_tok[ln]
-        return i == 0 or toks[i - 1].kind == "newline"
+        return (i == 0 or toks[i - 1].kind == "newline") and ln not in p.cont_lines
 
     out = []
     blank_run = 0

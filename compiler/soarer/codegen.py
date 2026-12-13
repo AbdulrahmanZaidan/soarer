@@ -645,7 +645,7 @@ class CodeGen:
         with self.new_fn():
             self.walk_fields(t, "%p", lambda ft, fp: self.drop_at(ft, fp))
             self.ret("ret void")
-            self.finish_helper(f"define internal void {name}(ptr %p)")
+            self.finish_helper(f"define {self.drop_linkage()}void {name}(ptr %p)")
         return name
 
     def helper_retain(self, t):
@@ -666,7 +666,7 @@ class CodeGen:
                     self.call("void", self.helper_retain(ft), [("ptr", fp)])
             self.walk_fields(t, "%p", rp)
             self.ret("ret void")
-            self.finish_helper(f"define internal void {name}(ptr %p)")
+            self.finish_helper(f"define {self.drop_linkage()}void {name}(ptr %p)")
         return name
 
     def walk_fields(self, t, p, fn):
@@ -847,7 +847,7 @@ class CodeGen:
         if target:
             head.append(f'target triple = "{target}"')
         parts = head + self.layout.defs + [""] + self.globals + [""] + list(self.decls.values()) + [""] + \
-            self.out_funcs + ['attributes #0 = { nounwind "frame-pointer"="all" }']
+            self.out_funcs + [self.fn_attributes()]
         if self.di_cu is not None:
             self.di_finish_unit()
             v1 = self.md('!{i32 7, !"Dwarf Version", i32 4}')
@@ -855,6 +855,19 @@ class CodeGen:
             parts += [f"!llvm.dbg.cu = !{{{self.di_cu}}}", f"!llvm.module.flags = !{{{v1}, {v2}}}"]
         parts += self.mds
         return "\n".join(parts) + "\n"
+
+    def drop_linkage(self):
+        # Debug builds give drop functions external linkage, so `-rdynamic` exports them and
+        # the leak report can name each object's type with dladdr(), which on Linux only sees
+        # exported symbols. Release builds keep them internal (inlinable, smaller).
+        return "" if self.opts.get("debug") and not self.opts.get("freestanding") else "internal "
+
+    def fn_attributes(self):
+        # Hosted code gets unwind tables, like C on Linux: glibc's backtrace() walks .eh_frame
+        # (not frame pointers), so without them panic traces stop at the first Soarer frame.
+        # Freestanding objects stay table-free to keep them small.
+        uw = "" if self.opts.get("freestanding") else " uwtable"
+        return f'attributes #0 = {{ nounwind{uw} "frame-pointer"="all" }}'
 
     def decl_tls(self):
         self.globals.append("@soar_err = external thread_local global ptr")
@@ -1179,7 +1192,7 @@ class CodeGen:
             self.decl_coro()
             self._gen_drop = "@soar.gen.drop"
             self.out_funcs.append(
-                "define internal void @soar.gen.drop(ptr %h) {\n"
+                f"define {self.drop_linkage()}void @soar.gen.drop(ptr %h) {{\n"
                 "entry:\n"
                 f"  %fp = getelementptr i8, ptr %h, i64 {self.GEN_FRAME}\n"
                 "  %f = load ptr, ptr %fp\n"
@@ -1237,7 +1250,7 @@ class CodeGen:
             vp = self.gep(self.box_type(t), "%p", 0, 2)
             self.drop_at(t, vp)
             self.ret("ret void")
-            self.finish_helper(f"define internal void {name}(ptr %p)")
+            self.finish_helper(f"define {self.drop_linkage()}void {name}(ptr %p)")
         return name
 
     def box_param(self, v, raw=None):
@@ -3847,7 +3860,7 @@ class CodeGen:
                 if self.needs_drop(f[1]):
                     self.drop_at(f[1], self.gep(st, "%p", 0, 3 + i))
             self.ret("ret void")
-            self.finish_helper(f"define internal void {name}(ptr %p)")
+            self.finish_helper(f"define {self.drop_linkage()}void {name}(ptr %p)")
         return name
 
     def gen_variant(self, e):
@@ -3991,7 +4004,7 @@ class CodeGen:
                 b = self.load("ptr", self.gep(et, "%p", 0, 2 + k))
                 self.rt("soar_release", "void", ["ptr"], [b])
             self.ret("ret void")
-            self.finish_helper(f"define internal void {name}(ptr %p)")
+            self.finish_helper(f"define {self.drop_linkage()}void {name}(ptr %p)")
         return name
 
     # ---------------------------------------------------------------- members

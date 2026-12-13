@@ -1,5 +1,9 @@
 /* Soarer system runtime: threads, thread pool, futures, channels, sync primitives,
  * time, randomness and the file system. */
+/* glibc declares dladdr, pthread_getattr_np, accept4 etc. only with _GNU_SOURCE */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "soar_rt.h"
 
 #include <dirent.h>

@@ -35,7 +35,23 @@
 - VS Code extension: no dependencies (its own LSP client, with debounced edits). It has an
   end-to-end test against the real server, and `tools/package_vscode.py` builds the
   `.vsix` without npm. Fixed: a server path that cannot start no longer hangs restart.
-- C++ benchmark versions next to C and Python.
+- C++, Rust and Go benchmark versions next to C and Python (outputs checked against C).
+  The `entities` benchmark now does the same work as the other languages (30 serial
+  steps); the parallel variant moved to `benchmarks/micro/entities_parallel.soar`.
+- Linux support, tested in an Ubuntu 26.04 arm64 VM (all tests, tool tests, OpenGL demos
+  on Mesa, stress tests). Fixed for Linux: `_GNU_SOURCE` for `dladdr` and
+  `pthread_getattr_np`, linking `-lm`/`-ldl`, unwind tables so panic stack traces are
+  complete, and leak reports that name object types.
+- `--target <triple>` / `SOARER_TARGET` for hosted builds for another CPU; x86_64 macOS
+  and x86_64 Linux builds pass the test suite through Rosetta. Linux cross builds use LLD.
+- A foreign library that is missing or built for another CPU is now reported as such
+  (with the library name and a fix), not as a compiler bug.
+- Fixed `examples/games/allocators.soar`: it asked the arena for 8-byte alignment for a
+  20-byte shape, overflowed it and wrote through `empty` (crashed in debug builds; the
+  release build only passed by luck). The tool test now checks its checksum in both modes.
+- Hidden files (such as macOS `._*` metadata) are no longer picked up as tests.
+- `soarer format` no longer flattens the lines after a `when` expression continued with
+  `otherwise` on the next line (it had left `stdlib/json.soar` unformattable).
 - `sort` on lists of numbers uses a runtime pdqsort-style routine (block partitioning
   without branches): 2.5x faster, close to `std::sort`. Map and set hashing is
   word-at-a-time, about 25% faster on map-heavy code.

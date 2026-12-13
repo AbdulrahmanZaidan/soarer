@@ -13,6 +13,7 @@ all options.
 | `soarer build --emit-ir out.ll` | also write the LLVM IR |
 | `soarer build -g` | include debug information (lines, variables, types) for lldb/gdb; compiled at `-O0` |
 | `soarer build --freestanding [--target triple]` | an object file with no runtime or libc (see [memory.md](memory.md#freestanding-mode)) |
+| `soarer build --target triple` | a program for another CPU (see [Platforms](#platforms-and-cross-compiling)) |
 
 Without a file argument, `run`, `build` and `check` use the current project's entry point
 (see below) and `build` writes to `build/<name>`.
@@ -51,6 +52,36 @@ What the compiler does for speed, beyond LLVM's own passes:
 The compiler is written in Python (the bootstrap compiler) and produces LLVM IR, which
 clang compiles to machine code together with the C runtime. The runtime is compiled once
 and cached in `~/.cache/soarer`.
+
+## Platforms and cross-compiling
+
+| Platform | Status |
+|---|---|
+| macOS, Apple silicon | developed and tested here: every test, tool test, stress test and demo |
+| macOS, x86_64 | test suite, stress tests and examples built with `--target x86_64-apple-macos13` and run through Rosetta 2, outputs identical to arm64 |
+| Linux, arm64 | Ubuntu 26.04 VM: every test, tool test (including OpenGL demos on Mesa's software renderer under Xvfb and the VS Code extension test), stress test at 10x scale |
+| Linux, x86_64 | test suite and stress tests cross-built with `--target x86_64-linux-gnu` and run through Rosetta for Linux; vector code compiles to SSE |
+| Windows | not supported yet |
+
+x86_64 has only been run through Rosetta, a translator, not on an Intel or AMD processor.
+CI (`.github/workflows/ci.yml`) adds hosted Linux x86_64 and arm64 jobs, which have not run
+yet because the repository has no remote.
+
+`--target <triple>` (or the `SOARER_TARGET` environment variable, which also applies to
+`soarer test` and `soarer run`) builds for another CPU. The runtime is rebuilt and cached
+per target.
+
+- **Same OS, other CPU**: works with the system's own SDK. On Apple silicon,
+  `soarer build --target x86_64-apple-macos13 app.soar` makes an Intel binary.
+- **Linux cross builds** need that architecture's C library (on Debian or Ubuntu,
+  `libc6-dev-amd64-cross` for x86_64 or `libc6-dev-arm64-cross` for arm64) and LLD
+  (`apt-get install lld`), which Soarer uses automatically for cross builds on Linux.
+- Foreign libraries (SDL2, OpenGL) must exist for the target CPU too. When one does not,
+  the build says which library and why instead of reporting a compiler bug.
+
+Platform notes: the runtime uses only POSIX threads, `dladdr` and `backtrace`. On Linux,
+panic stack traces read the unwind tables that Soarer emits for hosted code. Freestanding
+objects omit them to stay small.
 
 ## Testing
 
@@ -197,6 +228,9 @@ documents the standard library.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on macOS: both test-suite modes, the toolchain tests
-(formatter, language server, packages, headless demos, documentation examples), a
-formatting check, and one benchmark pass.
+`.github/workflows/ci.yml` runs on macOS: both test-suite modes, the test suite built for
+x86_64 and run through Rosetta, the toolchain tests (formatter, language server, packages,
+headless demos, documentation examples), a formatting check, and one benchmark pass. A
+Linux job runs on x86_64 and arm64 runners: both test-suite modes, the toolchain tests
+with the OpenGL demos on Mesa under Xvfb, stress tests at 10x scale, and a benchmark pass.
+The Linux job mirrors what was run by hand in a VM, but has not run on GitHub yet.

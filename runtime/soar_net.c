@@ -4,6 +4,10 @@
  * sets the Soarer error with the OS reason, and nothing is buffered here (the `net`
  * module adds line buffering in Soarer). With dead stripping, programs that do not
  * use `net` carry none of this. */
+/* glibc declares dladdr, pthread_getattr_np, accept4 etc. only with _GNU_SOURCE */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "soar_rt.h"
 
 #include <errno.h>

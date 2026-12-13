@@ -19,7 +19,7 @@ Last updated: 2026-12-13.
 | Shapes, operator overloading, `text()` | Documented | |
 | Tasks on `choices` types | Documented | `tests/run/choices_tasks.soar` |
 | Structural `==` for lists, maps, sets, tuples, shapes, choices | Documented | |
-| SIMD vector types (`f32x4`, `i32x4`, `u8x16`, ... up to 128 bits) | Verified | LLVM vectors (NEON `fmul.4s`/`fmla.4s` confirmed in output); lane-wise ops, reductions, loads/stores, lane access; `tests/run/simd.soar`, 4 `tests/fail/simd_*`; stress test vs a Python model (500k random ops, exact); DWARF vector types in lldb. Not tested on x86 (no machine here) |
+| SIMD vector types (`f32x4`, `i32x4`, `u8x16`, ... up to 128 bits) | Verified | LLVM vectors (NEON `fmul.4s`/`fmla.4s` confirmed in output); lane-wise ops, reductions, loads/stores, lane access; `tests/run/simd.soar`, 4 `tests/fail/simd_*`; stress test vs a Python model (500k random ops, exact); DWARF vector types in lldb. x86_64: SIMD test and stress test pass built for x86_64 (SSE `mulps`/`addps` in output), run through Rosetta, not on Intel/AMD hardware |
 | Reference cycles: `Weak<T>`, cycle warning, leak report by type | Documented | `tests/run/weak_refs.soar`; tool tests check 0 leaks and the cycle report |
 | Crash handler (stack overflow, bad memory access) | Documented | `tests/panic/stack_overflow.soar` |
 | Choices with payloads, exhaustive match | Documented | |
@@ -103,12 +103,15 @@ Last updated: 2026-12-13.
 |---|---|---|
 | README, getting started, reference, keywords, memory, concurrency, game dev, tooling, grammar, design | Verified | every `soarer` example compiled and run by `tests/tools/check_docs.py` |
 | Documentation website | Tested | `website/build.py`; search, dark mode, highlighting checked in a browser |
-| Benchmarks against C and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 11, Soarer and C runs interleaved; load average recorded) |
+| Benchmarks against C, C++, Rust, Go and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 11, compiled programs' runs interleaved; load average recorded); Linux: `benchmarks/RESULTS-linux.md` |
 | Optimisations: list TBAA, inline swap, introsort, string builder fusion, single-lookup map update, fast resize | Tested | benchmark outputs match C; `tests/run/sorting.soar` (incl. McIlroy adversary forcing the heapsort fallback); full suite in debug, release and -g |
 | Fuzzing: compiler front end, arithmetic, strings, JSON | Verified | `tests/fuzz/` (crashes, hangs and invalid IR; differential against Python models); bugs found were fixed with regression tests |
 | Stress tests: ECS, memory/weak refs, concurrency, allocators, generators | Verified | `tests/fuzz/stress.py`, debug and release, exact results, zero leaks; also run at 20x scale |
 | Leak check over the whole test suite | Verified | top-level variables released before the report; all `tests/run` programs end with 0 live objects |
 | C++ benchmark versions | Verified | `benchmarks/cpp/` (std::vector, std::sort, std::unordered_map, std::string), outputs match C; in `benchmarks/RESULTS.md` |
-| Rust and Go benchmark versions | Not started | toolchains not installed on the measuring machine |
-| Linux and Windows support | In progress | driver has Linux paths; untested. Windows not started |
+| Rust and Go benchmark versions | Verified | `benchmarks/rust/` (std only: `Vec`, `sort_unstable`, `HashMap`) and `benchmarks/go/` (slices, `slices.Sort`, `map`); outputs match C; in `benchmarks/RESULTS.md` |
+| Linux support | Verified | Ubuntu 26.04 arm64 VM: 50/50 tests (debug and release), all tool tests incl. OpenGL demos on Mesa and the VS Code extension, stress at 10x; fixes: `_GNU_SOURCE`, `-lm`/`-ldl`, unwind tables for stack traces, exported drop functions for leak reports. Benchmarks in `benchmarks/RESULTS-linux.md` |
+| x86_64 (`--target`, `SOARER_TARGET`) | Tested | macOS x86_64 and Linux x86_64 builds pass the test suite and stress tests through Rosetta; example outputs identical to arm64. Not run on Intel/AMD hardware |
+| Linux CI jobs (x86_64 and arm64 runners) | Implemented | `.github/workflows/ci.yml`; mirrors the VM run, not yet run on GitHub (no remote) |
+| Windows support | Not started | |
 | Version control with meaningful commits | Verified | |

@@ -1,9 +1,11 @@
 -- The type checker, written in Soarer: the third part of the self-hosted compiler, ported
--- from compiler/soarer/checker.py one stage at a time.
+-- from compiler/soarer/checker.py.
 --
--- Done so far: collecting each module's declarations, linking objects to their bases,
--- resolving type expressions, `choices` declarations, constant folding, and unification.
--- tests/selfhost/check_checker.py compares what it finds with the Python checker.
+-- It collects each module's declarations, links objects to their bases, resolves type
+-- expressions, checks every statement and expression (calls, generics, traits, patterns,
+-- narrowing, closures, generators, `parallel`, `attempt`), folds constants and reports the
+-- same diagnostics as the Python checker. tests/selfhost/check_checker.py compares what it
+-- finds with the Python checker.
 use parser
 use types
 
@@ -5859,23 +5861,24 @@ object Checker
         give nt
     end
 
-    task instantiate_drop(nt: Ty)
-        when info_of(nt).kind != "object" => give
+    -- the `drop` task of an object type (or of the nearest base type that has one)
+    task instantiate_drop(nt: Ty) -> FnInst?
+        when info_of(nt).kind != "object" => give empty
         c: Ty? = nt
         loop while true
-            when c is empty => give
+            when c is empty => give empty
             ds = info_of(c).methods.get("drop")
             when ds != empty and ds.len > 0
                 d = ds[0]
                 when d.kids[1].kids.len > 0
                     error("`drop` takes no parameters", d.span2)
-                    give
+                    give empty
                 end
-                instantiate(d, subst_copy(c), c)
-                give
+                give instantiate(d, subst_copy(c), c)
             end
             c = c.base
         end
+        give empty
     end
 
     task infer_generic_ctor(e: CNode, info: TypeInfo) -> Ty?

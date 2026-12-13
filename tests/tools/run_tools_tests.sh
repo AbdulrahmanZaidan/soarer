@@ -167,6 +167,10 @@ python3 "$ROOT/tests/selfhost/check_parser.py" > "$TMP/selfhost.txt" || { cat "$
 pass "selfhost parser ($(tail -1 "$TMP/selfhost.txt" | sed 's/^parser: //'))"
 python3 "$ROOT/tests/selfhost/check_checker.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost checker ($(tail -1 "$TMP/selfhost.txt" | sed 's/^checker: //'))"
+for mode in "" --nodebug --dwarf --freestanding; do
+  python3 "$ROOT/tests/selfhost/check_codegen.py" --strict $mode > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  pass "selfhost codegen ${mode:-(debug)} ($(tail -1 "$TMP/selfhost.txt" | sed 's/^codegen: //'))"
+done
 # documentation: every example compiles and runs; the website builds
 python3 "$ROOT/tests/tools/check_docs.py" >/dev/null
 python3 "$ROOT/website/build.py" >/dev/null

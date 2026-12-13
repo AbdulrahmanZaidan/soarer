@@ -1,0 +1,111 @@
+xs = [1, 2, 3, 4]
+xs.insert(1, 9)
+r = xs.remove(0)
+xs.extend([7, 8])
+xs.reverse()
+show xs.first(), xs.last(), r, xs.indexOf(9), xs.contains(3)
+xs.resize(10)
+xs.resize(12, 5)
+ys = xs.copy()
+ys.clear()
+v = xs.view()
+show v.len, v[0], v.toList()
+unsafe
+    p = xs.data()
+    show value p
+end
+-- case
+names = ["b", "a"]
+names.insert(0, "c")
+show names.remove(1), names.first(), names.last()
+names.resize(5, "z")
+show names, names.contains("z"), names.indexOf("q")
+-- case
+grid: [4]int = [1, 2, 3, 4]
+grid.fill(7)
+show grid.toList(), grid.view().len
+unsafe
+    show value grid.data()
+end
+words: [3]str = ["a", "b", "c"]
+show words.toList()
+words.fill("q")
+show words
+-- case
+s = "  Hello, World  "
+show s.upper(), s.lower(), s.trim(), s.trimStart(), s.trimEnd()
+show s.contains("World"), s.startsWith("  H"), s.endsWith("d  "), s.find("o")
+show s.replace("o", "0"), s.split(","), "ab".repeat(3), s.chars().len, s.bytes().len
+show "12".toInt() + 1, "2.5".toFloat() * 2.0, "a\nb".lines(), "héllo".charCount()
+show "x".padLeft(4), "x".padRight(4), "abc".reverse(), "abc".hash() != 0
+-- case
+m = {"a": 1, "b": 2}
+show m.remove("a"), m.keys(), m.values(), m.has("b")
+m.set("c", 3)
+show m.get("c") ?? 0, m
+m.clear()
+show m.len, m.isEmpty
+-- case
+st = {1, 2, 3}
+show st.remove(2), st.items().len, st.has(1)
+st.clear()
+show st.len
+names = {"x", "y"}
+names.add("z")
+show names.has("x"), names.items()
+-- case
+object Node
+    name: str = "n"
+end
+a = Node()
+w: Weak<Node> = a
+show w.alive()
+b = w.get()
+when b is not empty
+    show b.name
+end
+-- case
+task work(n: int) -> int => n * 2
+f = spawn(() => work(21))
+show wait f
+g = spawn(task()
+    show "side"
+end)
+wait g
+ch = channel<int>(4)
+ch.send(1)
+ch.send(2)
+ch.close()
+show ch.receive() ?? -1
+each x in ch
+    show x
+end
+-- case
+show typeof(1), typeof("s"), typeof([1.5])
+n = "42"
+show int(n.len), float(3), i8(300 & 127), u16(65535)
+assert(n.len == 2)
+assert(n.len == 2, "length")
+when n.len == 3
+    panic("no")
+end
+when n.len == 4
+    unreachable()
+end
+when n.len == 5 => exit(3)
+-- case
+choices Color
+    Red
+    Green = 5
+    Blue
+end
+c = Color.Green
+show c.name, c.index, c as int, int(c), Color.Blue.name
+show i8.min, i8.max, u8.max, u64.max, int.min, f32.max, float.min, i32.max, u32.min
+-- case
+r = 1 ..< 10
+show 5 in r, 10 in r, 'b' in 'a'..<'z'
+xs: [3]int = [4, 5, 6]
+show 5 in xs, "ell" in "hello", 'e' in "hello", 7 in {7, 8}, "k" in {"k": 1}
+nums = [1, 2, 3]
+show nums.cap >= 3, nums.isEmpty, "".isEmpty, xs.len

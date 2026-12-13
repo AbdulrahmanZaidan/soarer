@@ -1,0 +1,181 @@
+choices Shape
+    Circle(r: float)
+    Rect(w: float, h: float)
+    Dot
+end
+task area(s: Shape) -> float
+    give match s
+        Circle(r) => 3.0 * r * r
+        Rect(w, h) when w > 0.0 => w * h
+        Rect(_, _) => 0.0
+        Dot => 0.0
+    end
+end
+show area(Shape.Rect(2.0, 3.0)), area(Shape.Dot)
+-- case
+task grade(n: int) -> str
+    match n
+        0 => give "zero"
+        1, 2, 3 => give "small"
+        4 ..< 10 => give "mid"
+        10 .. 99 => give "big"
+        x when x < 0 => give "neg $x"
+        _ => give "huge"
+    end
+end
+show grade(0), grade(2), grade(7), grade(50), grade(-3), grade(1000)
+-- case
+v: int | str | float = "hi"
+match v
+    s: str => show "str " + s
+    n: int => show n + 1
+    _ => show "other"
+end
+o: str? = "x"
+match o
+    empty => show "none"
+    t => show t
+end
+p: int? = 5
+match p
+    5 => show "five"
+    empty => show "none"
+    _ => show "other"
+end
+-- case
+pair = (1, "a")
+match pair
+    (0, _) => show "zero"
+    (1, s) => show "one " + s
+    _ => show "x"
+end
+fixed LIMIT = 3
+k = 3
+match k
+    LIMIT => show "limit"
+    _ => show "no"
+end
+f = 2.5
+match f
+    0.0 .. 1.0 => show "low"
+    _ => show "high"
+end
+-- case
+trait Named
+    task name() -> str
+end
+object Animal from Named
+    task name() -> str => "animal"
+end
+object Dog from Animal
+    task name() -> str => "dog"
+end
+a: Animal = Dog()
+match a
+    d: Dog => show "dog " + d.name()
+    _ => show "?"
+end
+n: Named = Dog()
+when n is Dog => show "named dog"
+d = a as Dog?
+show d is empty
+nd = n as Dog?
+show nd is not empty
+x: Animal? = Dog()
+match x
+    g: Animal => show g.name()
+    empty => show "none"
+end
+y: Named? = Dog()
+match y
+    h: Named => show h.name()
+    _ => show "none"
+end
+-- case
+task risky(n: int) -> int
+    when n > 2 => fail "too big: $n"
+    give n * 2
+end
+task safe(n: int) -> int
+    attempt
+        give risky(n)
+    recover err
+        show "caught " + err.message
+    end
+    attempt
+        risky(n + 10)
+    recover
+        show "again"
+    end
+    give -1
+end
+show safe(1), safe(5)
+-- case
+task count(n: int) -> Generator<int>
+    loop i from 0 until n
+        yield i * i
+    end
+end
+task words(s: str) -> Generator<str>
+    each w in s.split(" ")
+        when w != "stop" => yield w.upper()
+    end
+end
+each x in count(4)
+    show x
+end
+each w in words("a b stop c")
+    show w
+end
+object Bag
+    items: [int] = [1, 2, 3]
+    task all() -> Generator<int>
+        each i in items
+            yield i
+        end
+    end
+end
+b = Bag()
+total = 0
+each i in b.all()
+    total += i
+end
+show total
+-- case
+task fill(xs: [int])
+    parallel each i, x in xs
+        xs[i] = x + 1
+    end
+    parallel loop i from 0 until 4
+        show i >= 0
+    end
+    rs: [2]int = [0, 0]
+    parallel each r in rs
+        show r
+    end
+end
+fill([1, 2])
+parallel
+    show "a"
+    show "b"
+end
+-- case
+v = f32x4(1.0, 2.0, 3.0, 4.0)
+w = f32x4(2.0)
+u = v * w + v
+show u, u.sum(), u.dot(v), u.min(), u.max(), u.clamp(w, w), u.abs(), u.sqrt()
+show u.fma(v, w), u.with(0, 9.0), u.lanes(), u[1], u == v, u != v
+show -u, v * 2.0, 2.0 * v, 10.0 - v, v / w
+xs: [f32] = [1.0, 2.0, 3.0, 4.0, 5.0]
+l = f32x4.load(xs, 1)
+l.store(xs, 0)
+iv = i32x4(1, -2, 3, -4)
+show iv & i32x4(1), iv | iv, iv ^ iv, ~iv, -iv, iv.abs(), iv.sum(), iv.min(), iv.max(), iv * iv - 1
+uv = u8x16(250)
+show uv + u8x16(10), uv.max(), f64x2(1.5, 2.5).lanes(), i64x2(5)
+shape P
+    pos: f32x4 = f32x4(0.0)
+end
+pp = P()
+pp.pos = pp.pos + f32x4(1.0)
+show pp.pos[0], pp

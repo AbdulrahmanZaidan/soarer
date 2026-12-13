@@ -80,7 +80,7 @@ soarer new mygame && cd mygame && soarer run
 | Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
 | Benchmarks against C, C++, Rust, Go and Python, with measured results | [benchmarks](benchmarks) |
-| The compiler written in Soarer (in progress: the lexer, parser and type checker are done; code generation is next) | [selfhost](selfhost) |
+| The compiler written in Soarer (in progress: the lexer, parser, type checker and LLVM IR generator are done; the driver is next) | [selfhost](selfhost) |
 | Documentation and website | [docs](docs), [website](website) |
 
 ## Documentation

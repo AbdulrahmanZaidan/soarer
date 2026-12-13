@@ -1,0 +1,67 @@
+-- Loads each program named on the command line, type-checks it and generates LLVM IR with
+-- the code generator written in Soarer (codegen.soar), and prints the module followed by
+-- the tasks it left out, for tests/selfhost/check_codegen.py to compare with the Python
+-- code generator.
+--
+--     cgdump <stdlib folder> <target os> <working folder> <arch> <mode> <file>...
+--
+-- mode: "debug", "release", "dwarf" (debug, with debug info) or "freestanding"
+use parser
+use types
+use loader
+use checker
+use codegen
+
+task base_name(path: str) -> str
+    parts = path.split("/")
+    give parts[parts.len - 1]
+end
+
+task dump(stdlib: str, target_os: str, cwd: str, arch: str, mode: str, idx: {str: str}, path: str) -> str
+    -- each file numbers its variables, task instances and types afresh
+    COUNT.vars = 0
+    COUNT.insts = 0
+    COUNT.infos = 0
+    COUNT.tvars = 0
+    prog = Program(stdlib)
+    order = prog.load(path)
+    out: [str] = ["file\t$path"]
+    when prog.rep.error_count() > 0
+        out.push("stopped")
+        give join(out, "\n")
+    end
+    ch = Checker(prog.rep, target_os: target_os, std_index: idx)
+    attempt
+        ch.check_program(order)
+    recover err
+        when err.message != CHECK_TOO_MANY => fail err.message
+    end
+    when prog.rep.error_count() > 0
+        out.push("errors")
+        give join(out, "\n")
+    end
+    opts = CgOptions(debug: mode == "debug" or mode == "dwarf", dwarf: mode == "dwarf",
+                     freestanding: mode == "freestanding", source: base_name(path), arch: arch)
+    cg = CodeGen(ch, opts, prog.paths, prog.texts, stdlib, cwd)
+    cg.debug = opts.debug
+    attempt
+        ir = cg.generate()
+        when prog.rep.error_count() > 0
+            out.push("errors")
+        otherwise
+            out.push(ir)
+        end
+    recover err
+        out.push("failed\t${err.message}")
+    end
+    each u in cg.unported
+        out.push("unported\t$u")
+    end
+    give join(out, "\n")
+end
+
+files = args()
+idx = std_index(files[1])
+loop k from 6 until files.len
+    show dump(files[1], files[2], files[3], files[4], files[5], idx, files[k])
+end

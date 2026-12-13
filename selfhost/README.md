@@ -9,7 +9,7 @@ exactly the same results as the Python piece before the next one starts.
 | Lexer | [lexer.soar](lexer.soar), [unicode.soar](unicode.soar) | Done: identical to the Python lexer on every `.soar` file in the repository, on edge cases and on random inputs |
 | Parser | [parser.soar](parser.soar) | Done: identical syntax trees and diagnostics to the Python parser on every `.soar` file in the repository, on edge cases and on mutated programs |
 | Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | Done: identical types, call kinds and diagnostics to the Python checker on every `.soar` file in the repository, on error cases and on mutated programs. Not used by a compiler yet |
-| LLVM IR generation | | Not started |
+| LLVM IR generation | [codegen.soar](codegen.soar) | Done: byte-for-byte the same LLVM IR as the Python code generator on every `.soar` file in the repository, on cases and on mutated programs, in debug, release, debug-info and freestanding builds. Not used by a compiler yet |
 | Driver and CLI | | Not started |
 
 ## How the lexer is checked
@@ -142,6 +142,34 @@ Porting the checker found these problems, now fixed:
   equally close, and the names in `parallel` data-race errors came out in a different order
   each run: both came from iterating Python sets. They are sorted or kept in order now.
 
+## How the code generator is checked
+
+The code generator was ported in pieces (the type layouts, reference counting, functions
+and statements, expressions and calls, `each`, the built-in tasks and methods, `match`
+and patterns, `attempt`, generators, `parallel`, SIMD vectors, debug info, freestanding
+objects). While a piece was missing, a task that needed it was left out of its module, and
+the comparison went function by function, with block labels, string constants and
+metadata numbers replaced by what they stand for.
+
+Now nothing is left out, and [`tests/selfhost/check_codegen.py`](../tests/selfhost/check_codegen.py)
+builds [`cgdump.soar`](cgdump.soar) and checks that each whole module is identical to the
+Python one, on every `.soar` file in the repository and the cases in
+[`tests/selfhost/codegen_cases/`](../tests/selfhost/codegen_cases) (every built-in method,
+`match` on each kind of pattern, type tests and downcasts, `attempt`, generators,
+`parallel`, vectors). It runs in four modes, all in CI: debug (the default), `--nodebug`
+(a release build's module), `--dwarf` (debug info) and `--freestanding`.
+[`tests/fuzz/fuzz_selfhost_codegen.py`](../tests/fuzz/fuzz_selfhost_codegen.py) does the
+same on real programs with one or two numbers, operators or values replaced, or a line
+repeated; about a third of the mutants still compile.
+
+```bash
+python3 tests/selfhost/check_codegen.py --strict
+```
+
+```bash
+python3 tests/fuzz/fuzz_selfhost_codegen.py 300 1
+```
+
 ## Speed
 
 On 3.7 MB of Soarer source (965,801 tokens, 19,860 top-level statements), in a release
@@ -159,6 +187,16 @@ runs, same machine:
 |---|---|---|
 | [`checker.soar`](checker.soar) and the modules it uses (592 task instances) | 97 ms | 623 ms |
 | [`parser.soar`](parser.soar) and the modules it uses (231 task instances) | 29 ms | 174 ms |
+
+Loading, checking and generating the LLVM IR of a whole program (a debug build's module),
+fastest of five runs, same machine. The Soarer times include starting the process; both
+sides give the same module:
+
+| Program | Functions | IR | Soarer | Python |
+|---|---|---|---|---|
+| [`cgdump.soar`](cgdump.soar) and the modules it uses | 1,016 | 11.4 MB | 353 ms | 3,322 ms |
+| [`checkdump.soar`](checkdump.soar) and the modules it uses | 697 | 7.0 MB | 220 ms | 2,084 ms |
+| [`parsedump.soar`](parsedump.soar) and the modules it uses | 228 | 2.0 MB | 64 ms | 526 ms |
 
 ## Unicode tables
 

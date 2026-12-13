@@ -107,4 +107,6 @@ void *mica_map_key_at(MicaMap *m, int64_t i);
 void *mica_map_val_at(MicaMap *m, int64_t i);
 void mica_map_clear(MicaMap *m);
 
+void mica_discard_error(void);
+bool mica_vt_is(void *vt, void *target);
 #endif

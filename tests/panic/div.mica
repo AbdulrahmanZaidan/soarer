@@ -1,0 +1,4 @@
+-- expect-panic: division by zero
+a = 10
+b = 0
+show a / b

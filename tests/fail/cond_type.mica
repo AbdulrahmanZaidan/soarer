@@ -1,0 +1,5 @@
+-- expect-error: bool
+x = 5
+when x
+    show x
+end

@@ -1,0 +1,3 @@
+-- expect-error: fixed
+fixed limit = 10
+limit = 20

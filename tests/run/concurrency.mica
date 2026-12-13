@@ -1,0 +1,58 @@
+results: [int] = [0, 0, 0, 0]
+parallel each i, r in results
+    results[i] = i * i
+end
+show results
+
+parallel
+    show "only one branch prints at a time is not guaranteed"
+end
+
+a = 0
+b = 0
+parallel
+    a = 10
+    b = 20
+end
+show a + b
+
+data: [float] = []
+loop i from 1 to 1000
+    data.push(i * 1.0)
+end
+sums: [float] = [0.0, 0.0, 0.0, 0.0]
+parallel loop chunk from 0 until 4
+    s = 0.0
+    loop j from chunk * 250 until (chunk + 1) * 250
+        s += data[j]
+    end
+    sums[chunk] = s
+end
+show sums[0] + sums[1] + sums[2] + sums[3]
+
+task fib(n: int) -> int
+    when n < 2
+        give n
+    end
+    give fib(n - 1) + fib(n - 2)
+end
+
+f = spawn(() => fib(25))
+g = spawn(() => fib(20))
+show wait f, wait g
+
+ch = channel<int>(8)
+producer = spawn(task()
+    loop i from 1 to 5
+        ch.send(i)
+    end
+    ch.close()
+end)
+total = 0
+each v in ch
+    total += v
+end
+wait producer
+show total
+wait 0.01
+show "done"

@@ -68,19 +68,41 @@ void *mica_aligned_alloc(int64_t size, int64_t align) {
 }
 
 /* ------------------------------------------------------------------ panics */
+/* Turn a generated symbol such as `Player.move#12.cold.1` into `Player.move`. */
+static void pretty_name(const char *s, char *out, size_t sz) {
+    if (strncmp(s, "top.", 4) == 0) {
+        if (strcmp(s + 4, "main") == 0 || strncmp(s + 4, "main.", 5) == 0) snprintf(out, sz, "<top level>");
+        else snprintf(out, sz, "<module %s>", s + 4);
+        char *c = strstr(out, ".cold");
+        if (c) { c[0] = '>'; c[1] = 0; }
+        return;
+    }
+    size_t n = 0;
+    for (; s[n] && s[n] != '#' && n + 1 < sz; n++) out[n] = s[n];
+    out[n] = 0;
+    char *c = strstr(out, ".cold.");
+    if (c) *c = 0;
+}
+
 static void print_trace(void) {
     if (getenv("MICA_NO_TRACE")) return;
     void *frames[64];
     int n = backtrace(frames, 64);
     int shown = 0;
+    char last[256] = "";
     fprintf(stderr, "stack trace (most recent call first):\n");
     for (int i = 1; i < n && shown < 20; i++) {
         Dl_info info;
-        if (dladdr(frames[i], &info) && info.dli_sname) {
+        /* return addresses point after the call; step back into the calling function */
+        if (dladdr((char *)frames[i] - 1, &info) && info.dli_sname) {
             const char *s = info.dli_sname;
             if (strncmp(s, "mica_", 5) == 0 || strncmp(s, "drop.", 5) == 0 || strcmp(s, "start") == 0) continue;
-            if (strcmp(s, "main") == 0) { fprintf(stderr, "  at <top level>\n"); shown++; break; }
-            fprintf(stderr, "  at %s\n", s);
+            if (strcmp(s, "main") == 0) break;
+            char name[256];
+            pretty_name(s, name, sizeof name);
+            if (strcmp(name, last) == 0) continue;
+            snprintf(last, sizeof last, "%s", name);
+            fprintf(stderr, "  at %s\n", name);
             shown++;
         }
     }
@@ -124,6 +146,18 @@ void mica_set_error(const char *msg) {
 void mica_set_error_obj(void *e) {
     if (mica_err) mica_release(mica_err);
     mica_err = e;
+}
+
+void mica_discard_error(void) {
+    if (mica_err) { mica_release(mica_err); mica_err = NULL; }
+}
+
+/* vtable layout: { i64 id, vtable *parent, MicaStr *name, fn slots[] } */
+typedef struct MicaVT { int64_t id; struct MicaVT *parent; void *name; } MicaVT;
+bool mica_vt_is(void *vt, void *target) {
+    for (MicaVT *v = (MicaVT *)vt; v; v = v->parent)
+        if (v == target) return true;
+    return false;
 }
 
 void *mica_take_error(void) {
@@ -473,7 +507,19 @@ static int fmt_double(char *buf, size_t sz, double v, int maxprec) {
     int n = 0;
     for (int p = 1; p <= maxprec; p++) {
         n = snprintf(buf, sz, "%.*g", p, v);
-        if (maxprec <= 9 ? (float)strtod(buf, NULL) == (float)v : strtod(buf, NULL) == v) break;
+        if (maxprec <= 9 ? (float)strtod(buf, NULL) == (float)v : strtod(buf, NULL) == v) {
+            /* like Python: plain notation for exponents in [-5, 16) */
+            char *e = strchr(buf, 'e');
+            if (e) {
+                int ex = atoi(e + 1);
+                if (ex >= -5 && ex < 16) {
+                    int dec = p - 1 - ex;
+                    if (dec < 0) dec = 0;
+                    n = snprintf(buf, sz, "%.*f", dec, v);
+                }
+            }
+            break;
+        }
     }
     int has = 0;
     for (int i = 0; i < n; i++)

@@ -1,0 +1,128 @@
+trait Speaker
+    task speak() -> str
+    task greet() -> str
+        give "I say: " + speak()
+    end
+end
+
+object Animal
+    name: str
+    task sound() -> str
+        give "..."
+    end
+    task describe() -> str
+        give "$name says ${sound()}"
+    end
+end
+
+object Dog from Animal, Speaker
+    task sound() -> str
+        give "woof"
+    end
+    task speak() -> str
+        give "bark"
+    end
+end
+
+object Cat from Animal
+    lives: int = 9
+    task sound() -> str
+        give "meow"
+    end
+end
+
+animals: [Animal] = [Dog("Rex"), Cat("Tom"), Animal("Generic")]
+each a in animals
+    show a.describe()
+end
+
+s: Speaker = Dog("Fido")
+show s.greet()
+
+each a in animals
+    when a is Cat
+        show "${a.name} has ${a.lives} lives"
+    end
+end
+
+shape Vec2
+    x: float
+    y: float
+    task +(o: Vec2) -> Vec2
+        give Vec2(x + o.x, y + o.y)
+    end
+    task *(k: float) -> Vec2
+        give Vec2(x * k, y * k)
+    end
+    task ==(o: Vec2) -> bool
+        give x == o.x and y == o.y
+    end
+    task length() -> float
+        give (x * x + y * y) ** 0.5
+    end
+end
+
+v = Vec2(1.0, 2.0) + Vec2(2.0, 2.0)
+show v, v.length()
+show v * 2.0
+show v == Vec2(3.0, 4.0), v != Vec2(3.0, 4.0)
+
+object Stack<T>
+    items: [T] = []
+    task push(x: T)
+        items.push(x)
+    end
+    task pop() -> T
+        give items.pop()
+    end
+    task size() -> int
+        give items.len
+    end
+end
+
+st = Stack<int>()
+st.push(1)
+st.push(2)
+show st.pop(), st.size()
+ss = Stack<str>()
+ss.push("hi")
+show ss.pop()
+
+object Resource
+    id: int
+    task init(n: int)
+        id = n
+        show "open $id"
+    end
+    task drop()
+        show "close $id"
+    end
+end
+
+task use_resource()
+    r = Resource(1)
+    show "using ${r.id}"
+end
+use_resource()
+show "after"
+
+object Counter
+    count: int = 0
+    task [](i: int) -> int
+        give count + i
+    end
+end
+c = Counter()
+c.count = 10
+show c[5]
+
+task largest<T: Comparable>(xs: [T]) -> T
+    best = xs[0]
+    each x in xs
+        when x > best
+            best = x
+        end
+    end
+    give best
+end
+show largest([3, 9, 2]), largest(["pear", "apple", "zoo"])

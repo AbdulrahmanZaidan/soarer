@@ -1,0 +1,46 @@
+show "Hello World"
+name = "Alex"
+fixed pi = 3.14159
+health: int = 100
+show "Hello $name"
+show "pi is ${pi}, health ${health + 1}"
+
+when health > 50
+    show "Healthy"
+otherwise when health > 20
+    show "Hurt"
+otherwise
+    show "Critical"
+end
+
+loop 3 times
+    show "Hi"
+end
+
+total = 0
+loop i from 1 to 10
+    total += i
+end
+show total
+
+n = 0
+loop while n < 3
+    n += 1
+end
+show n
+
+loop until n == 0
+    n -= 1
+end
+show n
+
+numbers = [1, 2, 3, 4]
+each number in numbers
+    show number * 2
+end
+
+task add(a, b)
+    give a + b
+end
+show add(2, 3)
+show add(1.5, 2.25)

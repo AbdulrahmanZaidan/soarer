@@ -658,7 +658,8 @@ class CodeGen:
             inl = ""
             if fi.inline is True:
                 inl = " alwaysinline"
-            elif fi.inline is False:
+            elif fi.inline is False or (self.debug and not fi.is_lambda):
+                # debug builds keep every task as its own frame so stack traces are complete
                 inl = " noinline"
             header = f"define {link}{ret_lt} {name}({params}) #0{inl}"
             body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
@@ -744,6 +745,16 @@ class CodeGen:
         """Borrowed read of a variable."""
         if v.kind == "narrow":
             base = self.load_var(v.base)
+            if v.root().kind == "global" and isinstance(resolve(v.base.ty), OptT):
+                # a global may be changed by a call between the check and this use: re-check it
+                flag = self.extract(self.lt(v.base.ty), base, 0)
+                bad, ok = self.label("ng"), self.label("ngok")
+                self.cbr(flag, ok, bad)
+                self.block(bad)
+                self.rt("mica_panic_unwrap", "void", ["ptr"], [self.loc(v.span)])
+                self.emit("unreachable")
+                self.f.term = True
+                self.block(ok)
             return self.narrow_value(base, v.base.ty, v.ty, v.narrow)
         return self.load(self.lt(v.ty), self.var_addr(v))
 
@@ -1999,10 +2010,10 @@ class CodeGen:
         raise CodegenError("internal: bad name ref")
 
     def field_addr_me(self, me, nt, idx):
-        mp = self.load_var(me)
         if nt.info.kind == "object":
+            mp = self.load_var(me)
             return self.gep(self.layout.object_struct(nt), mp, 0, 3 + idx)
-        return self.gep(self.lt(nt), mp, 0, idx)
+        return self.gep(self.lt(nt), self.var_addr(me), 0, idx)
 
     def enum_const(self, nt, idx):
         if nt.info.has_payload:

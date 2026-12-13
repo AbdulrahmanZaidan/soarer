@@ -149,7 +149,16 @@ def find_cc():
     raise CompileError("no C toolchain found: Mica needs `clang` to assemble and link native code")
 
 
+import threading
+_rt_lock = threading.Lock()
+
+
 def runtime_objects(cc, debug):
+    with _rt_lock:
+        return _runtime_objects(cc, debug)
+
+
+def _runtime_objects(cc, debug):
     flags = ["-O2", "-fno-omit-frame-pointer", "-Wall", "-Wno-unused-function"]
     if not debug:
         flags.append("-DNDEBUG")
@@ -163,7 +172,7 @@ def runtime_objects(cc, debug):
     for f in RUNTIME_SRCS:
         obj = os.path.join(cache_dir(), f"{os.path.splitext(f)[0]}-{key}.o")
         if not os.path.exists(obj):
-            tmp = obj + f".{os.getpid()}.tmp"
+            tmp = obj + f".{os.getpid()}.{threading.get_ident()}.tmp"
             cmd = [cc, "-c", os.path.join(RUNTIME, f), "-o", tmp] + flags
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode != 0:
@@ -203,7 +212,7 @@ def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=
             fh.write(ir)
     cc = find_cc()
     objs = runtime_objects(cc, debug)
-    ll = output + ".ll"
+    ll = output + f".{os.getpid()}.{threading.get_ident()}.ll"
     with open(ll, "w") as fh:
         fh.write(ir)
     level = opt or ("-O1" if debug else "-O2")

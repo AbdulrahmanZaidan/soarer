@@ -1,0 +1,5 @@
+-- expect-panic: overflow
+x: i8 = 120
+loop 10 times
+    x += 1
+end

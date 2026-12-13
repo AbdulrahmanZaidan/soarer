@@ -1,0 +1,97 @@
+object Player
+    name: str
+    health: int = 100
+    x: float = 0.0
+
+    task move(dx: float)
+        x += dx
+    end
+
+    task text() -> str
+        give "Player($name, hp=$health)"
+    end
+end
+
+shape Position
+    x: float
+    y: float
+end
+
+choices Direction
+    North
+    East
+    South
+    West
+end
+
+p = Player("Alex")
+p.move(2.5)
+p.move(1.0)
+show p.x
+show p
+pos = Position(1.0, 2.0)
+pos.x = 5.0
+show pos
+d = Direction.East
+show d
+when d == Direction.East
+    show "east!"
+end
+
+score = 75
+match score
+    100 => show "perfect"
+    50..99 => show "good"
+    default => show "try again"
+end
+
+task risky(n: int) -> int
+    when n < 0
+        fail "negative input"
+    end
+    give n * 2
+end
+
+attempt
+    show risky(4)
+    show risky(-1)
+    show "not reached"
+recover error
+    show "caught: ${error.message}"
+end
+
+task work()
+    defer show "cleanup"
+    show "working"
+end
+work()
+
+square = x => x * x
+show square(7)
+
+task swap<T>(ref a: T, ref b: T)
+    tmp = a
+    a = b
+    b = tmp
+end
+u = 1
+v = 2
+swap(u, v)
+show u, v
+s1 = "a"
+s2 = "b"
+swap(s1, s2)
+show s1 + s2
+
+x = 10
+ptr = address x
+show value ptr
+value ptr = 50
+show x
+
+unsafe
+    q = alloc int
+    value q = 42
+    show value q
+    free q
+end

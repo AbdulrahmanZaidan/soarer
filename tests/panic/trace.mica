@@ -1,0 +1,10 @@
+-- expect-panic: at inner
+-- expect-panic: at outer
+-- expect-panic: at <top level>
+task inner(xs: [int]) -> int
+    give xs[10]
+end
+task outer() -> int
+    give inner([1]) + 1
+end
+show outer()

@@ -1,0 +1,5 @@
+-- expect-error: argument
+task add(a: int, b: int) -> int
+    give a + b
+end
+show add(1)

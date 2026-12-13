@@ -1,0 +1,9 @@
+-- expect-error: South
+choices Dir
+    North
+    South
+end
+d = Dir.North
+x = match d
+    Dir.North => 1
+end

@@ -1,0 +1,5 @@
+-- expect-panic: boom
+task f()
+    fail "boom"
+end
+f()

@@ -48,6 +48,11 @@ def cmd_check(a):
     return 0
 
 
+def cmd_test(a):
+    from .testrunner import main as run_tests
+    return run_tests(a.paths, jobs=a.jobs, release=a.release, verbose=a.verbose, filter=a.filter)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="mica", description="The Mica programming language toolchain")
     p.add_argument("--version", action="version", version=f"mica {VERSION}")
@@ -71,6 +76,14 @@ def main(argv=None):
     c = sub.add_parser("check", help="type-check without generating code")
     c.add_argument("file")
     c.set_defaults(fn=cmd_check)
+
+    t = sub.add_parser("test", help="run test programs (default directory: tests/)")
+    t.add_argument("paths", nargs="*")
+    t.add_argument("-j", "--jobs", type=int)
+    t.add_argument("-k", "--filter", help="only run tests whose path contains this text")
+    t.add_argument("-v", "--verbose", action="store_true")
+    t.add_argument("--release", action="store_true")
+    t.set_defaults(fn=cmd_test)
 
     a = p.parse_args(argv)
     if not a.cmd:

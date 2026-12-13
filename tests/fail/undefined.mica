@@ -1,0 +1,4 @@
+-- expect-error: unknown name `helth`
+-- expect-error: did you mean `health`
+health = 10
+show helth

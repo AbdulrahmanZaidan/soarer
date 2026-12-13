@@ -1,0 +1,5 @@
+-- expect-error: address
+task bad() -> *int
+    x = 5
+    give address x
+end

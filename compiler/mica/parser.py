@@ -34,16 +34,30 @@ class Parser:
         self.src = src
         self.r = reporter
         self.p = 0
+        self.nl_depth = 0  # newlines at other bracket depths are insignificant
         self.in_foreign = None
         self.no_struct_lit = False
 
     # ------------------------------------------------------------ utilities
+    def _visible(self, t: Token) -> bool:
+        return t.kind != "newline" or t.depth == self.nl_depth
+
     @property
     def tok(self) -> Token:
-        return self.toks[self.p]
+        toks = self.toks
+        while not self._visible(toks[self.p]) and self.p < len(toks) - 1:
+            self.p += 1
+        return toks[self.p]
 
     def peek(self, k=1) -> Token:
-        return self.toks[min(self.p + k, len(self.toks) - 1)]
+        self.tok
+        i = self.p
+        last = len(self.toks) - 1
+        while k > 0 and i < last:
+            i += 1
+            if self._visible(self.toks[i]):
+                k -= 1
+        return self.toks[i]
 
     def at(self, text: str) -> bool:
         t = self.tok
@@ -1232,10 +1246,13 @@ class Parser:
                 depth -= 1
                 if depth == 0:
                     break
-            elif tk.kind in ("newline", "eof"):
+            elif tk.kind == "eof" or (tk.kind == "newline" and tk.depth < self.toks[self.p].depth):
                 return False
             j += 1
-        nxt = self.toks[j + 1] if j + 1 < len(self.toks) else None
+        j += 1
+        while j < len(self.toks) and self.toks[j].kind == "newline" and not self._visible(self.toks[j]):
+            j += 1
+        nxt = self.toks[j] if j < len(self.toks) else None
         return nxt is not None and nxt.kind == "op" and nxt.text in ("=>", "->")
 
     def parse_paren_lambda(self):
@@ -1249,16 +1266,22 @@ class Parser:
         return A.Lambda(st.to(body.span), params, body, ret)
 
     def parse_block_lambda(self):
-        st = self.advance().span
+        kw = self.advance()
+        st = kw.span
         params = self.parse_params()
-        ret = None
-        if self.accept("->"):
-            ret = self.parse_type()
-        if self.accept("=>"):
-            body = self.parse_expr()
-            return A.Lambda(st.to(body.span), params, body, ret)
-        body = self.parse_block()
-        end = self.expect("end")
+        saved = self.nl_depth
+        self.nl_depth = kw.depth
+        try:
+            ret = None
+            if self.accept("->"):
+                ret = self.parse_type()
+            if self.accept("=>"):
+                body = self.parse_expr()
+                return A.Lambda(st.to(body.span), params, body, ret)
+            body = self.parse_block()
+            end = self.expect("end")
+        finally:
+            self.nl_depth = saved
         return A.Lambda(st.to(end.span), params, body, ret, is_block=True)
 
     def parse_match_expr(self):

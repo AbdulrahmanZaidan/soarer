@@ -1576,7 +1576,7 @@ class Checker:
         t, f = [], []
         if isinstance(cond, A.IsExpr) and isinstance(cond.expr, A.Name) and getattr(cond.expr, "ref", (None,))[0] == "var":
             v = cond.expr.ref[1]
-            if v.kind in ("local", "param", "narrow") and not v.root().captured:
+            if v.kind in ("local", "param", "narrow", "global") and not v.root().captured:
                 vt = resolve(v.ty)
                 if cond.target is None and isinstance(vt, OptT):
                     f.append((v, vt.inner, "opt"))
@@ -1591,7 +1591,7 @@ class Checker:
                 isinstance(cond.left, A.Name) and getattr(cond.left, "ref", (None,))[0] == "var":
             v = cond.left.ref[1]
             vt = resolve(v.ty)
-            if v.kind in ("local", "param", "narrow") and isinstance(vt, OptT) and not v.root().captured:
+            if v.kind in ("local", "param", "narrow", "global") and isinstance(vt, OptT) and not v.root().captured:
                 (f if cond.op == "==" else t).append((v, vt.inner, "opt"))
         elif isinstance(cond, A.Unary) and cond.op == "not":
             a, b = self.narrowings(cond.operand)

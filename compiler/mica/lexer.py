@@ -48,6 +48,7 @@ class Token:
     # for strings: list of parts; str for literal text, (src, offset) for ${expr}
     parts: list = field(default_factory=list)
     space_before: bool = False
+    depth: int = 0  # bracket nesting depth where the token appears
 
     def is_(self, kind_or_text: str) -> bool:
         return self.text == kind_or_text and self.kind in ("kw", "op")
@@ -73,13 +74,14 @@ class Lexer:
         self.r.error(msg, self.span(a, b if b is not None else a + 1), help=help)
 
     def add(self, kind, text, a, b, value=None, parts=None, space=False):
-        t = Token(kind, text, self.span(a, b), value, parts or [], space)
+        t = Token(kind, text, self.span(a, b), value, parts or [], space, self.depth)
         self.tokens.append(t)
         return t
 
     def newline(self, at: int):
-        if self.depth > 0:
-            return
+        # Newlines inside brackets are kept (tagged with their depth) so that block
+        # lambdas such as `spawn(task() ... end)` can use them; the parser ignores
+        # newlines whose depth differs from the block it is parsing.
         if not self.tokens or self.tokens[-1].kind == "newline":
             return
         last = self.tokens[-1]

@@ -1,0 +1,5 @@
+-- expect-error: int?
+task find() -> int?
+    give empty
+end
+y = find() + 1

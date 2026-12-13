@@ -44,6 +44,14 @@ if command -v atos >/dev/null && command -v nm >/dev/null; then
   addr=$(nm "$TMP/oopg" | awk '/Dog.sound/ {print "0x"$1; exit}')
   atos -o "$TMP/oopg.dSYM/Contents/Resources/DWARF/oopg" -l 0x100000000 "$addr" | grep -q "oop.soar:"
 fi
+# every run test also builds and runs correctly as a debugger build (-g, -O0)
+for t in "$ROOT"/tests/run/*.soar; do
+  b="${t%.soar}"
+  [ -f "$b.in" ] && continue
+  "$SOARER" build -g -q "$t" -o "$TMP/g"
+  (cd "$(dirname "$t")" && "$TMP/g") > "$TMP/g.txt" 2>&1 || true
+  diff -q "$b.out" "$TMP/g.txt" >/dev/null || { echo "-g output differs: $t"; diff "$b.out" "$TMP/g.txt" | head; exit 1; }
+done
 # variables, their types and the str formatter, read statically by lldb (no process)
 cat > "$TMP/vars.soar" <<'SOAR'
 object Hero

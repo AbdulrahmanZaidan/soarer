@@ -1063,6 +1063,7 @@ class CodeGen:
         body_lines = f.lines
         f.lines = []
         f.term = False
+        saved_loc, f.dbg_loc = f.dbg_loc, None  # (labels and intrinsics here carry no location)
         self.decl_coro()
         e = self.emit
         e("%g.id = call token @llvm.coro.id(i32 16, ptr null, ptr null, ptr null)")
@@ -1110,6 +1111,7 @@ class CodeGen:
         f.coro_tail = f.lines
         f.lines = body_lines
         f.term = True
+        f.dbg_loc = saved_loc
         return pro
 
     def gen_drop_fn(self):

@@ -1,0 +1,134 @@
+{
+  "task": {
+    "prefix": "task",
+    "body": [
+      "task ${1:name}(${2})${3: -> ${4:int}}",
+      "\t$0",
+      "end"
+    ],
+    "description": "task declaration"
+  },
+  "object": {
+    "prefix": "object",
+    "body": [
+      "object ${1:Name}",
+      "\t${2:field}: ${3:int} = ${4:0}",
+      "",
+      "\ttask init(${5})",
+      "\t\t$0",
+      "\tend",
+      "end"
+    ],
+    "description": "object type"
+  },
+  "shape": {
+    "prefix": "shape",
+    "body": [
+      "shape ${1:Name}",
+      "\t${2:x}: ${3:float}",
+      "end"
+    ],
+    "description": "value type"
+  },
+  "choices": {
+    "prefix": "choices",
+    "body": [
+      "choices ${1:Name}",
+      "\t${2:A}",
+      "\t${3:B}",
+      "end"
+    ]
+  },
+  "when": {
+    "prefix": "when",
+    "body": [
+      "when ${1:condition}",
+      "\t$0",
+      "end"
+    ]
+  },
+  "whenotherwise": {
+    "prefix": "wheno",
+    "body": [
+      "when ${1:condition}",
+      "\t$2",
+      "otherwise",
+      "\t$0",
+      "end"
+    ]
+  },
+  "loop times": {
+    "prefix": "loopt",
+    "body": [
+      "loop ${1:10} times",
+      "\t$0",
+      "end"
+    ]
+  },
+  "loop from": {
+    "prefix": "loopf",
+    "body": [
+      "loop ${1:i} from ${2:1} to ${3:10}",
+      "\t$0",
+      "end"
+    ]
+  },
+  "loop while": {
+    "prefix": "loopw",
+    "body": [
+      "loop while ${1:condition}",
+      "\t$0",
+      "end"
+    ]
+  },
+  "each": {
+    "prefix": "each",
+    "body": [
+      "each ${1:item} in ${2:items}",
+      "\t$0",
+      "end"
+    ]
+  },
+  "match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value}",
+      "\t${2:pattern} => $3",
+      "\tdefault => $0",
+      "end"
+    ]
+  },
+  "attempt": {
+    "prefix": "attempt",
+    "body": [
+      "attempt",
+      "\t$1",
+      "recover ${2:err}",
+      "\tshow err.text()",
+      "end"
+    ]
+  },
+  "parallel each": {
+    "prefix": "par",
+    "body": [
+      "parallel each ${1:item} in ${2:items}",
+      "\t$0",
+      "end"
+    ]
+  },
+  "window game loop": {
+    "prefix": "gameloop",
+    "body": [
+      "use window",
+      "",
+      "win = Window(\"${1:Game}\", 800, 600)",
+      "loop while win.is_open()",
+      "\twin.poll()",
+      "\tdt = win.dt()",
+      "\twin.clear(rgb(20, 20, 30))",
+      "\t$0",
+      "\twin.present()",
+      "end"
+    ]
+  }
+}

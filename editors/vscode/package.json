@@ -1,0 +1,37 @@
+{
+  "name": "mica-lang",
+  "displayName": "Mica",
+  "description": "Mica language support: syntax highlighting, snippets, diagnostics, hover, go to definition, completion and formatting via mica-lsp.",
+  "version": "0.1.0",
+  "publisher": "mica-lang",
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Formatters", "Snippets"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:mica"],
+  "contributes": {
+    "languages": [{
+      "id": "mica",
+      "aliases": ["Mica", "mica"],
+      "extensions": [".mica"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{ "language": "mica", "scopeName": "source.mica", "path": "./syntaxes/mica.tmLanguage.json" }],
+    "snippets": [{ "language": "mica", "path": "./snippets/mica.json" }],
+    "configuration": {
+      "title": "Mica",
+      "properties": {
+        "mica.serverPath": {
+          "type": "string",
+          "default": "mica-lsp",
+          "description": "Path to the mica-lsp executable (bin/mica-lsp in the Mica repository)."
+        }
+      }
+    },
+    "commands": [
+      { "command": "mica.run", "title": "Mica: Run Current File" },
+      { "command": "mica.restartServer", "title": "Mica: Restart Language Server" }
+    ]
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" }
+}

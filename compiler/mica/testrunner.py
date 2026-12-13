@@ -4,6 +4,7 @@ A test is any `.mica` file in the given directories (default: `tests/`).
 * If `name.out` exists, the program's standard output must equal it.
 * If the file contains `-- expect-error: TEXT` lines, compilation must fail and
   every TEXT must appear in the diagnostics.
+* `-- debug-only` skips the test in release mode (e.g. overflow checks, full stack traces).
 * If it contains `-- expect-panic: TEXT`, the program must exit with status 101
   and print TEXT to standard error.
 * Otherwise the program must exit with status 0 (use `assert`).
@@ -42,6 +43,8 @@ def run_one(path, tmpdir, release=False):
         src = fh.read()
     expect_err = re.findall(r"--\s*expect-error:\s*(.+)", src)
     expect_panic = re.findall(r"--\s*expect-panic:\s*(.+)", src)
+    if release and re.search(r"--\s*debug-only\b", src):
+        return True, "skipped (debug-only)"
     out_file = os.path.splitext(path)[0] + ".out"
     in_file = os.path.splitext(path)[0] + ".in"
     stream = io.StringIO()

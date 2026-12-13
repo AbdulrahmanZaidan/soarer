@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SDL2
+        run: brew install sdl2
+      - name: Compiler test suite (debug)
+        run: bin/mica test
+      - name: Compiler test suite (release)
+        run: bin/mica test --release
+      - name: Toolchain tests (format, LSP, packages, headless demos)
+        env:
+          MICA_SKIP_GPU: "1"   # hosted runners have no reliable OpenGL context
+        run: tests/tools/run_tools_tests.sh
+      - name: Formatting
+        run: bin/mica format --check examples stdlib benchmarks/mica tests/run
+      - name: Python lint (compiler)
+        run: python -m pyflakes compiler || true
+      - name: Benchmarks (smoke, 1 run, no Python)
+        run: python benchmarks/run.py --runs 1 --no-python --out /tmp/bench.md

@@ -1,0 +1,196 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Mica",
+  "scopeName": "source.mica",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#declaration"
+    },
+    {
+      "include": "#keyword"
+    },
+    {
+      "include": "#type"
+    },
+    {
+      "include": "#call"
+    },
+    {
+      "include": "#operator"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        {
+          "name": "comment.line.double-dash.mica",
+          "match": "--.*$"
+        }
+      ]
+    },
+    "string": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.mica",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "include": "#interp"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.raw.mica",
+          "begin": "r\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted.double.mica",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.mica",
+              "match": "\\\\."
+            },
+            {
+              "include": "#interp"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.mica",
+          "match": "'(\\\\.|[^'])'"
+        }
+      ]
+    },
+    "interp": {
+      "patterns": [
+        {
+          "name": "meta.interpolation.mica",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.mica"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.mica"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "name": "variable.other.interpolated.mica",
+          "match": "\\$[A-Za-z_]\\w*"
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        {
+          "name": "constant.numeric.mica",
+          "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9]+)?)([iuf](8|16|32|64))?\\b"
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(task)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.mica"
+            },
+            "2": {
+              "name": "entity.name.function.mica"
+            }
+          }
+        },
+        {
+          "match": "\\b(object|shape|choices|trait|alias)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.mica"
+            },
+            "2": {
+              "name": "entity.name.type.mica"
+            }
+          }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.mica",
+          "match": "\\b(attempt|by|default|defer|each|end|fail|from|give|in|loop|match|otherwise|parallel|recover|skip|stop|times|to|unsafe|until|wait|when|while)\\b"
+        },
+        {
+          "name": "keyword.declaration.mica",
+          "match": "\\b(alias|choices|fixed|foreign|is|object|shape|task|trait|use)\\b"
+        },
+        {
+          "name": "keyword.operator.word.mica",
+          "match": "\\b(address|alloc|and|as|free|into|not|or|ref|sizeof|value)\\b"
+        },
+        {
+          "name": "constant.language.mica",
+          "match": "\\b(empty|false|me|true)\\b"
+        },
+        {
+          "name": "keyword.other.mica",
+          "match": "\\b(ask|show|yield)\\b"
+        }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.mica",
+          "match": "\\b(int|float|bool|str|char|byte|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|rawptr|cstr|void)\\b"
+        },
+        {
+          "name": "entity.name.type.mica",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "call": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_]\\w*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.mica"
+            }
+          }
+        }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        {
+          "name": "keyword.operator.mica",
+          "match": "=>|->|\\.\\.<|\\.\\.|\\?\\?|[-+*/%=<>!&|^]=?|<<|>>"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,49 @@
+use ecs
+use memory
+use math
+world = World()
+pos = Store<Vec2>()
+vel = Store<Vec2>()
+es: [Entity] = []
+loop i from 0 until 10
+    e = world.spawn()
+    es.push(e)
+    pos.add(e, Vec2(i as float, 0.0))
+    when i % 2 == 0
+        vel.add(e, Vec2(1.0, 1.0))
+    end
+end
+each i, id in vel.ids
+    s = pos.slot(id)
+    pos.items[s] = pos.items[s] + vel.items[i]
+end
+show pos.items
+world.despawn(es[3])
+pos.remove(es[3])
+show world.alive(es[3]), world.count, pos.len()
+e2 = world.spawn()
+show e2, world.alive(es[3])
+attempt
+    world.despawn(es[3])
+recover err
+    show err.message
+end
+arena = Arena(1024)
+a = arena.alloc(100)
+b = arena.alloc(16, 16)
+unsafe
+    show arena.used, (b as int) % 16 == 0
+end
+unsafe
+    pi = a as *int
+    value pi = 77
+    show value pi
+end
+arena.reset()
+pool = Pool(32, 4)
+p1 = pool.alloc()
+p2 = pool.alloc()
+show pool.in_use
+pool.free(p1)
+p3 = pool.alloc()
+show p3 == p1, pool.in_use

@@ -1,0 +1,39 @@
+-- a messy file
+task add(a, b)
+    give a + b
+end
+object P
+    x: int = 0
+    task bump()
+        when x > 3
+            x = 0
+        otherwise
+            x += 1
+        end
+    end
+end
+nums = [1,
+  2,
+     3]
+-- comment before loop
+each n in nums
+    match n
+        1 => show "one"
+        2 =>
+            show "two"
+            show "still two"
+        end
+        default => show "other"
+    end
+end
+msg = """
+    keep   this
+      as is
+    """
+f = spawn(task()
+    show "in lambda"
+end)
+wait f
+
+
+show add(1, 2)

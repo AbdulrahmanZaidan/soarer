@@ -1,0 +1,260 @@
+-- calling values
+n = 5
+n()
+f = (a: int) => a
+f(1, 2)
+f(a: 1)
+x: int? = 3
+x.abs()
+show [].first()
+-- case
+-- arguments
+task add(a: int, b: int) -> int => a + b
+add(a: 1, a: 2)
+add(a: 1, 2)
+add("x", 2)
+task over(a: int) -> int => a
+task over(a: f64) -> f64 => a
+over("s")
+task amb(a: i32) -> int => 1
+task amb(a: i64) -> int => 2
+k: u8 = 1
+amb(k)
+-- case
+task many(xs: int...) -> int => 0
+a = [1, 2]
+many(...a, ...a)
+task notref(a: int) => a
+v = 1
+notref(ref v)
+task r(ref a: int)
+    a += 1
+end
+fixed c = 3
+r(ref c)
+xs = [1, 2]
+r(ref xs[0])
+-- case
+-- objects
+trait T
+    task go() -> int
+end
+t = T()
+choices C
+    A
+end
+c = C()
+object O
+    a: int = 0
+    task init()
+        give 3
+    end
+end
+o = O(b: 2)
+o2 = O(a: 1, a: 2)
+object D
+    task drop(x: int)
+        show x
+    end
+end
+d = D()
+d.drop()
+-- case
+choices E
+    A(x: int, y: int)
+    B
+end
+e1 = E.A(1)
+e2 = E.B()
+e3 = E.Z(1)
+e4 = E.A(x: 1)
+-- case
+-- static calls
+object Box<T>
+    v: T
+    task make(v: T) -> Box<T> => Box<T>(v: v)
+end
+b = Box.make(1)
+n = Box.nope(1)
+use math
+m = math.secret()
+-- case
+-- vectors
+v = f32x4(1, 2, 3, 4)
+w = v.nope()
+u = u8x16(1).abs()
+i = i32x4(1).sqrt()
+j = i32x4(1).fma(i, i)
+l = v.lane(9)
+xs: [int] = [1, 2, 3, 4]
+v.store(xs, 0)
+y = f32x4.load(xs, 0)
+z = v < v
+-- case
+-- built-ins
+a = len(5)
+b = int([1])
+c = char(1.5)
+s = spawn((x: int) => x)
+assert()
+assert(true, "a", "b")
+xs: [P] = []
+xs.resize(3)
+object P
+    a: int = 0
+end
+d = xs.data()
+r = [1, 2].push(1, 2)
+-- case
+trait Shape
+    task area(x) -> f64
+end
+object Sq from Shape
+    task area(x) -> f64 => 1.0
+end
+s: Shape = Sq()
+show s.area(1)
+show s.perimeter()
+-- case
+task many(xs: int...) -> int => 0
+a = [1, 2]
+many(...a, ...a)
+-- case
+task notref(a: int) => a
+v = 1
+notref(ref v)
+-- case
+task r(ref a: int)
+    a += 1
+end
+fixed c = 3
+r(ref c)
+-- case
+task r(ref a: int)
+    a += 1
+end
+xs = [1, 2]
+r(ref xs[0])
+-- case
+object Box<T>
+    v: T
+    task make(v: T) -> Box<T> => Box<T>(v: v)
+end
+b = Box.make(1)
+-- case
+object Box
+    task make() -> int => 1
+end
+n = Box.nope(1)
+-- case
+x = []
+x.first()
+-- case
+o: str? = "a"
+o.len()
+-- case
+object O
+    a: int = 0
+    task init()
+        give 3
+    end
+end
+o = O()
+-- case
+object O
+    a: int = 0
+end
+o = O(b: 2)
+-- case
+object O
+    a: int = 0
+end
+o = O(a: 1, a: 2)
+-- case
+object D
+    task drop()
+        show 1
+    end
+end
+d = D()
+d.drop()
+-- case
+trait T
+    task go() -> int
+end
+object Q from T
+    task go() -> int => 1
+end
+t: T = Q()
+t.other()
+-- case
+v = f32x4(1, 2, 3, 4)
+l = v.lane(9)
+-- case
+v = f32x4(1, 2, 3, 4)
+w = v.nope()
+-- case
+xs = [1, 2]
+d = xs.data()
+-- case
+d = [1, 2].view()
+-- case
+xs = [1]
+ys = xs.map(x => x * 2)
+-- case
+-- trait values calling tasks the trait does not have
+trait T
+    task go() -> int
+end
+object Q from T
+    task go() -> int => 1
+    task extra() -> int => 2
+end
+t: T = Q()
+n = t.extra()
+-- case
+-- vectors with wrong arguments
+v = f32x4(1, 2, 3, 4)
+a = v.lane(4)
+b = v.dot()
+c = f32x4.nope(1)
+d = v.sum(1)
+-- case
+-- built-ins that are not available
+x = input()
+y = exit(1, 2)
+-- case
+-- data and view
+xs = [1, 2]
+task arr() -> [2]int => [1, 2]
+w = arr().view()
+a: [2]int = [1, 2]
+d = a.data()
+s = "ab".data()
+-- case
+-- a trait's default task called through a trait value
+trait T
+    task go() -> int
+    task helper() -> int => 2
+end
+object Q from T
+    task go() -> int => 1
+end
+t: T = Q()
+n = t.helper()
+-- case
+-- an untyped override of a task that is called through the base type
+object A
+    task speak(x: int) -> int => x
+end
+object B from A
+    task speak(x) => x + 1
+end
+a: A = B()
+show a.speak(1)
+-- case
+-- an overload with an unknown parameter type (reported while the overloads are compared)
+task amb(a: ui32) -> int => 1
+task amb(a: i64) -> int => 2
+k: u8 = 1
+amb(k)

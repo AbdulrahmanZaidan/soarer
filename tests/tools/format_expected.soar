@@ -56,3 +56,13 @@ task hanging(i: int) -> bool
     ]
     give false
 end
+
+task call_it(f: task())
+    f()
+end
+
+-- an empty block lambda on one line closes its own block
+task empty_lambda()
+    call_it(task() end)
+    show 1
+end

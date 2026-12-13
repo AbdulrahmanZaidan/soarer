@@ -1362,8 +1362,12 @@ class Parser:
             if self.accept("=>"):
                 body = self.parse_expr()
                 return A.Lambda(st.to(body.span), params, body, ret)
+            bd = self.bd
             body = self.parse_block()
             end = self.expect("end")
+            # advance() lowers the block depth only for an `end` that starts a line; an empty
+            # lambda written on one line (`task() end`) would otherwise leave it one too deep
+            self.bd = bd
         finally:
             self.nl_depth = saved
         return A.Lambda(st.to(end.span), params, body, ret, is_block=True)

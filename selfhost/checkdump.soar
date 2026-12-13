@@ -1,6 +1,7 @@
--- Loads each program named on the command line, runs the parts of the type checker that
--- are written in Soarer so far, and prints what they found, in the format
--- tests/selfhost/check_checker.py compares with the Python checker.
+-- Loads each program named on the command line, type-checks it with the checker written in
+-- Soarer, and prints what it found (every declaration, every task's checked expressions and
+-- every diagnostic) in the format tests/selfhost/check_checker.py compares with the Python
+-- checker.
 --
 --     checkdump <stdlib folder> <target os> <file>...
 use parser
@@ -107,6 +108,62 @@ task dump_module(ch: Checker, m: ModuleInfo, out: [str])
     end
 end
 
+-- the expression kinds (the classes that derive from Expr in compiler/soarer/syntax.py)
+EXPR_KINDS: [str] = ["IntLit", "FloatLit", "BoolLit", "CharLit", "StrLit", "Interp", "EmptyLit", "Name", "Me",
+                     "ListLit", "MapLit", "SetLit", "TupleLit", "Unary", "Binary", "RangeExpr", "Call",
+                             "Member",
+                     "Index", "Lambda", "Cast", "IsExpr", "AddressOf", "Deref", "Alloc", "SizeOf",
+                             "MatchExpr",
+                     "WhenExpr", "WaitExpr", "Convert"]
+
+-- what the checker decided about an expression, as the Python side prints it
+task mode_of(n: CNode) -> str
+    give match n.kind
+        "Convert" => n.text
+        "Name", "Me" => n.refkind
+        "Call" => when n.bname != "" => n.mode + "/" + n.bname otherwise n.mode
+        default => n.mode
+    end
+end
+
+-- every checked expression inside a node, in the order of syntax.py's fields
+task walk(n: CNode, out: [str])
+    when n.ty != UNSET and EXPR_KINDS.contains(n.kind)
+        out.push("  ${n.kind} ${n.span.a}-${n.span.b} ${tstr(zonk(n.ty))} ${mode_of(n)}")
+    end
+    each k in n.kids
+        walk(k, out)
+    end
+end
+
+task dump_fns(ch: Checker, out: [str])
+    each fi in ch.all_fns
+        ps: [str] = []
+        each p in fi.params
+            ps.push("${p.name}: ${tstr(zonk(p.ty))}")
+        end
+        ret = when fi.kind == "main" or fi.kind == "init" => "_" otherwise tstr(zonk(fi.ret))
+        line = "fn ${fi.name} ${fi.kind}(" + join(ps, ", ") + ") -> $ret"
+        when fi.may_fail => line += " fails"
+        out.push(line)
+        each s in fi.body
+            walk(s, out)
+        end
+    end
+end
+
+-- the fields of every type, with their checked default values
+task dump_types(ch: Checker, out: [str])
+    each nt in ch.nominals
+        when not nt.resolved or nt.fields.len == 0 => skip
+        out.push("type ${tstr(nt)}")
+        each f in nt.fields
+            out.push(" field ${f.name}: ${tstr(zonk(f.ty))}")
+            walk(f.dflt, out)
+        end
+    end
+end
+
 task dump(stdlib: str, target_os: str, idx: {str: str}, path: str) -> str
     prog = Program(stdlib)
     order = prog.load(path)
@@ -116,26 +173,12 @@ task dump(stdlib: str, target_os: str, idx: {str: str}, path: str) -> str
     otherwise
         ch = Checker(prog.rep, target_os: target_os, std_index: idx)
         attempt
-            each m in order
-                ch.modules[m.name] = m
-                ch.module_order.push(m)
-                m.scope = Scope(kind: "module", module: m)
-            end
-            each m in order
-                ch.collect(m)
-            end
-            ch.link_classes()
-            prelude = ch.modules.get("prelude")
-            when prelude != empty
-                es = prelude.symbols.get("Error")
-                when es != empty
-                    ei = es.info
-                    when ei != empty => ch.error_type = ch.nominal(ei, [])
-                end
-            end
+            ch.check_program(order)
             each m in order
                 dump_module(ch, m, out)
             end
+            dump_fns(ch, out)
+            dump_types(ch, out)
         recover err
             when err.message != CHECK_TOO_MANY => fail err.message
             out.push("aborted")

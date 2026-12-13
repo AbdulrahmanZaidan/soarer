@@ -1,0 +1,10 @@
+-- expect-error: method `speak` is overridden in a subclass, so its parameters need explicit types
+-- (the checker used to hang here after reporting it)
+object A
+    task speak(x: int) -> int => x
+end
+object B from A
+    task speak(x) => x + 1
+end
+a: A = B()
+show a.speak(1)

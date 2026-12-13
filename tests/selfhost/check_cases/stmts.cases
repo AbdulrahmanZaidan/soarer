@@ -1,0 +1,407 @@
+-- assignment targets
+s = "abc"
+s[0] = 'x'
+xs = [1, 2, 3]
+xs[0..1] = [4]
+[1, 2][0] = 5
+m = {"a": 1}
+(a, b) = (1, 2)
+3 = 4
+f() = 1
+task f() -> int => 1
+-- case
+fixed k = 1
+k = 2
+task g()
+    show 1
+end
+g = 5
+-- case
+-- unpacking
+x, y = 5
+p, q = (1, 2, 3)
+a, b, c = [1, 2, 3]
+-- case
+-- loops
+loop "a" times
+    show 1
+end
+loop i from "a" to "b"
+    show i
+end
+loop i from 1 to 10 by 0
+    show i
+end
+each a, b in 1..5
+    show a
+end
+each a, b, c in {"x": 1}
+    show a
+end
+each v in 5
+    show v
+end
+each k, v in [1, 2]
+    show k
+end
+-- case
+object Counter
+    n: int = 0
+    task next() -> int
+        n += 1
+        give n
+    end
+end
+each v in Counter()
+    show v
+end
+-- case
+-- parallel loops
+xs = [1, 2, 3]
+ys: [int] = []
+total = 0
+parallel each x in xs
+    ys.push(x)
+end
+parallel each k, v in {"a": 1}
+    show k
+end
+parallel loop i from 1 to 3.5
+    show i
+end
+parallel each x in xs
+    give
+end
+parallel each x in xs
+    stop
+end
+-- case
+xs = [1, 2]
+a = 0
+parallel
+    a = 1
+also
+    show a
+end
+-- case
+-- give
+task f() -> int
+    give
+end
+task g()
+    give 5
+end
+task h() -> int
+    give show_it()
+end
+task show_it()
+    show 1
+end
+give 3
+task k()
+    when true => give 1
+    give "s"
+end
+stop
+skip
+-- case
+task gen() -> Generator<int>
+    yield 1
+    give 2
+end
+task bad() -> int
+    yield 1
+end
+yield 1
+-- case
+-- match patterns
+choices Shape
+    Circle(r: f64)
+    Square(s: f64)
+    Dot
+end
+x: int? = 5
+v = Shape.Dot
+n = 3
+match v
+    Circle => show 1
+    Dot(a) => show 2
+    Hexagon => show 3
+    Square(a, b) => show 4
+    default => show 0
+end
+match n
+    empty => show 1
+    "x" => show 2
+    'a'..'z' => show 3
+    (a, b) => show 4
+    Shape.Dot => show 5
+    Circle(r) => show 6
+    str => show 7
+    1, k => show k
+    default => show 0
+end
+match x
+    s: str => show 1
+    default => show 0
+end
+-- case
+y: int | str = 1
+match y
+    f64 => show 1
+    default => show 0
+end
+s = "a"
+match s
+    1.5..2.5 => show 1
+    default => show 0
+end
+-- case
+-- defer and free
+task f() -> int
+    defer
+        give 1
+    end
+    loop 3 times
+        defer
+            stop
+        end
+    end
+    give 0
+end
+p = alloc int, 4
+free p
+unsafe
+    free 5
+end
+-- case
+fail 5
+fail [1]
+-- case
+-- declarations in blocks
+task outer()
+    task inner<T>(x: T)
+        show x
+    end
+    object O
+        a: int
+    end
+    choices C
+        A
+    end
+    alias I = int
+    use math
+end
+-- case
+task outer()
+    foreign "c"
+        task puts(s: cstr) -> int
+    end
+end
+-- case
+-- expression statements
+x = 3
+x
+() => 1
+[]
+x + 1
+task f() -> int => 1
+f() == 2
+-- case
+ask "n?" into v: [int]
+w = [1]
+ask "n?" into w
+-- case
+-- declarations without values
+a: int
+show a
+-- case
+object O
+    fixed id: int = 1
+    task set(n: int)
+        id = n
+        n = 4
+        me = O()
+    end
+end
+o = O()
+o.id = 2
+-- case
+-- raw pointers stored in fields
+object H
+    p: *int? = empty
+end
+v = 1
+unsafe
+    h = H()
+    h.p = address v
+end
+-- case
+fixed c = 1
+c += 1
+n: u8 = 1
+n += 1.5
+-- case
+object P
+    fixed x: int = 0
+end
+ps = [P()]
+ps[0].x = 1
+P().y = 1
+(1, 2).0 = 3
+task t() -> (int, int) => (1, 2)
+t().0 = 1
+-- case
+xs = [1, 2]
+xs.len = 3
+s = "abc"
+-- case
+-- gives
+task f() -> int
+    give show_it()
+end
+task show_it()
+    show 1
+end
+task g()
+    give 1
+end
+task h()
+    when true => give 1
+    give "a"
+end
+-- case
+task k() => 1
+x = 1
+-- case
+-- patterns against values of other types
+u: int | str = 1
+match u
+    f64 => show 1
+    default => show 0
+end
+v = [1]
+match v
+    1 => show 1
+    default => show 0
+end
+choices A
+    X
+end
+choices B
+    Y(n: int)
+end
+a = A.X
+match a
+    B.Y(n) => show n
+    default => show 0
+end
+-- case
+-- defer bodies
+task f()
+    loop 3 times
+        defer
+            skip
+        end
+    end
+end
+-- case
+xs = [1]
+n = 0
+parallel
+    n = 1
+also
+    show n
+end
+-- case
+p = alloc int, 4
+free p
+unsafe
+    free 5
+end
+-- case
+task bad() -> int
+    yield 1
+end
+-- case
+-- assigning to parameters, me and fixed fields from inside a task
+object O
+    fixed id: int = 1
+    task set(n: int)
+        n = 4
+    end
+    task reset()
+        me = O()
+    end
+    task change()
+        id = 5
+    end
+end
+-- case
+shape V
+    x: int = 0
+end
+task mk() -> V => V()
+mk().x = 3
+-- case
+xs: [3]int = [1, 2, 3]
+task arr() -> [3]int => [1, 2, 3]
+arr()[0] = 1
+-- case
+m: {int} = {1}
+m[0] = 2
+-- case
+-- raw pointers stored outside unsafe
+v = 1
+unsafe
+    p = address v
+end
+ps: [*int] = []
+ps.push(p)
+xs: [*int] = [p]
+xs[0] = p
+-- case
+-- give inside an object's field default
+object O
+    a: int = give_one()
+end
+task give_one() -> int => 1
+-- case
+task f(n: int)
+    give show_it()
+end
+task show_it()
+    show 1
+end
+task g(n)
+    when n > 1 => give 1
+    give "a"
+end
+x = g(1)
+y = f(1)
+-- case
+y: int | str = 1
+match y
+    z: f64 => show z
+    default => show 0
+end
+-- case
+total = 0
+parallel
+    total = 1
+also
+    show total
+end
+-- case
+task f() -> int
+    yield 1
+    give 0
+end
+-- case
+task f(x)
+    yield x
+end
+-- case
+task f() -> [int]
+    yield 1
+end

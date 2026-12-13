@@ -1,10 +1,10 @@
 """Checks that the parts of the type checker written in Soarer (selfhost/checker.soar) find
 exactly what the Python checker (compiler/soarer/checker.py) finds.
 
-The checker is being ported in stages. This compares the stages done so far: loading a
-program's modules, collecting their declarations, linking objects to their bases, and
-resolving every type a declaration names (fields, parameters, results, aliases, `choices`
-and their values), with every diagnostic those steps report.
+It compares the whole check of each program: every declaration with the types it names,
+every task instance with the type of each expression in its body and what the checker
+decided about it (the kind of call, member, index, cast or conversion), every type's fields
+and checked default values, and every diagnostic, in order.
 
 It builds selfhost/checkdump.soar, runs it over every .soar file in the repository plus the
 cases in tests/selfhost/check_cases/, prints the same dump from the Python checker, and
@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "compiler"))
@@ -26,8 +27,9 @@ from check_parser import default_files, esc, split_cases  # noqa: E402
 from soarer.checker import Checker  # noqa: E402
 from soarer.diagnostics import CompileError, Reporter  # noqa: E402
 from soarer.driver import STDLIB, Program, host_os, std_index  # noqa: E402
-from soarer.symbols import AliasInfo, ModuleRef, OverloadSet, Scope  # noqa: E402
-from soarer.typesys import TypeInfo, TypeVar  # noqa: E402
+from soarer.symbols import AliasInfo, ModuleRef, OverloadSet  # noqa: E402
+from soarer import syntax as A  # noqa: E402
+from soarer.typesys import TypeInfo, TypeVar, zonk  # noqa: E402
 
 I64_MIN, I64_MAX = -2 ** 63, 2 ** 63 - 1
 
@@ -42,12 +44,14 @@ class Places:
         if span is None:
             return "-"
         f = span.file
-        offs = self.offs.get(id(f))
-        if offs is None:
+        got = self.offs.get(id(f))
+        if got is not None and got[0] is f:
+            offs = got[1]
+        else:
             offs = [0]
             for ch in f.text:
                 offs.append(offs[-1] + len(ch.encode("utf-8")))
-            self.offs[id(f)] = offs
+            self.offs[id(f)] = (f, offs)  # keeping f alive: Python reuses the ids of freed objects
 
         def b(k):
             return offs[k] if k < len(offs) else offs[-1] + (k - len(offs) + 1)
@@ -119,9 +123,67 @@ def dump_module(ch, m, out):
                 out.append(f"    task {md.name}" + signature(ch, md, subst))
 
 
+EXPR_KINDS = {c.__name__ for c in vars(A).values() if isinstance(c, type) and issubclass(c, A.Expr)} - {"Expr"}
+
+
+def mode_of(n):
+    """What the checker decided about an expression (its call kind, member kind ...)."""
+    k = type(n).__name__
+    if k == "Convert":
+        return n.kind
+    if k in ("Name", "Me"):
+        ref = getattr(n, "ref", None)
+        return ref[0] if ref else ""
+    if k == "Call":
+        m = getattr(n, "ckind", None) or ""
+        b = getattr(n, "bname", None)
+        return f"{m}/{b}" if b else m
+    if k == "ListLit":
+        return "array" if getattr(n, "is_array", False) else ""
+    if k == "MapLit":
+        return "set" if getattr(n, "is_set", False) else ""
+    attr = {"Member": "mkind", "Index": "ikind", "Cast": "ckind", "Binary": "cmp", "WaitExpr": "wkind"}.get(k)
+    return (getattr(n, attr, None) or "") if attr else ""
+
+
+def walk(n, out, places):
+    """Every checked expression inside a node, in the order of the dataclass fields."""
+    if isinstance(n, (list, tuple)):
+        for x in n:
+            walk(x, out, places)
+        return
+    if not isinstance(n, A.Node):
+        return
+    if type(n).__name__ in EXPR_KINDS and hasattr(n, "ty"):
+        where = places(n.span).rsplit(":", 1)[1]
+        out.append(f"  {type(n).__name__} {where} {zonk(n.ty)} {mode_of(n)}")
+    for name in n.__dataclass_fields__:
+        if name not in ("span", "owner", "module"):
+            walk(getattr(n, name, None), out, places)
+
+
+def dump_fns(ch, out, places):
+    for fi in ch.all_fns:
+        ps = ", ".join(f"{p.name}: {zonk(p.ty)}" for p in fi.params)
+        ret = "_" if fi.kind in ("main", "init") else str(zonk(fi.ret))
+        out.append(f"fn {fi.name} {fi.kind}({ps}) -> {ret}" + (" fails" if fi.may_fail else ""))
+        walk(fi.body or [], out, places)
+
+
+def dump_types(ch, out, places):
+    for nt in ch.nominals:
+        if not nt.resolved or not nt.fields:
+            continue
+        out.append(f"type {nt}")
+        for f in nt.fields:
+            out.append(f" field {f[0]}: {zonk(f[1])}")
+            walk(f[2], out, places)
+
+
 def python_dump(path, target_os, places):
+    # not quiet: the checker behaves differently when it is (score_candidate), and the
+    # Soarer side is not quiet either; the messages go to /dev/null
     r = Reporter(stream=open(os.devnull, "w"))
-    r.quiet = True
     out = [f"file\t{path}"]
     prog = Program(r)
     try:
@@ -134,20 +196,15 @@ def python_dump(path, target_os, places):
         ch = Checker(r, target_os=target_os)
         ch.std_index = std_index()
         try:
-            for m in order:
-                ch.modules[m.name] = m
-                m.scope = Scope(None, "module")
-                m.scope.module = m
-            for m in order:
-                ch.collect(m)
-            ch.link_classes()
-            prelude = ch.modules.get("prelude")
-            if prelude is not None:
-                info = prelude.symbols.get("Error")
-                if isinstance(info, TypeInfo):
-                    ch.error_type = ch.nominal(info, [])
+            try:
+                ch.check_program(order)
+            except CompileError as e:
+                if not str(e).endswith("error(s)"):  # check_program ends by raising when there are errors
+                    raise
             for m in order:
                 dump_module(ch, m, out)
+            dump_fns(ch, out, places)
+            dump_types(ch, out, places)
         except CompileError:
             out.append("aborted")
     for g in r.diags:
@@ -175,7 +232,10 @@ def run(files, release=False, show=5):
             got = r.stdout.rstrip("\n").split("\nfile\t")
             for i, path in enumerate(chunk):
                 mine = (got[i] if i == 0 else "file\t" + got[i]).split("\n")
-                want = python_dump(path, target_os, places)
+                try:
+                    want = python_dump(path, target_os, places)
+                except Exception:  # a crash of the Python checker is a finding too
+                    want = ["python checker crashed:", *traceback.format_exc().splitlines()[-3:]]
                 if mine != want:
                     bad += 1
                     if bad <= show:

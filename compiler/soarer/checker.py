@@ -97,8 +97,8 @@ class Checker:
         self.scope: Scope | None = None
         self.module: ModuleInfo | None = None
         self.error_type = None
-        self.virtual = {}  # TypeInfo id -> set(method names)
-        self.vimpls = {}  # (class key, name) -> FnInst
+        self.virtual = {}  # TypeInfo id -> {method name: True}, in the order they were found
+        self.vimpls = {}  # (class key, name) -> FnInst, or None when there is none
         self.trait_impls = {}  # (class key, trait key) -> (cls, trait, [FnInst])
         self.classes = {}  # key -> NominalT (objects that are constructed / referenced)
         self.nominals = []  # all instantiated NominalT
@@ -372,7 +372,7 @@ class Checker:
         for m in self.module.imports:
             names.update(k for k in m.symbols.keys() if not k.startswith("_"))
         names.update(BUILTIN_FUNCS)
-        return names
+        return sorted(names)  # sorted: ties in did_you_mean then go the same way every run
 
     def collect(self, mod: ModuleInfo):
         self.module = mod
@@ -809,7 +809,7 @@ class Checker:
             for tr in c.traits:
                 names.update(tr.info.methods.keys())
             c = c.base
-        return names
+        return sorted(names)
 
     def is_virtual(self, nt: NominalT, name) -> bool:
         """True if some subclass of nt's class overrides `name`."""
@@ -827,7 +827,7 @@ class Checker:
         root = nt
         while root.base is not None and self.find_method_in(root.base, name):
             root = root.base
-        self.virtual.setdefault(root.info.id, set()).add(name)
+        self.virtual.setdefault(root.info.id, {})[name] = True
         todo = [nt]
         while todo:
             c = todo.pop()
@@ -849,6 +849,7 @@ class Checker:
         if key in self.vimpls:
             return self.vimpls[key]
         ms = self.find_method(cls, name)
+        self.vimpls[key] = None  # remembered when it fails too, so finish_vtables comes to an end
         if not ms:
             return None
         decl, owner = ms[0]
@@ -1115,7 +1116,11 @@ class Checker:
             fi.fails_directly = "fails" in attrs  # the C function may set the error flag
             fi.cname = decl.name
             if "cname" in attrs and attrs["cname"].args:
-                fi.cname = attrs["cname"].args[0].value
+                a0 = attrs["cname"].args[0]
+                if isinstance(a0, A.StrLit):
+                    fi.cname = a0.value
+                else:
+                    self.error("`@cname` needs the C name as a string, e.g. `@cname(\"sqrtf\")`", a0.span)
             for p, v in zip(decl.params, fi.params):
                 if p.type is None:
                     self.error(f"parameter `{p.name}` of foreign task `{decl.name}` needs a type", p.span)
@@ -1684,8 +1689,8 @@ class Checker:
         if f is not None and f.is_lambda:
             root = v.root()
             if root.fn is not f:
-                f.writes = getattr(f, "writes", set())
-                f.writes.add(root)
+                f.writes = getattr(f, "writes", {})  # a dict: ordered, so errors come in a fixed order
+                f.writes[root] = True
 
     def check_compound(self, s):
         t = s.target
@@ -2074,12 +2079,12 @@ class Checker:
         lam = A.Lambda(s.span, params, s.body, None, True)
         self.check_lambda(lam, FuncT(ptys, VOID), parallel=True)
         s.lam = lam
-        writes = getattr(lam.fn, "writes", set())
+        writes = getattr(lam.fn, "writes", {})
         for v in writes:
             self.error(f"`{v.name}` is assigned inside `parallel each`, which is a data race", s.span,
                        help="each iteration may run on a different thread; write to `results[i]` instead, "
                             "or use an atomic or a mutex")
-        for v in getattr(lam.fn, "mutated", set()):
+        for v in getattr(lam.fn, "mutated", {}):
             self.error(f"`{v.name}` is modified inside `parallel each` (e.g. push/insert), which is a data race",
                        s.span, help="collect results per index into a pre-sized list, or use a mutex/channel")
 
@@ -2382,12 +2387,15 @@ class Checker:
             lam = A.Lambda(st.span, [], [st], None, True)
             self.check_lambda(lam, FuncT([], VOID), parallel=True)
             s.lambdas.append(lam)
-            branch_caps.append((set(lam.fn.captures), getattr(lam.fn, "writes", set()) |
-                                getattr(lam.fn, "mutated", set())))
+            writes = dict(getattr(lam.fn, "writes", {}))
+            writes.update(getattr(lam.fn, "mutated", {}))
+            branch_caps.append((list(lam.fn.captures), list(writes)))
         for i, (caps_i, w_i) in enumerate(branch_caps):
             for j, (caps_j, w_j) in enumerate(branch_caps):
                 if i < j:
-                    for v in (w_i & caps_j) | (w_j & caps_i):
+                    race = [v for v in w_i if v in caps_j]
+                    race += [v for v in w_j if v in caps_i and v not in race]
+                    for v in race:
                         self.error(f"data race: `{v.name}` is modified in one `parallel` branch and used in another",
                                    s.body[j].span, help="give each branch its own variable, or use an atomic/mutex")
 
@@ -4966,8 +4974,8 @@ class Checker:
             v = obj.ref[1].root()
             f = self.fn
             if f is not None and f.is_lambda and getattr(f, "parallel", False) and v.fn is not f:
-                f.mutated = getattr(f, "mutated", set())
-                f.mutated.add(v)
+                f.mutated = getattr(f, "mutated", {})
+                f.mutated[v] = True
 
     def require_eq(self, t, span):
         r = resolve(t)

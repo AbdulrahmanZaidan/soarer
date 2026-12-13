@@ -92,6 +92,7 @@ object Counters
     infos: int = 0
     vars: int = 0
     insts: int = 0
+    nodes: int = 0
 end
 
 COUNT: Counters = Counters()
@@ -491,6 +492,17 @@ object Var
     is_fixed: bool = false
     outside_use: bool = false
     addressed: bool = false
+    soft: Scope? = empty        -- narrowed by an early exit in this scope (it may be empty again)
+end
+
+task root_var(v: Var) -> Var
+    r = v
+    loop while r.kind == "narrow"
+        b = r.base
+        when b is empty => stop
+        r = b
+    end
+    give r
 end
 
 task new_var(name: str, ty: Ty, kind: str, mutable: bool, span: Loc, fn: FnInst?) -> Var
@@ -620,6 +632,11 @@ object FnInst
     inline: int = -1            -- -1 unset, 0 noinline, 1 inline
     is_drop: bool = false
     kind: str = "fn"            -- fn | lambda | new | main | init
+    deferred: [task()] = []     -- checks that wait until the task's types are known
+    writes: [Var] = []          -- lambdas: outer variables they assign
+    mutated: [Var] = []         -- lambdas: outer collections they modify
+    is_parallel: bool = false
+    expr_lambda: bool = false
 end
 
 task new_fn(decl: CNode, name: str, module: ModuleInfo) -> FnInst
@@ -648,7 +665,37 @@ object CNode
     -- declarations
     module: ModuleInfo? = empty
     owner_decl: CNode? = empty
+    -- what the checker works out (checker.py sets these as attributes of the node)
+    ty: Ty = UNSET              -- an expression's type (UNSET until it is checked)
+    checked: bool = false
+    mode: str = ""              -- the node's kind of operation: ckind, ikind, mkind, cmp, Ask's kind ...
+    refkind: str = ""           -- what a name refers to: var | field | fn | enum | ...
+    rvar: Var? = empty          -- the variable (of a name, an assignment, a loop, a pattern)
+    rtype: Ty? = empty          -- the owner type (fields), target_ty, bind_ty, tuple_ty, result_ty ...
+    ridx: int = -1              -- a field index, a variant ...
+    rfn: FnInst? = empty        -- the task called, an operator's method, an iterator's next() ...
+    vars: [Var] = []            -- the variables of `each`
+    nodes: [CNode] = []         -- the checked arguments of a call, the targets of a destructure ...
+    modes: [str] = []
+    aux: CNode? = empty         -- the operation of a compound assignment, the lambda of a nested task ...
+    declares: bool = false
+    unwrap: bool = false
+    exhaustive: bool = false
+    swap: bool = false
+    negate: bool = false
+    cval: Const = NO_CONST      -- a constant: a name's value, a loop's step
+    bname: str = ""             -- the built-in a call runs
+    refs: [bool] = []           -- which arguments of a call are passed by reference
+    rfn2: FnInst? = empty       -- the `init` of a construction, the `[]=` of an assignment
+    super_call: bool = false
+    ufcs: bool = false
+    free_op: bool = false
+    splat_left: bool = false
+    splat_right: bool = false
+    uid: int = 0                -- tells declarations apart (checker.py uses id())
 end
+
+UNSET: Ty = Ty(TK.Error, name: "unset")
 
 NO_NODE: CNode = CNode("none", NO_LOC)
 
@@ -656,9 +703,10 @@ task is_no(n: CNode) -> bool => n.kind == "none"
 
 -- the checker's copy of a parsed node from file `file`
 task from_node(n: Node, file: int) -> CNode
+    COUNT.nodes += 1
     c = CNode(n.kind, Loc(file, n.span.a, n.span.b), text: n.text, text2: n.text2, num: n.num, big: n.big,
               real: n.real, flag: n.flag, flag2: n.flag2, span2: Loc(file, n.span2.a, n.span2.b),
-              has_extra: n.has_extra)
+              has_extra: n.has_extra, uid: COUNT.nodes)
     each k in n.kids
         c.kids.push(when k.kind == "none" => NO_NODE otherwise from_node(k, file))
     end
@@ -700,6 +748,7 @@ fixed CHECK_TOO_MANY = "too many errors"
 -- place is kept once, and the 40th error stops the compilation.
 object CReporter
     diags: [CDiag] = []
+    quiet: bool = false         -- diagnostics are being tried out (they are taken back afterwards)
 
     task add(d: CDiag)
         each o in diags

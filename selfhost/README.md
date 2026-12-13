@@ -8,7 +8,7 @@ exactly the same results as the Python piece before the next one starts.
 |---|---|---|
 | Lexer | [lexer.soar](lexer.soar), [unicode.soar](unicode.soar) | Done: identical to the Python lexer on every `.soar` file in the repository, on edge cases and on random inputs |
 | Parser | [parser.soar](parser.soar) | Done: identical syntax trees and diagnostics to the Python parser on every `.soar` file in the repository, on edge cases and on mutated programs |
-| Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | In progress: loading modules, declarations and type resolution are done and identical to the Python checker; checking statements and expressions is next |
+| Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | Done: identical types, call kinds and diagnostics to the Python checker on every `.soar` file in the repository, on error cases and on mutated programs. Not used by a compiler yet |
 | LLVM IR generation | | Not started |
 | Driver and CLI | | Not started |
 
@@ -78,8 +78,8 @@ Porting the parser found these problems, now fixed:
 
 ## How the type checker is checked
 
-The checker is the largest part (about 5,000 lines of Python), so it is ported in stages,
-and each stage is compared with the Python checker before the next one starts. Done so far:
+The checker is the largest part (about 5,000 lines of Python). It was ported in two stages,
+each compared with the Python checker before the next one started:
 
 - [`loader.soar`](loader.soar): finding, reading and parsing every module a program uses
   (`use` by name or by file, the standard library, the prelude), in dependency order
@@ -89,15 +89,27 @@ and each stage is compared with the Python checker before the next one starts. D
 - [`checker.soar`](checker.soar): collecting each module's declarations (with `@on(...)`),
   linking objects to their base objects, resolving every type expression (generics,
   aliases, module-qualified names, vectors, `Weak`, unions, fixed arrays), `choices` and
-  their values, constant folding, unification, and the "did you mean" suggestions
+  their values, constant folding, unification, and the "did you mean" suggestions (stage 1)
+- the rest of [`checker.soar`](checker.soar) (stage 2): every statement and expression,
+  calls with overloads, named, `ref` and spread arguments, generic tasks and objects
+  (instantiated on use), methods, `init`, `drop` and virtual tasks, traits, `choices`
+  patterns and exhaustive `match`, narrowing after `when x != empty` and `x is T`,
+  conversions, vectors, every built-in task and method, closures and what they capture,
+  `parallel` data races, generators, `defer`, `attempt`, which tasks may fail, and the
+  lints (unused names, unreachable code, reference cycles between objects)
 
 [`tests/selfhost/check_checker.py`](../tests/selfhost/check_checker.py) builds
-[`checkdump.soar`](checkdump.soar), which loads each program and resolves the type of every
-field, parameter, result, base, alias and `choices` value, and compares that and every
-diagnostic with the Python checker on every `.soar` file in the repository and the cases in
-[`tests/selfhost/check_cases/`](../tests/selfhost/check_cases).
-[`tests/fuzz/fuzz_selfhost_checker.py`](../tests/fuzz/fuzz_selfhost_checker.py) does the
-same on real programs whose names and numbers are replaced (mostly in declarations).
+[`checkdump.soar`](checkdump.soar), which checks each whole program and prints every
+declaration with the types it names, every task instance with the type of each expression
+in its body and what the checker decided about it (the kind of call, member, index, cast or
+conversion), every type's fields and default values, and every diagnostic in order. It
+compares that with the same dump from the Python checker on every `.soar` file in the
+repository and the cases in [`tests/selfhost/check_cases/`](../tests/selfhost/check_cases),
+which reach most of the checker's errors (each Python error site was counted as reached or
+not while writing them; the ones left are mostly checks that an earlier check always
+pre-empts). [`tests/fuzz/fuzz_selfhost_checker.py`](../tests/fuzz/fuzz_selfhost_checker.py)
+does the same on real programs whose names, numbers, operators and literals are replaced,
+and whose lines are repeated or removed.
 
 ```bash
 python3 tests/selfhost/check_checker.py
@@ -112,7 +124,7 @@ order shows (the order of diagnostics, of "did you mean" candidates), the Soarer
 a list of the keys next to the map. "Did you mean" lowercases ASCII letters only, so its
 suggestions can differ from Python's for names with other uppercase letters.
 
-Porting the checker so far found these problems, now fixed:
+Porting the checker found these problems, now fixed:
 
 - Constant folding and the generated code disagreed: `fixed A = 1 << 70` folded to `0` but
   the same shift at runtime gives `64`; `-7.5 % 2.0` folded to `0.5` (Python's `%`) instead of
@@ -123,6 +135,12 @@ Porting the checker so far found these problems, now fixed:
   invalid LLVM IR or an internal compiler error.
 - A `choices` value that does not fit its underlying type (`B = 256` in `choices Small: u8`)
   was silently truncated. It is now an error.
+- An override without parameter types (`task speak(x)` overriding `speak(x: int)`), called
+  through the base type, made the checker hang after reporting the error.
+- `@cname(x)` with a name instead of a string crashed the checker. It is now an error.
+- "Did you mean" could suggest different names from one run to the next when two were
+  equally close, and the names in `parallel` data-race errors came out in a different order
+  each run: both came from iterating Python sets. They are sorted or kept in order now.
 
 ## Speed
 
@@ -133,6 +151,14 @@ build on an Apple M4 (one run each):
 |---|---|---|
 | lexing | 177 ms | 1,669 ms |
 | lexing and parsing | 415 ms | 4,098 ms |
+
+Loading and type-checking a whole program (lexing and parsing included), fastest of five
+runs, same machine:
+
+| Program | Soarer | Python |
+|---|---|---|
+| [`checker.soar`](checker.soar) and the modules it uses (592 task instances) | 97 ms | 623 ms |
+| [`parser.soar`](parser.soar) and the modules it uses (231 task instances) | 29 ms | 174 ms |
 
 ## Unicode tables
 

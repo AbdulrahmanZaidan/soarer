@@ -1,0 +1,303 @@
+-- names and values
+choices Color
+    Red
+    Green
+end
+c = Color
+task over(a: int) -> int => a
+task over(a: str) -> str => a
+o = over
+task gen<T>(x: T) -> T => x
+g = gen
+object P
+    x: int = 0
+    task make() -> P
+        show me.x
+        give P()
+    end
+end
+q = P.make()
+show "${show_nothing()}"
+task show_nothing()
+    show 1
+end
+-- case
+-- operators
+b = -true
+u: u8 = 3
+w = -u
+s = not 5
+t = ~1.5
+z = "a" - "b"
+k = 1 + "a"
+i: i32 = 1
+j: i64 = 2
+m = i + j
+f: f32 = 1.5
+h = f + 2.5
+n = [1] * [2]
+e = [1] == 5
+x: int = 3
+y = x == empty
+task tf() => 1
+tc = tf == tf
+r = 1 < 2
+-- case
+-- casts and is
+p = 5 as *int
+v: int = 3
+ptr = address v
+k = ptr as *f64
+q = ptr as int
+a: int | str = 1
+s = a as int
+o: int? = 3
+when v is empty => show 1
+when a is f64 => show 1
+when v is int => show 1
+-- case
+-- address, value, alloc
+x = 3
+p = address 5
+xs = [1, 2]
+q = address xs[0]
+o: int? = 4
+when o != empty
+    r = address o
+end
+f = () => x
+w = address x
+v = value 5
+unsafe
+    pv = alloc void, 1
+    r2 = value pv
+end
+pi = alloc int, 2
+r3 = value pi
+ls = alloc [int], 2
+-- case
+-- lambdas
+apply: task(int) -> int = (a: str) => 1
+two: task(int, int) -> int = (a) => a
+-- case
+-- members
+choices Dir
+    Up
+    Down(n: int)
+end
+d = Dir.Left
+e = Dir.Down
+f = Dir.Up.x
+object A
+    task run() -> int => 1
+end
+a = A()
+r = a.run
+t = (1, 2)
+t3 = t.5
+k = [].len
+m = math.nope
+pi_t = math.Vec3
+-- case
+-- indexing
+xs = [1, 2, 3]
+a = xs["a"]
+t = (1, 2)
+b = t[0]
+n = 5
+c = n[0]
+v = [1, 2][0..1]
+p = alloc int, 3
+d = p[0]
+-- case
+-- when expressions and match expressions
+x = when true => 1 otherwise "a"
+y = match 3
+    1 => "a"
+    default => 2
+end
+-- case
+-- operators, one at a time
+b = -true
+-- case
+u: u8 = 3
+w = -u
+-- case
+s = not 5
+-- case
+t = ~1.5
+-- case
+z = "a" - "b"
+-- case
+i: i32 = 1
+j: i64 = 2
+m = i + j
+-- case
+n = [1] * [2]
+-- case
+x: int = 3
+y = x == empty
+-- case
+task tf() => 1
+tc = tf == tf
+-- case
+a = [1] < [2]
+-- case
+q: str? = "a"
+r = q + 1
+-- case
+-- casts
+a: int | str = 1
+s = a as int
+-- case
+v: int = 3
+unsafe
+    ptr = address v
+end
+k = ptr as *f64
+-- case
+-- address and value
+x = 3
+p = address 5
+-- case
+xs = [1, 2]
+q = address xs[0]
+-- case
+o: int? = 4
+when o != empty
+    r = address o
+end
+-- case
+x = 3
+f = () => x
+w = address x
+-- case
+v = value 5
+-- case
+unsafe
+    pv = alloc void
+    r2 = value pv
+end
+-- case
+pi = alloc int, 2
+r3 = value pi
+-- case
+ls = alloc [int], 2
+-- case
+-- members
+choices Dir
+    Up
+    Down(n: int)
+end
+e = Dir.Down
+-- case
+k = [].len
+-- case
+use math
+m = math.nope
+-- case
+use math
+pi_t = math.Vec3
+-- case
+-- indexing
+xs = [1, 2, 3]
+a = xs["a"]
+-- case
+t = (1, 2)
+b = t[0]
+-- case
+n = 5
+c = n[0]
+-- case
+v = [1, 2][0..1]
+-- case
+p = alloc int, 3
+d = p[0]
+-- case
+s = {1, 2}
+e = s[0]
+-- case
+-- generic tasks as values
+task idt<T>(x: T) -> T => x
+f = idt
+g: task(int) -> int = idt
+-- case
+-- vector operators
+v = u8x16(1)
+w = -v
+x = ~f32x4(1)
+-- case
+-- unary on inferred values
+task neg(x) => -x
+a = neg("s")
+-- case
+-- mixing integer types
+a: i32 = 1
+b: u64 = 2
+c = a + b
+d: u32 = 3
+e: i64 = 4
+f = d * e + c
+-- case
+-- downcasts
+object A
+    n: int = 0
+end
+object B from A
+end
+a: A = B()
+b = a as B
+-- case
+-- address of a narrowed or captured variable
+o: int? = 4
+when o != empty
+    unsafe
+        r = address o
+    end
+end
+x = 3
+f = () => x + 1
+unsafe
+    p = address x
+end
+-- case
+-- choices without data must be called
+choices C
+    A(n: int)
+    B
+end
+k = C.A
+-- case
+-- members of values without a known type
+task f(x)
+    show x.len
+    show x.size()
+end
+-- case
+-- private module members
+use json
+x = json._hex
+y = json._quote("a")
+-- case
+-- slices and odd indexes
+task arr() -> [3]int => [1, 2, 3]
+s = arr()[0..1]
+xs = [1, 2]
+k = xs[1.5]
+-- case
+-- comparing tasks
+task f() -> int => 1
+task g() -> int => 1
+b = f == g
+h = [f]
+c = h[0] != g
+-- case
+-- vector indexes
+v = f32x4(1, 2, 3, 4)
+a = v[1.5]
+b = v.with(7, 1.0)
+-- case
+-- members and calls on values whose type is not known yet
+xs = []
+n = xs[0].size
+m = xs[0].grow()

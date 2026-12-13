@@ -391,6 +391,13 @@ class Checker:
                                 bi.subs.append(info)
 
     # ================================================================ type resolution
+    def std_hint(self, name):
+        """If `name` is defined in a standard-library module that is not imported, say so."""
+        mod = getattr(self, "std_index", {}).get(name)
+        if mod is None or mod == self.module.name or any(m.name == mod for m in self.module.imports):
+            return None
+        return f"`{name}` is in the `{mod}` module; add `use {mod}` at the top of the file"
+
     def cur_subst(self):
         """Type parameters visible in the task being checked (lambdas see their parents')."""
         out = {}
@@ -462,6 +469,7 @@ class Checker:
             hint = {"string": "str", "String": "str", "boolean": "bool", "Bool": "bool", "Int": "int",
                     "integer": "int", "double": "float", "Float": "float", "long": "int", "number": "float"}
             help = f"did you mean `{hint.get(te.name) or sugg}`?" if (hint.get(te.name) or sugg) else None
+            help = self.std_hint(te.name) or help
             self.error(f"unknown type `{te.name}`", te.span, help=help)
             return ERR
         if isinstance(te, A.TList):
@@ -2352,6 +2360,7 @@ class Checker:
             help = "Mica uses `empty` for missing values"
         elif e.name in ("this", "self"):
             help = "inside tasks of an object, the current instance is `me`"
+        help = self.std_hint(e.name) or help
         self.error(f"unknown name `{e.name}`", e.span, help=help)
         return ERR
 
@@ -3404,6 +3413,7 @@ class Checker:
                 help = 'to read input, use `ask "Question?" into variable`'
             elif name in ("range",):
                 help = "use `loop i from 1 to 10` or a range literal `1..10`"
+            help = self.std_hint(name) or help
             self.error(f"unknown task `{name}`", c.span, help=help)
             for a in e.args:
                 self.check_expr(a.value)

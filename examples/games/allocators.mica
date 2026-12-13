@@ -1,0 +1,72 @@
+-- Allocator demo: per-frame scratch memory with an Arena and recycled particles
+-- with a Pool, compared against ordinary reference-counted objects.
+use memory
+use math
+
+shape Particle
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    life: f32
+end
+
+object ParticleObj
+    x: f32 = 0.0
+    y: f32 = 0.0
+    vx: f32 = 1.0
+    vy: f32 = 1.0
+    life: f32 = 1.0
+end
+
+fixed FRAMES = 300
+fixed PER_FRAME = 5000
+
+-- 1) Reference-counted objects: allocated and freed automatically.
+t0 = clock()
+live = 0
+loop FRAMES times
+    batch: [ParticleObj] = []
+    loop PER_FRAME times
+        batch.push(ParticleObj())
+    end
+    live += batch.len
+end
+t_rc = clock() - t0
+
+-- 2) Arena: one bump allocation per particle, everything released with reset().
+arena = Arena(PER_FRAME * sizeof(Particle) + 64)
+t0 = clock()
+checksum = 0.0
+loop f from 0 until FRAMES
+    arena.reset()
+    loop i from 0 until PER_FRAME
+        p = arena.alloc(sizeof(Particle), 8)
+        unsafe
+            pp = p as *Particle
+            value pp = Particle(i as f32, f as f32, 1.0, -1.0, 1.0)
+            checksum += (value pp).x as float
+        end
+    end
+end
+t_arena = clock() - t0
+
+-- 3) Pool: fixed-size blocks recycled through a free list.
+pool = Pool(sizeof(Particle), PER_FRAME)
+t0 = clock()
+loop FRAMES times
+    held: [rawptr] = []
+    held.reserve(PER_FRAME)
+    loop PER_FRAME times
+        held.push(pool.alloc())
+    end
+    each p in held
+        pool.free(p)
+    end
+end
+t_pool = clock() - t0
+
+show "objects allocated per run: ${FRAMES * PER_FRAME}"
+show "reference counted: ${round(t_rc * 1000.0)} ms"
+show "arena:             ${round(t_arena * 1000.0)} ms (peak ${arena.peak} bytes, checksum $checksum)"
+show "pool:              ${round(t_pool * 1000.0)} ms (blocks in use after run: ${pool.in_use})"

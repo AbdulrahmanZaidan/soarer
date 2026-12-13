@@ -1,0 +1,150 @@
+-- gl: an OpenGL window (via SDL2) and the OpenGL 2.1 functions used by the demos.
+-- Mica lists can be handed straight to the GPU driver: `verts.data()` (in `unsafe`)
+-- gives the address of the list's contiguous storage.
+use math
+
+foreign "SDL2"
+    task SDL_Init(flags: u32) -> i32
+    task SDL_GetError() -> cstr
+    task SDL_GL_SetAttribute(attr: i32, val: i32) -> i32
+    task SDL_CreateWindow(title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32) -> rawptr
+    task SDL_DestroyWindow(w: rawptr)
+    task SDL_GL_CreateContext(w: rawptr) -> rawptr
+    task SDL_GL_DeleteContext(c: rawptr)
+    task SDL_GL_SwapWindow(w: rawptr)
+    task SDL_GL_SetSwapInterval(n: i32) -> i32
+    task SDL_GL_GetDrawableSize(w: rawptr, x: rawptr, y: rawptr)
+    task SDL_PollEvent(ev: rawptr) -> i32
+    task SDL_Quit()
+end
+
+foreign "OpenGL"
+    task glClearColor(r: f32, g: f32, b: f32, a: f32)
+    task glClear(mask: u32)
+    task glViewport(x: i32, y: i32, w: i32, h: i32)
+    task glEnable(cap: u32)
+    task glDisable(cap: u32)
+    task glMatrixMode(mode: u32)
+    task glLoadMatrixd(m: rawptr)
+    task glEnableClientState(cap: u32)
+    task glDisableClientState(cap: u32)
+    task glVertexPointer(size: i32, kind: u32, stride: i32, data: rawptr)
+    task glColorPointer(size: i32, kind: u32, stride: i32, data: rawptr)
+    task glDrawArrays(mode: u32, first: i32, count: i32)
+    task glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, data: rawptr)
+    task glGetString(name: u32) -> cstr
+    task glGetError() -> u32
+    task glFinish()
+end
+
+fixed GL_COLOR_BUFFER_BIT: u32 = 16384
+fixed GL_DEPTH_BUFFER_BIT: u32 = 256
+fixed GL_DEPTH_TEST: u32 = 2929
+fixed GL_CULL_FACE: u32 = 2884
+fixed GL_PROJECTION: u32 = 5889
+fixed GL_MODELVIEW: u32 = 5888
+fixed GL_VERTEX_ARRAY: u32 = 32884
+fixed GL_COLOR_ARRAY: u32 = 32886
+fixed GL_FLOAT: u32 = 5126
+fixed GL_TRIANGLES: u32 = 4
+fixed GL_RGBA: u32 = 6408
+fixed GL_UNSIGNED_BYTE: u32 = 5121
+fixed GL_RENDERER: u32 = 7937
+fixed GL_VERSION: u32 = 7938
+
+foreign
+    @cname("mica_str_from_cstr") task _gl_str(s: cstr) -> str
+end
+
+object GLWindow
+    width: int
+    height: int
+    _win: rawptr
+    _ctx: rawptr
+    _open: bool = true
+    _frame: int = 0
+    _limit: int = 0
+
+    task init(title: str, w: int, h: int)
+        width = w
+        height = h
+        when SDL_Init(32) != 0
+            fail "could not start SDL video"
+        end
+        SDL_GL_SetAttribute(17, 2)  -- SDL_GL_CONTEXT_MAJOR_VERSION
+        SDL_GL_SetAttribute(18, 1)  -- SDL_GL_CONTEXT_MINOR_VERSION
+        SDL_GL_SetAttribute(5, 1)   -- SDL_GL_DOUBLEBUFFER
+        SDL_GL_SetAttribute(6, 24)  -- SDL_GL_DEPTH_SIZE
+        _win = SDL_CreateWindow(title, 805240832, 805240832, w as i32, h as i32, 6)  -- SHOWN | OPENGL
+        when _win == empty
+            unsafe
+                fail "could not open an OpenGL window: " + _gl_str(SDL_GetError())
+            end
+        end
+        _ctx = SDL_GL_CreateContext(_win)
+        when _ctx == empty
+            unsafe
+                fail "could not create an OpenGL context: " + _gl_str(SDL_GetError())
+            end
+        end
+        SDL_GL_SetSwapInterval(1)
+        lim = env("MICA_FRAMES")
+        when lim != empty
+            _limit = lim.toInt()
+        end
+    end
+
+    task renderer() -> str
+        unsafe
+            give _gl_str(glGetString(GL_RENDERER)) + " / OpenGL " + _gl_str(glGetString(GL_VERSION))
+        end
+    end
+
+    task drawable_size() -> (int, int)
+        x: i32 = 0
+        y: i32 = 0
+        SDL_GL_GetDrawableSize(_win, address x, address y)
+        give (x as int, y as int)
+    end
+
+    task is_open() -> bool => _open
+    task poll()
+        ev: [64]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        loop while _poll(ev) != 0
+            kind = (ev[0] as int) | ((ev[1] as int) << 8)
+            when kind == 256
+                _open = false
+            otherwise when kind == 768 and ev[16] == 41
+                _open = false  -- Escape
+            end
+        end
+    end
+    task _poll(ref ev: [64]u8) -> i32
+        unsafe
+            give SDL_PollEvent(ev.data())
+        end
+    end
+
+    task swap()
+        _frame += 1
+        when _limit > 0 and _frame >= _limit
+            _open = false
+        end
+        SDL_GL_SwapWindow(_win)
+    end
+
+    task drop()
+        SDL_GL_DeleteContext(_ctx)
+        SDL_DestroyWindow(_win)
+        SDL_Quit()
+    end
+end
+
+-- Load a Mica matrix (column-major f64) into the current OpenGL matrix.
+task gl_load_matrix(mode: u32, m: Mat4)
+    glMatrixMode(mode)
+    copy = m
+    unsafe
+        glLoadMatrixd(copy.m.data())
+    end
+end

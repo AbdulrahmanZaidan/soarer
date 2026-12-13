@@ -120,11 +120,32 @@ class Program:
         return mi
 
 
+_STD_INDEX = None
+
+
+def std_index():
+    """Map of public names defined by standard-library modules -> module name."""
+    global _STD_INDEX
+    if _STD_INDEX is None:
+        import re
+        idx = {}
+        pat = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:task|object|shape|choices|trait|fixed|alias)\s+([A-Za-z]\w*)",
+                         re.M)
+        for f in sorted(os.listdir(STDLIB)):
+            if f.endswith(".mica") and f != "prelude.mica":
+                with open(os.path.join(STDLIB, f), encoding="utf-8") as fh:
+                    for name in pat.findall(fh.read()):
+                        idx.setdefault(name, f[:-5])
+        _STD_INDEX = idx
+    return _STD_INDEX
+
+
 def frontend(path, reporter, text=None, debug=True, target_os=None):
     prog = Program(reporter)
     order = prog.load(path, text)
     reporter.check()
     ch = Checker(reporter, target_os=target_os or host_os(), debug=debug)
+    ch.std_index = std_index()
     ch.check_program(order)
     return prog, ch
 

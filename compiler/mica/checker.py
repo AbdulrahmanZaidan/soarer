@@ -194,6 +194,12 @@ class Checker:
             return None
         if self.try_unify(src, dst):
             return []
+        if isinstance(src, TypeVar) and src.kind in ("int", "float") and isinstance(dst, UnionT):
+            # a number literal stored into a union picks the first numeric option that fits
+            for o in dst.options:
+                if self.try_unify(src, o):
+                    return [("union", dst)]
+            return None
         if isinstance(src, TypeVar) or isinstance(dst, TypeVar):
             return None
         if isinstance(src, Prim) and isinstance(dst, Prim) and self.widens(src, dst):
@@ -2305,7 +2311,8 @@ class Checker:
                     e.ref = ("enum", r, i)
                     return r
         if e.name in BUILTIN_FUNCS:
-            self.error(f"built-in `{e.name}` can only be called, e.g. `{e.name}(x)`", e.span)
+            self.error(f"built-in `{e.name}` can only be called, e.g. `{e.name}(x)`", e.span,
+                       help=f"for limits use `{e.name}.min` / `{e.name}.max`" if e.name in PRIM_NAMES else None)
             return ERR
         help = self.suggest(e.name)
         if e.name in ("true", "True", "TRUE"):
@@ -3106,6 +3113,26 @@ class Checker:
     # ---------------------------------------------------------------- members
     def ex_Member(self, e, exp):
         obj = e.obj
+        # numeric limits: int.max, u8.min, float.max, f32.epsilon ...
+        if isinstance(obj, A.Name) and obj.name in PRIM_NAMES and self.scope.lookup(obj.name) is None:
+            pt = PRIM_NAMES[obj.name]
+            if isinstance(pt, Prim) and (pt.is_int or pt.is_float) and pt is not BOOL and pt is not CHAR:
+                import sys as _sys
+                if pt.is_float:
+                    big = _sys.float_info.max if pt.bits == 64 else 3.4028234663852886e38
+                    eps = _sys.float_info.epsilon if pt.bits == 64 else 1.1920928955078125e-07
+                    table = {"max": big, "min": -big, "epsilon": eps, "infinity": float("inf"),
+                             "nan": float("nan")}
+                else:
+                    lo, hi = int_range(pt)
+                    table = {"min": lo, "max": hi, "bits": pt.bits}
+                if e.name in table:
+                    e.mkind = "const"
+                    e.cval = table[e.name]
+                    return INT if e.name == "bits" else pt
+                self.error(f"`{obj.name}` has no constant `{e.name}`", e.span,
+                           help="available: " + ", ".join(f"`{obj.name}.{k}`" for k in table))
+                return ERR
         # module member / enum choice / static access
         if isinstance(obj, A.Name) and self.scope.lookup(obj.name) is None and not self.me_field(obj.name):
             sym = self.lookup_symbol(obj.name)
@@ -3515,7 +3542,7 @@ class Checker:
             if named_seen:
                 self.error("positional arguments must come before named arguments", a.span)
                 return None
-            while pos < len(params) and slots[pos] is not None:
+            while pos < len(params) and slots[pos] is not None and not params[pos].variadic:
                 pos += 1
             if pos < len(params) and params[pos].variadic:
                 if slots[pos] is None:

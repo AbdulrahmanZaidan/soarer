@@ -249,8 +249,6 @@ class Lexer:
     def lex_string(self, start, raw, space):
         t = self.text
         n = len(t)
-        if raw:
-            self.i += 1  # skip r
         triple = t.startswith('"""', self.i)
         self.i += 3 if triple else 1
         parts: list = []
@@ -349,8 +347,6 @@ def _dedent_parts(parts):
     lines = text.split("\n")
     indents = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
     ind = min(indents) if indents else 0
-    if ind == 0:
-        return parts
     out = []
     for p in parts:
         if isinstance(p, str):
@@ -365,7 +361,7 @@ def _dedent_parts(parts):
         tail = out[-1]
         k = tail.rfind("\n")
         if k >= 0 and tail[k + 1:].strip() == "":
-            out[-1] = tail[:k + 1]
+            out[-1] = tail[:k]  # closing quotes on their own line add no newline (as in Swift)
     return out
 
 

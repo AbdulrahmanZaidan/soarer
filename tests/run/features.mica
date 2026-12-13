@@ -1,0 +1,139 @@
+-- sized numbers and casts
+a: u8 = 250
+b: i16 = -300
+c: f32 = 1.5
+show a, b, c
+show (a as int) + 10, b as i8, 3.99 as int, -1 as u8
+show 7 / 2, 7.0 / 2.0, 7 % 3, 2 ** 10, 1 << 4, 0xFF & 0x0F, 5 ^ 3
+big: i64 = 9_000_000_000
+show big, int.max, i8.min
+ch: char = 'A'
+show ch, ch as int, (66 as char)
+
+-- unions and aliases
+alias Id = int
+uid: Id = 42
+show uid
+v: int | str = 5
+show v
+v = "five"
+when v is str
+    show "string: $v"
+end
+match v
+    s: str => show "matched str " + s
+    n: int => show "matched int"
+end
+
+-- default and named arguments, variadics
+task greet(name: str, greeting: str = "Hello", punct: str = "!") -> str
+    give "$greeting, $name$punct"
+end
+show greet("Ann"), greet("Bo", punct: "?"), greet(greeting: "Hi", name: "Cy")
+
+task sum_all(nums: int...) -> int
+    total = 0
+    each n in nums
+        total += n
+    end
+    give total
+end
+show sum_all(1, 2, 3, 4), sum_all()
+
+-- nested tasks and recursion
+task outer(n: int) -> int
+    task helper(k: int) -> int
+        give k * 2
+    end
+    give helper(n) + 1
+end
+show outer(20)
+
+task fact(n: int) -> int => when n <= 1 => 1 otherwise n * fact(n - 1)
+show fact(10)
+
+-- stop and skip
+found = -1
+loop i from 0 to 100
+    when i % 2 == 0
+        skip
+    end
+    when i * i > 50
+        found = i
+        stop
+    end
+end
+show found
+
+loop i from 10 to 1 by -3
+    show i
+end
+
+-- match with guards and multiple patterns
+task classify(n: int) -> str
+    give match n
+        0 => "zero"
+        1, 2, 3 => "small"
+        x when x < 0 => "negative"
+        default => "large"
+    end
+end
+show classify(0), classify(2), classify(-5), classify(99)
+
+-- optional chaining with ??
+task find(xs: [str], target: str) -> int?
+    each i, x in xs
+        when x == target
+            give i
+        end
+    end
+    give empty
+end
+names = ["a", "b", "c"]
+show find(names, "c") ?? -1, find(names, "z") ?? -1
+idx = find(names, "b")
+when idx == empty
+    show "missing"
+otherwise
+    show "found at $idx"
+end
+
+-- guard narrowing
+task first_char(s: str?) -> str
+    when s is empty
+        give "?"
+    end
+    give s.upper()
+end
+show first_char("hey"), first_char(empty)
+
+-- string features
+s = "Mica"
+show s.len, s[0], s.contains("ic"), s.startsWith("Mi")
+show "a,b,,c".split(","), "x".repeat(3), "abc".reverse()
+multi = """
+    line one
+    line two
+    """
+show multi
+show r"raw \n stays"
+show "tab\tquote\" done"
+show str(3.5) + str(true) + str([1, 2])
+
+-- tuples in lists and each destructuring
+pairs = [(1, "a"), (2, "b")]
+each p in pairs
+    n, l = p
+    show "$n$l"
+end
+
+-- maps with list values
+groups: {str: [int]} = {}
+groups["odd"] = []
+groups["odd"].push(1)
+groups["odd"].push(3)
+show groups
+
+-- bool logic
+t = true
+show t and not false, t or false, not t

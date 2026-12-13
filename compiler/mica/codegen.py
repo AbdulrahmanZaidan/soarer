@@ -972,13 +972,32 @@ class CodeGen:
             n = len(v.encode("utf-8"))
             self.rt("mica_print_cstr", "void", ["ptr", "i64"], [self.cstr(v), str(n)])
             return
-        sb = self.alloca("{ ptr, i64, i64 }")
-        self.rt("mica_sb_init", "void", ["ptr"], [sb])
+        parts = []
         for i, a in enumerate(s.args):
             if i:
-                self.rt("mica_sb_cstr", "void", ["ptr", "ptr", "i64"], [sb, self.cstr(" "), "1"])
-            self.append_expr(sb, a)
+                parts.append(" ")
+            parts.append(a)
+        sb = self.build_string(parts)
         self.rt("mica_sb_println", "void", ["ptr"], [sb])
+
+    def build_string(self, parts):
+        """Evaluate every part first (any of them may fail), then format into a builder."""
+        vals = []
+        for p in parts:
+            if isinstance(p, str):
+                vals.append(p)
+            elif isinstance(p, A.StrLit):
+                vals.append(p.value)
+            else:
+                vals.append((self.ty(p), self.gen_borrow(p)))
+        sb = self.alloca("{ ptr, i64, i64 }")
+        self.rt("mica_sb_init", "void", ["ptr"], [sb])
+        for v in vals:
+            if isinstance(v, str):
+                self.sbc(sb, v)
+            else:
+                self.append_value(sb, v[0], v[1])
+        return sb
 
     def append_expr(self, sb, e, quoted=False):
         if isinstance(e, A.StrLit) and not quoted:
@@ -1968,15 +1987,7 @@ class CodeGen:
         return self.const_str(e.value)
 
     def g_Interp(self, e):
-        sb = self.alloca("{ ptr, i64, i64 }")
-        self.rt("mica_sb_init", "void", ["ptr"], [sb])
-        for p in e.parts:
-            if isinstance(p, str):
-                if p:
-                    n = len(p.encode("utf-8"))
-                    self.rt("mica_sb_cstr", "void", ["ptr", "ptr", "i64"], [sb, self.cstr(p), str(n)])
-            else:
-                self.append_expr(sb, p)
+        sb = self.build_string(e.parts)
         return self.rt("mica_sb_finish", "ptr", ["ptr"], [sb])
 
     def g_EmptyLit(self, e):
@@ -3059,6 +3070,13 @@ class CodeGen:
             return self.gen_prop(e.obj, e.prop)
         if k == "enum":
             return self.enum_const(e.etype, e.vindex)
+        if k == "const":
+            if isinstance(e.cval, float):
+                import math
+                if math.isinf(e.cval) or math.isnan(e.cval):
+                    bits = struct.unpack("<Q", struct.pack("<d", e.cval))[0]
+                    return "0x%016X" % bits
+            return self.const_value(e.cval, t)
         if k == "gvar":
             v = self.load(self.lt(t), self.global_name(e.var))
             self.retain(t, v)
@@ -3572,9 +3590,7 @@ class CodeGen:
 
     # ---------------------------------------------------------------- to-string
     def to_str(self, e):
-        sb = self.alloca("{ ptr, i64, i64 }")
-        self.rt("mica_sb_init", "void", ["ptr"], [sb])
-        self.append_expr(sb, e)
+        sb = self.build_string([e])
         return self.rt("mica_sb_finish", "ptr", ["ptr"], [sb])
 
     def append_value(self, sb, t, v, quoted=False):

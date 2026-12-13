@@ -429,6 +429,8 @@ class Parser:
             default = None
             if self.accept(":"):
                 ty = self.parse_type()
+                if self.accept("..."):  # `nums: int...` is the same as `...nums: int`
+                    variadic = True
             if self.accept("="):
                 default = self.parse_expr()
             params.append(A.Param(st.to(self.toks[self.p - 1].span), name.text, ty, default, is_ref, variadic))

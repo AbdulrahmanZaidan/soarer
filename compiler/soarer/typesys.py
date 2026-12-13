@@ -9,6 +9,7 @@ word is an atomic reference count.
 from __future__ import annotations
 
 import itertools
+import re
 
 
 class Type:
@@ -91,6 +92,42 @@ PRIM_NAMES = {
     "f32": F32, "f64": FLOAT, "float": FLOAT,
     "bool": BOOL, "char": CHAR, "void": VOID, "cstr": CSTR,
 }
+
+
+class VecT(Type):
+    """A SIMD vector: `n` lanes of a number type, e.g. f32x4, held in one machine register.
+    At most 128 bits, the width SSE2 and NEON share, so every target runs them natively
+    and their 16-byte alignment matches what malloc returns."""
+
+    def __init__(self, elem, n):
+        self.elem, self.n = elem, n
+
+    def key(self):
+        return ("vec", self.elem.name, self.n)
+
+    def __str__(self):
+        return f"{_VEC_ELEM_NAME.get(self.elem.name, self.elem.name)}x{self.n}"
+
+
+_VEC_ELEM_NAME = {"int": "i64", "float": "f64"}
+_VEC_RE = re.compile(r"^(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64)x(2|4|8|16)$")
+
+
+def vec_type(name):
+    """The vector type named `name` (f32x4, i32x4, u8x16 ...), or None."""
+    m = _VEC_RE.match(name)
+    if not m:
+        return None
+    elem = PRIM_NAMES[m.group(1)]
+    n = int(m.group(2))
+    if elem.bits * n > 128:
+        return None
+    return VecT(elem, n)
+
+
+def vec_name_too_wide(name):
+    m = _VEC_RE.match(name)
+    return bool(m) and PRIM_NAMES[m.group(1)].bits * int(m.group(2)) > 128
 
 
 class StrT(Type):
@@ -532,6 +569,8 @@ def zonk(t):
         return SetT(zonk(t.elem))
     if isinstance(t, ArrayT):
         return ArrayT(zonk(t.elem), t.n)
+    if isinstance(t, VecT):
+        return t
     if isinstance(t, TupleT):
         return TupleT([zonk(e) for e in t.elems])
     if isinstance(t, OptT):

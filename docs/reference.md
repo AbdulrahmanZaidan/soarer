@@ -57,6 +57,7 @@ String interpolation inserts `$name` or `${expression}` and converts the value w
 | `str` | immutable UTF-8 text, reference counted |
 | `[T]` | growable list |
 | `[N]T` | fixed-size array stored inline |
+| `f32x4 f64x2 i32x4 u8x16` ... | SIMD vector: lanes of one number type in a 128-bit register ([below](#simd-vectors)) |
 | `{K: V}` | hash map |
 | `{T}` | hash set |
 | `(A, B)` | tuple |
@@ -82,6 +83,46 @@ show b, c, int.max, 7 / 2, 7.0 / 2.0, 2 ** 10
 ```
 
 Aliases name a type: `alias Id = int`.
+
+### SIMD vectors
+
+A vector type is a number type, `x`, and a lane count, with 128 bits in total:
+`f32x4`, `f64x2`, `i8x16`, `i16x8`, `i32x4`, `i64x2`, `u8x16`, `u16x8`, `u32x4`, `u64x2`
+(and the 64-bit `f32x2`, `i32x2`, `i16x4`, `u8x8` ...). A vector is a plain value like a
+number: it lives in a register, costs no allocation, and can be stored in variables,
+fields, lists and maps. Arithmetic works on all lanes at once and compiles to one SSE or
+NEON instruction.
+
+```soarer
+a = f32x4(1.0, 2.0, 3.0, 4.0)
+b = f32x4(0.5)                        -- one value: every lane
+show a + b, a * 2.0, -a               -- lane by lane; a plain number is used in every lane
+show a.sum(), a.dot(a), a.max()       -- across the lanes
+show a.sqrt(), a.min(b), a.fma(b, a)  -- fma: a * b + a with one rounding
+c = a.with(0, 9.0)                    -- copy with one lane changed
+c[3] = -1.0                           -- or change a lane of a variable
+show c, c[3], c.abs(), a == c
+
+xs: [f32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+v = f32x4.load(xs, 2)                 -- xs[2], xs[3], xs[4], xs[5]
+(v * 10.0).store(xs, 0)
+show xs
+```
+
+Operators: `+ - *` on every vector, `/` on float vectors, `& | ^ ~` on integer vectors,
+unary `-` on signed and float vectors, and `==`/`!=`, which compare the whole vector.
+Integer lanes wrap around on overflow, like the hardware instructions, in every build
+mode. Methods: `sum min max dot` (across the lanes), `min(w) max(w) clamp(lo, hi) abs`
+(lane by lane), `sqrt floor ceil round fma(b, c)` (float vectors), `with(i, x)`,
+`store(list, i)` and `lanes()` (a list of the lanes); `T.load(list, i)` reads `lanes`
+values starting at `i`. Lane indices and loads/stores are bounds-checked in every
+build mode.
+
+Why at most 128 bits: SSE2 and NEON, the baseline of every 64-bit x86 and ARM processor,
+have 128-bit registers, so these types run natively everywhere. Their 16-byte
+alignment is also what `malloc` guarantees, so a vector in a list or an object is always
+aligned. For wider data, use two vectors. LLVM also vectorizes plain loops on its own;
+vector types are for when you want that guaranteed.
 
 ### Optionals and unions
 

@@ -19,6 +19,7 @@ Last updated: 2026-12-13.
 | Shapes, operator overloading, `text()` | Documented | |
 | Tasks on `choices` types | Documented | `tests/run/choices_tasks.soar` |
 | Structural `==` for lists, maps, sets, tuples, shapes, choices | Documented | |
+| SIMD vector types (`f32x4`, `i32x4`, `u8x16`, ... up to 128 bits) | Verified | LLVM vectors (NEON `fmul.4s`/`fmla.4s` confirmed in output); lane-wise ops, reductions, loads/stores, lane access; `tests/run/simd.soar`, 4 `tests/fail/simd_*`; stress test vs a Python model (500k random ops, exact); DWARF vector types in lldb. Not tested on x86 (no machine here) |
 | Reference cycles: `Weak<T>`, cycle warning, leak report by type | Documented | `tests/run/weak_refs.soar`; tool tests check 0 leaks and the cycle report |
 | Crash handler (stack overflow, bad memory access) | Documented | `tests/panic/stack_overflow.soar` |
 | Choices with payloads, exhaustive match | Documented | |
@@ -94,6 +95,7 @@ Last updated: 2026-12-13.
 | Allocator demo | Verified | |
 | Large-entity benchmark | Verified | 1M entities, `benchmarks/RESULTS.md` |
 | GPU interop | Verified | OpenGL with zero-copy upload and read-back |
+| GPU particles demo (SIMD simulation, GPU draw) | Verified | `examples/games/gpu_particles.soar`: SIMD result equals scalar exactly; lit pixels counted from GPU read-back; in tool tests |
 
 ## Documentation and project
 

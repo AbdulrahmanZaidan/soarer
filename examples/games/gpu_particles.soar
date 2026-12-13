@@ -1,0 +1,179 @@
+-- GPU particles: a fountain of particles simulated with SIMD vectors and drawn by OpenGL.
+--
+-- Each particle's position is one f32x4 (x, y, z, 1) stored in a plain [f32] list. That
+-- list is in the layout OpenGL reads, so the driver draws straight from it with no copy.
+-- One frame updates all particles with 128-bit vector arithmetic. When SOARER_FRAMES is
+-- set (headless runs and tests), the program also runs the same simulation with scalar
+-- code, checks that both give exactly the same positions, times both, and reads the frame
+-- back from the GPU to count lit pixels.
+use gl
+use math
+
+fixed GRAVITY: f32 = -9.8
+fixed BOUNCE: f32 = 0.6
+
+task spawn_velocity(i: int, frame: int) -> (f32, f32, f32)
+    -- a small hash of the particle and frame number, so both versions spawn alike
+    h = (i * 2654435761 + frame * 40503 + 12345) % 2147483648
+    a = (h % 6283) as f32 / 1000.0
+    s = 0.4 + ((h / 6283) % 1000) as f32 / 2500.0
+    up = 4.0 + ((h / 6283000) % 1000) as f32 / 400.0
+    give (math.cos(a as float) as f32 * s, up, math.sin(a as float) as f32 * s)
+end
+
+task reset(pos: [f32], vel: [f32], n: int)
+    pos.resize(n * 4, 0.0)
+    vel.resize(n * 4, 0.0)
+    loop i from 0 until n
+        vx, vy, vz = spawn_velocity(i, 0 - i % 97)
+        o = i * 4
+        pos[o + 1] = -1.0
+        pos[o + 3] = 1.0
+        vel[o] = vx
+        vel[o + 1] = vy * ((i % 89) as f32 / 89.0)
+        vel[o + 2] = vz
+    end
+end
+
+-- vector version: one f32x4 per particle
+task step_simd(pos: [f32], vel: [f32], n: int, dt: f32, frame: int)
+    g = f32x4(0.0, GRAVITY * dt, 0.0, 0.0)
+    dtv = f32x4(dt, dt, dt, 0.0)  -- w stays 1
+    loop i from 0 until n
+        o = i * 4
+        v = f32x4.load(vel, o) + g
+        p = f32x4.load(pos, o) + v * dtv
+        when p[1] < -1.0
+            p[1] = -2.0 - p[1]
+            v = v * f32x4(0.9, 0.0 - BOUNCE, 0.9, 0.0)
+            when v[1] < 0.5
+                vx, vy, vz = spawn_velocity(i, frame)
+                v = f32x4(vx, vy, vz, 0.0)
+                p = f32x4(0.0, -1.0, 0.0, 1.0)
+            end
+        end
+        p.store(pos, o)
+        v.store(vel, o)
+    end
+end
+
+-- scalar version of exactly the same arithmetic, for checking and timing
+task step_scalar(pos: [f32], vel: [f32], n: int, dt: f32, frame: int)
+    loop i from 0 until n
+        o = i * 4
+        vx = vel[o] + 0.0
+        vy = vel[o + 1] + GRAVITY * dt
+        vz = vel[o + 2] + 0.0
+        px = pos[o] + vx * dt
+        py = pos[o + 1] + vy * dt
+        pz = pos[o + 2] + vz * dt
+        when py < -1.0
+            py = -2.0 - py
+            vx = vx * 0.9
+            vy = vy * (0.0 - BOUNCE)
+            vz = vz * 0.9
+            when vy < 0.5
+                vx, vy, vz = spawn_velocity(i, frame)
+                px = 0.0
+                py = -1.0
+                pz = 0.0
+            end
+        end
+        pos[o] = px
+        pos[o + 1] = py
+        pos[o + 2] = pz
+        vel[o] = vx
+        vel[o + 1] = vy
+        vel[o + 2] = vz
+    end
+end
+
+count_env = env("PARTICLES")
+n = when count_env != empty => count_env.toInt() otherwise 100000
+dt: f32 = 1.0 / 60.0
+headless = env("SOARER_FRAMES") != empty
+
+pos: [f32] = []
+vel: [f32] = []
+reset(pos, vel, n)
+
+when headless
+    -- the check: both versions, same start, 120 steps
+    p2 = pos.copy()
+    v2 = vel.copy()
+    t0 = clock()
+    loop f from 1 to 120
+        step_simd(pos, vel, n, dt, f)
+    end
+    t1 = clock()
+    loop f from 1 to 120
+        step_scalar(p2, v2, n, dt, f)
+    end
+    t2 = clock()
+    same = pos == p2 and vel == v2
+    show "particles: $n, 120 steps"
+    show "simd matches scalar: ${when same => "yes" otherwise "no"}"
+    show "ms per step: simd ${((t1 - t0) * 1000.0 / 120.0) as f32}, scalar ${((t2 - t1) * 1000.0 / 120.0) as f32}"
+end
+
+colors: [u8] = []
+loop i from 0 until n
+    colors.push((180 + i % 70) as u8)
+    colors.push((120 + i % 100) as u8)
+    colors.push(60)
+    colors.push(160)
+end
+
+win = GLWindow("Soarer GPU particles", 800, 600)
+show "GPU: ${win.renderer()}"
+frame = 120
+t = 0.0
+lit = 0
+loop while win.is_open()
+    win.poll()
+    frame += 1
+    t += 1.0 / 60.0
+    step_simd(pos, vel, n, dt, frame)
+    w, h = win.drawable_size()
+    glViewport(0, 0, w as i32, h as i32)
+    glClearColor(0.02, 0.02, 0.05, 1.0)
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glDisable(GL_DEPTH_TEST)
+    glEnable(GL_BLEND)
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE)  -- additive: dense spots glow
+    gl_load_matrix(GL_PROJECTION, mat4_perspective(radians(50.0), w / (h as float), 0.1, 50.0))
+    eye = Vec3(math.sin(t * 0.3) * 6.0, 2.0, math.cos(t * 0.3) * 6.0)
+    gl_load_matrix(GL_MODELVIEW, mat4_look_at(eye, Vec3(0.0, 0.5, 0.0), Vec3(0.0, 1.0, 0.0)))
+    glPointSize(2.0)
+    glEnableClientState(GL_VERTEX_ARRAY)
+    glEnableClientState(GL_COLOR_ARRAY)
+    unsafe
+        glVertexPointer(4, GL_FLOAT, 0, pos.data())   -- the simulation's own list
+        glColorPointer(4, GL_UNSIGNED_BYTE, 0, colors.data())
+    end
+    glDrawArrays(GL_POINTS, 0, n as i32)
+    glDisableClientState(GL_COLOR_ARRAY)
+    glDisableClientState(GL_VERTEX_ARRAY)
+    glDisable(GL_BLEND)
+    when headless
+        -- read the whole frame back and count pixels brighter than the background
+        pixels: [u8] = []
+        pixels.resize(w * h * 4, 0)
+        glFinish()
+        unsafe
+            glReadPixels(0, 0, w as i32, h as i32, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data())
+        end
+        lit = 0
+        loop k from 0 until w * h
+            when pixels[k * 4] as int > 40
+                lit += 1
+            end
+        end
+    end
+    win.swap()
+end
+when headless
+    show "lit pixels in the last frame: $lit"
+    show "particles rendered: ${when lit > 500 => "yes" otherwise "no"}"
+end
+show "gl errors: ${glGetError()}"

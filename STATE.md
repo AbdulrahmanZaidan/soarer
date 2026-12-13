@@ -20,7 +20,7 @@ tests/tools/run_tools_tests.sh
 python3 tests/tools/check_docs.py
 ```
 
-Expected: 35 passed in both modes; "all tool tests passed"; all doc examples ok.
+Expected: 50 passed in both modes; "all tool tests passed"; all doc examples ok.
 
 ## Environment notes
 

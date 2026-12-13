@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .typesys import (
     BOOL, CHAR, CSTR, NEVER, VOID, ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT,
-    OptT, Prim, PtrT, RangeT, SetT, StrT, TupleT, TypeVar, UnionT, ViewT, resolve, zonk,
+    OptT, Prim, PtrT, RangeT, SetT, StrT, TupleT, TypeVar, UnionT, ViewT, VecT, resolve, zonk,
 )
 
 
@@ -39,6 +39,8 @@ class Layout:
             return "{ ptr, ptr }"
         if isinstance(t, ArrayT):
             return f"[{t.n} x {self.lt(t.elem)}]"
+        if isinstance(t, VecT):
+            return f"<{t.n} x {self.lt(t.elem)}>"
         if isinstance(t, TupleT):
             if not t.elems:
                 return "{}"
@@ -139,6 +141,9 @@ class Layout:
                 return 1, 1
             b = max(1, t.bits // 8)
             return b, b
+        if isinstance(t, VecT):
+            s = t.n * (t.elem.bits // 8)
+            return s, s
         lt = self.lt(t)
         if lt == "ptr":
             return 8, 8

@@ -1,0 +1,73 @@
+-- SIMD vectors: construction, lane-wise arithmetic, reductions, lanes, loads and stores,
+-- and vectors inside shapes, objects, lists, maps, optionals, arrays and closures.
+a = f32x4(1.0, 2.0, 3.0, 4.0)
+b = f32x4(0.5)
+show a + b
+show a * 2.0
+show 10.0 - a
+show -a
+show a.sum(), a.dot(a), a.min(), a.max()
+show a.sqrt()
+cw = a.with(2, 9.0)
+show cw, cw[2], a[0]
+cw[3] = -1.0
+show cw, cw.abs()
+show a.fma(b, a)
+show a.clamp(f32x4(1.5), f32x4(3.5))
+show a == f32x4(1.0, 2.0, 3.0, 4.0), a != a
+xs: [f32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+v = f32x4.load(xs, 4)
+show v
+(v * 10.0).store(xs, 0)
+show xs
+i = i32x4(1, -2, 3, -4)
+show i + 1, i * i, i & i32x4(1), i.abs(), i.sum(), i.min(), i.max(), ~i
+u = u8x16(250)
+show u + u8x16(10)
+show f64x2(1.5, 2.5).lanes()
+d = i64x2(5)
+show d, typeof(d)
+
+shape Particle
+    pos: f32x4
+    vel: f32x4
+end
+object Cloud
+    ps: [Particle] = []
+    center: f32x4 = f32x4(0.0)
+end
+task step(ps: [Particle], dt: f32)
+    loop i from 0 until ps.len
+        p = ps[i]
+        p.pos = p.pos + p.vel * dt
+        ps[i] = p
+    end
+end
+task centroid(c: Cloud) -> f32x4
+    s = f32x4(0.0)
+    each p in c.ps
+        s = s + p.pos
+    end
+    give s * (1.0 / c.ps.len as f32)
+end
+c = Cloud()
+loop k from 0 until 8
+    c.ps.push(Particle(f32x4(k as f32, 0.0, 0.0, 1.0), f32x4(1.0, 2.0, 0.0, 0.0)))
+end
+step(c.ps, 0.5)
+c.center = centroid(c)
+show c.center
+vs: [i32x4] = [i32x4(1), i32x4(2, 3, 4, 5)]
+vs.push(vs[0] + vs[1])
+show vs
+m: {str: f32x4} = {"up": f32x4(0.0, 1.0, 0.0, 0.0)}
+show m["up"]
+opt: f32x4? = empty
+show opt ?? f32x4(7.0)
+arr: [2]f64x2 = [f64x2(1.0, 2.0), f64x2(3.0, 4.0)]
+arr[1][0] = 30.0
+show arr[1]
+g = (v: f32x4) => v * v
+show g(f32x4(3.0))
+idx = 7 - 3
+show f32x4(1.0, 2.0, 3.0, 4.0)[idx - 1]

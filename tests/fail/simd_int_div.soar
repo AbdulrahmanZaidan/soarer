@@ -1,0 +1,2 @@
+-- expect-error: is not available on integer vectors
+v = i32x4(4) / i32x4(2)

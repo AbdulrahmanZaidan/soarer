@@ -141,6 +141,9 @@ pass "allocators"
 if [ -z "$SOARER_SKIP_GPU" ]; then
   unset SDL_VIDEODRIVER SDL_RENDER_DRIVER
   SOARER_FRAMES=5 "$SOARER" run examples/games/gpu_interop.soar | grep -q "cube rendered: yes"
+  SOARER_FRAMES=3 PARTICLES=20000 "$SOARER" run examples/games/gpu_particles.soar > "$TMP/particles.txt"
+  grep -q "simd matches scalar: yes" "$TMP/particles.txt"
+  grep -q "particles rendered: yes" "$TMP/particles.txt"
   pass "gpu interop"
 fi
 # documentation: every example compiles and runs; the website builds

@@ -17,7 +17,7 @@ from .symbols import AliasInfo, FnInst, ModuleInfo, ModuleRef, OverloadSet, Scop
 from .typesys import (
     BOOL, CHAR, CSTR, ERR, F32, FLOAT, I8, I16, I32, INT, NEVER, PRIM_NAMES, STR, U8, U16, U32, U64, VOID,
     ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT,
-    StrT, TupleT, TypeInfo, TypeVar, UnionT, ViewT, has_tvars, int_range, is_enum, is_float, is_int,
+    StrT, TupleT, TypeInfo, TypeVar, UnionT, ViewT, VecT, vec_type, vec_name_too_wide, has_tvars, int_range, is_enum, is_float, is_int,
     is_numeric, is_object, is_shape, is_trait, resolve, zonk,
 )
 
@@ -154,6 +154,8 @@ class Checker:
             return self.unify(a.k, b.k) and self.unify(a.v, b.v)
         if isinstance(a, ArrayT):
             return a.n == b.n and self.unify(a.elem, b.elem)
+        if isinstance(a, VecT):
+            return a.key() == b.key()
         if isinstance(a, TupleT):
             return len(a.elems) == len(b.elems) and all(self.unify(x, y) for x, y in zip(a.elems, b.elems))
         if isinstance(a, FuncT):
@@ -433,6 +435,14 @@ class Checker:
                     return subst[te.name]
                 if te.name in PRIM_NAMES and not te.args:
                     return PRIM_NAMES[te.name]
+                vt = vec_type(te.name) if not te.args else None
+                if vt is not None:
+                    return vt
+                if vec_name_too_wide(te.name):
+                    self.error(f"`{te.name}` is wider than 128 bits, the widest vector Soarer has", te.span,
+                               help="vectors are at most 128 bits (f32x4, f64x2, i32x4, u8x16 ...); "
+                                    "use two of them for wider data")
+                    return ERR
                 if te.name == "str":
                     return STR
                 builtin_generic = {"view": ViewT, "Future": FutureT, "Channel": ChannelT, "Generator": GenT,
@@ -1684,8 +1694,10 @@ class Checker:
                 self.error("strings are immutable; build a new string instead", t.span)
             elif k in ("slice_list", "slice_str", "slice_view"):
                 self.error("cannot assign to a slice", t.span)
-            elif k == "array" and not self.is_lvalue_base(t.obj):
-                self.error("cannot assign into a temporary array", t.span)
+            elif k in ("array", "vec") and not self.is_lvalue_base(t.obj):
+                self.error("cannot assign into a temporary array" if k == "array" else
+                           "cannot assign a lane of a temporary vector", t.span,
+                           help=None if k == "array" else "store the vector in a variable first, or use `.with(lane, x)`")
             elif k == "op":
                 ms = self.find_method(resolve(t.obj.ty), "op[]=")
                 if not ms:
@@ -1696,7 +1708,7 @@ class Checker:
                     decl, owner = ms[0]
                     t.set_fn = self.instantiate(decl, dict(owner.subst), owner) if not decl.type_params and \
                         all(p.type for p in decl.params) else None
-            if k == "array":
+            if k in ("array", "vec"):
                 self.mark_base_write(t.obj)
             return ty
         if isinstance(t, A.Deref):
@@ -1714,7 +1726,7 @@ class Checker:
             e = e.obj
         if isinstance(e, A.Name) and getattr(e, "ref", (None,))[0] == "var":
             v = e.ref[1]
-            if is_shape(v.ty) or isinstance(resolve(v.ty), (ArrayT, TupleT)):
+            if is_shape(v.ty) or isinstance(resolve(v.ty), (ArrayT, TupleT, VecT)):
                 self.record_write(v, e.span)
 
     def is_lvalue_base(self, e):
@@ -1725,8 +1737,8 @@ class Checker:
                 return True
             return self.is_lvalue_base(e.obj)
         if isinstance(e, A.Index):
-            return getattr(e, "ikind", None) in ("list", "array", "view", "ptr", "map") and \
-                (getattr(e, "ikind", None) != "array" or self.is_lvalue_base(e.obj))
+            return getattr(e, "ikind", None) in ("list", "array", "vec", "view", "ptr", "map") and \
+                (getattr(e, "ikind", None) not in ("array", "vec") or self.is_lvalue_base(e.obj))
         if isinstance(e, A.Deref):
             return True
         return False
@@ -2697,6 +2709,11 @@ class Checker:
             return BOOL
         t = self.check_expr(e.operand, exp)
         r = resolve(t)
+        if isinstance(r, VecT):
+            if e.op == "-" and r.elem.kind != "uint" or e.op == "~" and r.elem.is_int:
+                return r
+            self.error(f"operator `{e.op}` cannot be applied to `{r}`", e.span)
+            return ERR
         if e.op == "-":
             if is_numeric(r):
                 if isinstance(r, Prim) and r.kind == "uint":
@@ -2858,6 +2875,8 @@ class Checker:
             res = self.overloaded_binary(e, l, r)
             if res is not None:
                 return res
+        if isinstance(l, VecT) or isinstance(r, VecT):
+            return self.vec_binary(e, op, l, r)
         if op in ("+", "-", "*", "/", "%", "**"):
             if is_numeric(l) and is_numeric(r):
                 ct = self.numeric_common(e.left, e.right, e.span, op)
@@ -3514,6 +3533,17 @@ class Checker:
                 return ListT(r.elem)
             self.error(f"cannot slice `{r}`", e.span)
             return ERR
+        if isinstance(r, VecT):
+            if not is_int(ir) and not isinstance(ir, ErrorT):
+                self.error(f"index must be an integer, not `{ir}`", e.index.span)
+                return r.elem
+            self.default_type(it)
+            e.index = self.coerce(e.index, INT) if self.can_coerce(it, INT) else self.cast_node(e.index, INT)
+            e.ikind = "vec"
+            c = self.const_eval(e.index)
+            if isinstance(c, int) and not (0 <= c < r.n):
+                self.error(f"lane {c} is out of range for `{r}`, which has lanes 0 to {r.n - 1}", e.index.span)
+            return r.elem
         if isinstance(r, (ListT, ArrayT, ViewT)) or r is STR or isinstance(r, PtrT):
             if not is_int(ir) and not isinstance(ir, ErrorT):
                 self.error(f"index must be an integer, not `{ir}`", e.index.span)
@@ -3605,6 +3635,16 @@ class Checker:
                 return self.construct(e, sym, exp)
             if name in BUILTIN_FUNCS:
                 return self.builtin_call(e, name, exp)
+            vt = vec_type(name)
+            if vt is not None:
+                return self.vec_construct(e, vt)
+            if vec_name_too_wide(name):
+                self.error(f"`{name}` is wider than 128 bits, the widest vector Soarer has", c.span,
+                           help="vectors are at most 128 bits (f32x4, f64x2, i32x4, u8x16 ...); "
+                                "use two of them for wider data")
+                for a in e.args:
+                    self.check_expr(a.value)
+                return ERR
             r = resolve(exp) if exp is not None else None
             if is_enum(r):
                 for i, (vn, vv, vf) in enumerate(r.info.variants):
@@ -3626,6 +3666,8 @@ class Checker:
             obj = c.obj
             if isinstance(obj, A.Name) and self.scope.lookup(obj.name) is None and not self.me_field(obj.name):
                 sym = self.lookup_symbol(obj.name)
+                if sym is None and vec_type(obj.name) is not None:
+                    return self.vec_static(e, vec_type(obj.name), c.name)
                 if isinstance(sym, ModuleRef):
                     msym = sym.mod.symbols.get(c.name)
                     if c.name.startswith("_"):
@@ -3695,6 +3737,8 @@ class Checker:
             ms = self.find_method(r, name)
             if ms:
                 return self.method_call(e, obj, r, name, ms, exp)
+        if isinstance(r, VecT):
+            return self.vec_method(e, obj, r, name)
         if isinstance(r, (ListT, StrT, MapT, SetT, ArrayT, ViewT, FutureT, ChannelT, OptT, RangeT, WeakT)) or \
                 isinstance(r, NominalT) and r.info.kind == "builtin":
             res = self.builtin_method(e, obj, r, name, exp)
@@ -4078,7 +4122,7 @@ class Checker:
                 getattr(e, "mkind", None) == "gvar" or self.is_lvalue_base(e.obj) or
                 (getattr(e, "owner_type", None) is not None and e.owner_type.info.kind == "object"))
         if isinstance(e, A.Index):
-            if getattr(e, "ikind", None) == "array":
+            if getattr(e, "ikind", None) in ("array", "vec"):
                 return self.is_lvalue_base(e.obj)
             if getattr(e, "ikind", None) in ("list", "view") and self.in_unsafe():
                 return True
@@ -4312,6 +4356,168 @@ class Checker:
         e.vindex = idx
         e.cargs = vals
         return nt
+
+    # ---------------------------------------------------------------- SIMD vectors
+    def vec_args(self, e, n):
+        if len(e.args) != n:
+            self.error(f"this takes {n} argument(s) but {len(e.args)} were given", e.span)
+            for a in e.args:
+                if not getattr(a.value, "_checked", False):
+                    self.check_expr(a.value)
+            return None
+        return [a.value for a in e.args]
+
+    def vec_lane_arg(self, x, vt):
+        self.check_expr(x, vt.elem)
+        return self.coerce(x, vt.elem, "lane value")
+
+    def vec_construct(self, e, vt):
+        """f32x4(a, b, c, d) sets every lane; f32x4(x) sets all lanes to x."""
+        e.ckind = "builtin"
+        e.recv = None
+        if len(e.args) == 1:
+            e.bname = "vec.splat"
+            e.cargs = [self.vec_lane_arg(e.args[0].value, vt)]
+            return vt
+        if len(e.args) != vt.n:
+            self.error(f"`{vt}` takes {vt.n} lane values (or one, to set every lane), but {len(e.args)} were given",
+                       e.span, help=f"for example `{vt}({', '.join(['0'] * vt.n)})`")
+            for a in e.args:
+                self.check_expr(a.value)
+            return vt
+        e.bname = "vec.make"
+        e.cargs = [self.vec_lane_arg(a.value, vt) for a in e.args]
+        return vt
+
+    def vec_static(self, e, vt, name):
+        e.ckind = "builtin"
+        e.recv = None
+        if name == "load":
+            args = self.vec_args(e, 2)
+            if args is None:
+                return vt
+            lt_ = resolve(self.check_expr(args[0], ListT(vt.elem)))
+            if not (isinstance(lt_, ListT) and resolve(lt_.elem).key() == vt.elem.key()) and \
+                    not isinstance(lt_, ErrorT):
+                self.error(f"`{vt}.load` reads from a `[{vt.elem}]` list, not `{lt_}`", args[0].span)
+            self.check_expr(args[1], INT)
+            e.bname = "vec.load"
+            e.cargs = [args[0], self.coerce(args[1], INT)]
+            return vt
+        self.error(f"`{vt}` has no task `{name}`", e.span,
+                   help=f"build one with `{vt}(...)` or read one from a list with `{vt}.load(xs, i)`")
+        for a in e.args:
+            self.check_expr(a.value)
+        return ERR
+
+    VEC_METHODS = ("sum", "min", "max", "dot", "abs", "sqrt", "floor", "ceil", "round", "fma", "clamp",
+                   "with", "store", "lanes")
+
+    def vec_method(self, e, obj, vt, name):
+        e.ckind = "builtin"
+        e.recv = obj
+        fl = vt.elem.is_float
+
+        def fin(bname, cargs, ret):
+            e.bname = bname
+            e.cargs = cargs
+            return ret
+
+        def same(x):
+            self.check_expr(x, vt)
+            return self.coerce(x, vt, "argument")
+
+        if name in ("sum",) or (name in ("min", "max") and not e.args):
+            if self.vec_args(e, 0) is None:
+                return vt.elem
+            return fin(f"vec.reduce_{name}", [], vt.elem)
+        if name in ("min", "max"):
+            args = self.vec_args(e, 1)
+            return fin(f"vec.{name}", [same(args[0])] if args else [], vt)
+        if name == "dot":
+            args = self.vec_args(e, 1)
+            return fin("vec.dot", [same(args[0])] if args else [], vt.elem)
+        if name == "abs":
+            if self.vec_args(e, 0) is not None and vt.elem.kind == "uint":
+                self.error(f"`.abs()` on unsigned `{vt}` changes nothing", e.span)
+            return fin("vec.abs", [], vt)
+        if name in ("sqrt", "floor", "ceil", "round"):
+            self.vec_args(e, 0)
+            if not fl:
+                self.error(f"`.{name}()` needs a float vector, not `{vt}`", e.span)
+            return fin(f"vec.{name}", [], vt)
+        if name == "fma":
+            args = self.vec_args(e, 2)
+            if not fl:
+                self.error(f"`.fma(b, c)` needs a float vector, not `{vt}`", e.span)
+            return fin("vec.fma", [same(a) for a in args] if args else [], vt)
+        if name == "clamp":
+            args = self.vec_args(e, 2)
+            return fin("vec.clamp", [same(a) for a in args] if args else [], vt)
+        if name == "with":
+            args = self.vec_args(e, 2)
+            if args is None:
+                return vt
+            self.check_expr(args[0], INT)
+            c = self.const_eval(args[0])
+            if isinstance(c, int) and not (0 <= c < vt.n):
+                self.error(f"lane {c} is out of range for `{vt}`, which has lanes 0 to {vt.n - 1}", args[0].span)
+            return fin("vec.with", [self.coerce(args[0], INT), self.vec_lane_arg(args[1], vt)], vt)
+        if name == "store":
+            args = self.vec_args(e, 2)
+            if args is None:
+                return VOID
+            lt_ = resolve(self.check_expr(args[0], ListT(vt.elem)))
+            if not (isinstance(lt_, ListT) and resolve(lt_.elem).key() == vt.elem.key()) and \
+                    not isinstance(lt_, ErrorT):
+                self.error(f"`.store` writes into a `[{vt.elem}]` list, not `{lt_}`", args[0].span)
+            self.check_expr(args[1], INT)
+            return fin("vec.store", [args[0], self.coerce(args[1], INT)], VOID)
+        if name == "lanes":
+            self.vec_args(e, 0)
+            return fin("vec.lanes", [], ListT(vt.elem))
+        self.error(f"`{vt}` has no task `{name}`", e.span,
+                   help=self.suggest_from(name, list(self.VEC_METHODS)))
+        for a in e.args:
+            if not getattr(a.value, "_checked", False):
+                self.check_expr(a.value)
+        return ERR
+
+    def vec_binary(self, e, op, l, r):
+        """Lane-wise arithmetic. A plain number on either side is used in every lane."""
+        vt = l if isinstance(l, VecT) else r
+        if op in ("==", "!="):
+            if not (isinstance(l, VecT) and isinstance(r, VecT) and l.key() == r.key()):
+                self.error(f"cannot compare `{l}` with `{r}`", e.span)
+            return BOOL
+        allowed = ("+", "-", "*", "/", "&", "|", "^") if vt.elem.is_int else ("+", "-", "*", "/")
+        if op == "/" and vt.elem.is_int:
+            self.error(f"`/` is not available on integer vectors like `{vt}`", e.span,
+                       help="vector hardware has no integer division; convert the lanes to float, or divide "
+                            "each lane with `v[i]`")
+            return ERR
+        if op not in allowed:
+            extra = "; compare lanes one by one with `v[i]`" if op in ("<", ">", "<=", ">=") else ""
+            self.error(f"operator `{op}` cannot be used with `{vt}`", e.span,
+                       help=f"vectors support {', '.join('`' + o + '`' for o in allowed if o != '/' or vt.elem.is_float)}"
+                            f" lane by lane, and `==`/`!=` for the whole vector{extra}")
+            return ERR
+        for side in ("left", "right"):
+            st = l if side == "left" else r
+            if isinstance(st, VecT):
+                if st.key() != vt.key():
+                    self.error(f"cannot combine `{l}` and `{r}`", e.span,
+                               help="both vectors need the same lane type and count")
+                    return ERR
+                continue
+            if not is_numeric(st):
+                self.error(f"cannot combine `{l}` and `{r}`", e.span)
+                return ERR
+            node = getattr(e, side)
+            setattr(e, side, self.coerce(node, vt.elem, "lane value") if self.can_coerce(st, vt.elem)
+                    else self.cast_node(node, vt.elem))
+            setattr(e, "splat_" + side, True)
+        return vt
 
     # ---------------------------------------------------------------- builtin calls
     def builtin_call(self, e, name, exp):

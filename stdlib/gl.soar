@@ -35,6 +35,8 @@ foreign "OpenGL"
     task glGetString(name: u32) -> cstr
     task glGetError() -> u32
     task glFinish()
+    task glPointSize(size: f32)
+    task glBlendFunc(src: u32, dst: u32)
 end
 
 fixed GL_COLOR_BUFFER_BIT: u32 = 16384
@@ -47,6 +49,10 @@ fixed GL_VERTEX_ARRAY: u32 = 32884
 fixed GL_COLOR_ARRAY: u32 = 32886
 fixed GL_FLOAT: u32 = 5126
 fixed GL_TRIANGLES: u32 = 4
+fixed GL_POINTS: u32 = 0
+fixed GL_BLEND: u32 = 3042
+fixed GL_SRC_ALPHA: u32 = 770
+fixed GL_ONE: u32 = 1
 fixed GL_RGBA: u32 = 6408
 fixed GL_UNSIGNED_BYTE: u32 = 5121
 fixed GL_RENDERER: u32 = 7937

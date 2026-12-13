@@ -119,6 +119,28 @@ cube rendered: yes
 gl errors: 0
 ```
 
+`examples/games/gpu_particles.soar` simulates a fountain of 100,000 particles with SIMD
+vectors. Each particle is one `f32x4` (x, y, z, 1) in a plain `[f32]` list, the layout
+OpenGL reads, so the driver draws the simulation's own list with no copy. With
+`SOARER_FRAMES` set, it also runs a scalar version of the same arithmetic, checks the two
+agree exactly, times both, and counts lit pixels in the frame read back from the GPU:
+
+```text
+$ SOARER_FRAMES=5 soarer run --release examples/games/gpu_particles.soar
+particles: 100000, 120 steps
+simd matches scalar: yes
+ms per step: simd 0.20225, scalar 0.27590832
+GPU: Apple M4 / OpenGL 2.1 Metal - 91.7
+lit pixels in the last frame: 37832
+particles rendered: yes
+gl errors: 0
+```
+
+These timings are from one run on an Apple M4 and will differ on other machines. The
+scalar loop is already partly vectorized by LLVM, which is why the gap is small here; on
+a plain loop like `y = a*x + y` over 4M floats, `f32x4` is about 2.7x faster than the
+scalar Soarer loop.
+
 Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way with a
 `foreign` block.
 
@@ -133,6 +155,7 @@ Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way w
 | `ecs_swarm.soar` | 20k entities in an ECS with parallel physics; prints timing |
 | `allocators.soar` | arena vs pool vs reference-counted allocation |
 | `gpu_interop.soar` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
+| `gpu_particles.soar` | 100k particles simulated with `f32x4` SIMD vectors, drawn by OpenGL straight from the simulation's list; checked against a scalar version |
 
 ```bash
 soarer run --release examples/games/comet_garden.soar

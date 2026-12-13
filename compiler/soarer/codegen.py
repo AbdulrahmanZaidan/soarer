@@ -21,7 +21,7 @@ from .symbols import FnInst, Var
 from .typesys import (
     BOOL, CHAR, CSTR, F32, FLOAT, I8, I16, I32, INT, NEVER, STR, U8, U16, U32, U64, VOID,
     ArrayT, ChannelT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT, StrT,
-    TupleT, UnionT, ViewT, is_enum, is_object, is_shape, resolve, zonk,
+    TupleT, UnionT, ViewT, VecT, is_enum, is_object, is_shape, resolve, zonk,
 )
 
 
@@ -197,6 +197,11 @@ class CodeGen:
             else:
                 signed = str(t).startswith("i") or str(t) == "int"
                 r = self.di_basic(str(t), t.bits, "DW_ATE_signed" if signed else "DW_ATE_unsigned")
+        elif isinstance(t, VecT):
+            el = self.di_type(t.elem)
+            sub_ = self.md(f"!DISubrange(count: {t.n})")
+            r = self.md(f'!DICompositeType(tag: DW_TAG_array_type, name: "{t}", baseType: {el}, '
+                        f'size: {t.n * t.elem.bits}, flags: DIFlagVector, elements: ' + self.md("!{" + sub_ + "}") + ")")
         elif isinstance(t, StrT):
             # { refs, drop, len, bytes... }: the lldb formatter shows the text
             node = self.md_reserve()
@@ -2828,6 +2833,15 @@ class CodeGen:
         v = self.gen_expr(e.operand)
         lt = self.lt(t)
         r = self.tmp()
+        if isinstance(resolve(t), VecT):
+            vt = resolve(t)
+            if e.op == "~":
+                self.emit(f"{r} = xor {lt} {v}, {self.vec_splat_const(vt, '-1')}")
+            elif vt.elem.is_float:
+                self.emit(f"{r} = fneg {lt} {v}")
+            else:
+                self.emit(f"{r} = sub {lt} zeroinitializer, {v}")
+            return r
         if e.op == "-":
             if isinstance(t, Prim) and t.is_float:
                 self.emit(f"{r} = fneg {lt} {v}")
@@ -2892,7 +2906,180 @@ class CodeGen:
             return self.gen_in(e)
         a = self.gen_borrow(e.left)
         b = self.gen_borrow(e.right)
+        if isinstance(resolve(lt_t), VecT) or isinstance(resolve(rt_t), VecT):
+            return self.vec_binop(e, op, a, b, lt_t, rt_t)
         return self.binop_values(e, a, b, lt_t, rt_t)
+
+    # ---------------------------------------------------------------- SIMD vectors
+    def vec_splat_const(self, vt, c):
+        el = self.lt(vt.elem)
+        return "<" + ", ".join(f"{el} {c}" for _ in range(vt.n)) + ">"
+
+    def vec_splat(self, vt, x):
+        lt, el = self.lt(vt), self.lt(vt.elem)
+        one = self.tmp()
+        self.emit(f"{one} = insertelement {lt} poison, {el} {x}, i64 0")
+        r = self.tmp()
+        self.emit(f"{r} = shufflevector {lt} {one}, {lt} poison, <{vt.n} x i32> zeroinitializer")
+        return r
+
+    def vec_intr(self, name, vt):
+        """Overloaded LLVM intrinsic name for vector type vt, e.g. llvm.sqrt.v4f32."""
+        el = vt.elem
+        return f"llvm.{name}.v{vt.n}{'f' if el.is_float else 'i'}{el.bits}"
+
+    def vec_call(self, name, vt, ret_lt, args):
+        intr = self.vec_intr(name, vt)
+        self.decl(intr, ret_lt, ", ".join(t for t, _ in args))
+        r = self.tmp()
+        self.emit(f"{r} = call {ret_lt} @{intr}(" + ", ".join(f"{t} {v}" for t, v in args) + ")")
+        return r
+
+    def vec_binop(self, e, op, a, b, lt_t, rt_t):
+        lt_r, rt_r = resolve(lt_t), resolve(rt_t)
+        vt = lt_r if isinstance(lt_r, VecT) else rt_r
+        lt = self.lt(vt)
+        if not isinstance(lt_r, VecT):
+            a = self.vec_splat(vt, a)
+        if not isinstance(rt_r, VecT):
+            b = self.vec_splat(vt, b)
+        r = self.tmp()
+        fl = vt.elem.is_float
+        if op in ("==", "!="):
+            n = vt.n
+            if fl:
+                self.emit(f"{r} = fcmp {'oeq' if op == '==' else 'une'} {lt} {a}, {b}")
+            else:
+                self.emit(f"{r} = icmp {'eq' if op == '==' else 'ne'} {lt} {a}, {b}")
+            red = f"llvm.vector.reduce.{'and' if op == '==' else 'or'}.v{n}i1"
+            self.decl(red, "i1", f"<{n} x i1>")
+            out = self.tmp()
+            self.emit(f"{out} = call i1 @{red}(<{n} x i1> {r})")
+            return out
+        if fl:
+            m = {"+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv"}[op]
+        else:
+            # integer lanes wrap around (two's complement), like the hardware instructions
+            m = {"+": "add", "-": "sub", "*": "mul", "&": "and", "|": "or", "^": "xor"}[op]
+        self.emit(f"{r} = {m} {lt} {a}, {b}")
+        return r
+
+    def gen_vec_builtin(self, e, b, args):
+        vt = resolve(self.ty(e)) if b in ("vec.make", "vec.splat", "vec.load") else resolve(self.ty(e.recv))
+        lt, el = self.lt(vt), self.lt(vt.elem)
+        name = b.split(".", 1)[1]
+        if name == "make":
+            cur = "poison"
+            for i, a in enumerate(args):
+                x = self.gen_expr(a)
+                n = self.tmp()
+                self.emit(f"{n} = insertelement {lt} {cur}, {el} {x}, i64 {i}")
+                cur = n
+            return cur
+        if name == "splat":
+            return self.vec_splat(vt, self.gen_expr(args[0]))
+        if name in ("load", "store"):
+            l = self.gen_borrow(args[0])
+            i = self.gen_borrow(args[1])
+            self.list_type()
+            n = self.load("i64", self.gep("%SoarList", l, 0, 2))
+            # lanes i .. i+n-1 must be inside the list: check i <= len - lanes (as unsigned)
+            room = self.tmp()
+            self.emit(f"{room} = sub i64 {n}, {vt.n - 1}")
+            c = self.tmp()
+            self.emit(f"{c} = icmp ult i64 {i}, {room}")
+            neg = self.tmp()
+            self.emit(f"{neg} = icmp slt i64 {room}, 1")
+            notc = self.tmp()
+            self.emit(f"{notc} = xor i1 {c}, true")
+            # out of range when the list is shorter than the vector, or i >= len - lanes + 1
+            outr = self.tmp()
+            self.emit(f"{outr} = or i1 {neg}, {notc}")
+            bad, ok = self.label("voob"), self.label("vinb")
+            self.emit(f"br i1 {outr}, label %{bad}, label %{ok}, !prof !{self.weights()}")
+            self.f.term = True
+            self.block(bad)
+            # report the first lane that falls outside the list
+            last = self.tmp()
+            self.emit(f"{last} = add i64 {i}, {vt.n - 1}")
+            first_in = self.tmp()
+            self.emit(f"{first_in} = icmp ult i64 {i}, {n}")
+            rep = self.tmp()
+            self.emit(f"{rep} = select i1 {first_in}, i64 {last}, i64 {i}")
+            self.rt("soar_panic_index", "void", ["i64", "i64", "ptr"], [rep, n, self.loc(e.span)])
+            self.emit("unreachable")
+            self.f.term = True
+            self.block(ok)
+            data = self.load("ptr", self.gep("%SoarList", l, 0, 5))
+            p = self.gep(el, data, f"i64 {i}")
+            align = vt.elem.bits // 8
+            if name == "load":
+                r = self.tmp()
+                self.emit(f"{r} = load {lt}, ptr {p}, align {align}")
+                return r
+            v = self.gen_borrow(e.recv)
+            self.emit(f"store {lt} {v}, ptr {p}, align {align}")
+            return None
+        v = self.gen_borrow(e.recv)
+        fl = vt.elem.is_float
+        signed = vt.elem.kind == "int"
+        if name in ("reduce_sum", "dot"):
+            if name == "dot":
+                w = self.gen_borrow(args[0])
+                m = self.tmp()
+                self.emit(f"{m} = {'fmul' if fl else 'mul'} {lt} {v}, {w}")
+                v = m
+            if fl:
+                # reassoc lets the backend add the lanes pairwise (a tree), as SIMD code does
+                intr = self.vec_intr("vector.reduce.fadd", vt)
+                self.decl(intr, el, f"{el}, {lt}")
+                r = self.tmp()
+                self.emit(f"{r} = call reassoc {el} @{intr}({el} -0.0, {lt} {v})")
+                return r
+            return self.vec_call("vector.reduce.add", vt, el, [(lt, v)])
+        if name in ("reduce_min", "reduce_max"):
+            mm = name[7:]
+            k = ("f" + mm) if fl else (("s" if signed else "u") + mm)
+            return self.vec_call(f"vector.reduce.{k}", vt, el, [(lt, v)])
+        if name in ("min", "max", "clamp"):
+            def mm(kind, x, y):
+                if fl:
+                    return self.vec_call(f"{kind}num", vt, lt, [(lt, x), (lt, y)])
+                return self.vec_call(("s" if signed else "u") + kind, vt, lt, [(lt, x), (lt, y)])
+            if name == "clamp":
+                lo = self.gen_borrow(args[0])
+                hi = self.gen_borrow(args[1])
+                return mm("min", mm("max", v, lo), hi)
+            return mm(name, v, self.gen_borrow(args[0]))
+        if name == "abs":
+            if fl:
+                return self.vec_call("fabs", vt, lt, [(lt, v)])
+            if not signed:
+                return v
+            return self.vec_call("abs", vt, lt, [(lt, v), ("i1", "false")])
+        if name in ("sqrt", "floor", "ceil", "round"):
+            return self.vec_call({"round": "roundeven"}.get(name, name), vt, lt, [(lt, v)])
+        if name == "fma":
+            x = self.gen_borrow(args[0])
+            y = self.gen_borrow(args[1])
+            return self.vec_call("fma", vt, lt, [(lt, v), (lt, x), (lt, y)])
+        if name == "with":
+            i = self.gen_borrow(args[0])
+            self.bounds_check(i, str(vt.n), e.span)
+            x = self.gen_expr(args[1])
+            r = self.tmp()
+            self.emit(f"{r} = insertelement {lt} {v}, {el} {x}, i64 {i}")
+            return r
+        if name == "lanes":
+            self.list_type()
+            out = self.rt("soar_list_new", "ptr", ["i64", "ptr", "i64"], [str(vt.elem.bits // 8), "null", str(vt.n)])
+            for i in range(vt.n):
+                x = self.tmp()
+                self.emit(f"{x} = extractelement {lt} {v}, i64 {i}")
+                p = self.spill(vt.elem, x)
+                self.rt("soar_list_push", "void", ["ptr", "ptr"], [out, p])
+            return out
+        raise CodegenError(f"internal: vector builtin {b}")
 
     def concat_parts(self, e):
         """Operands of a chain of string `+`, with `str(x)` unwrapped to x."""
@@ -3947,7 +4134,7 @@ class CodeGen:
             return k == "gvar"
         if isinstance(e, A.Index):
             k = getattr(e, "ikind", None)
-            if k == "array":
+            if k in ("array", "vec"):
                 return self.is_addressable(e.obj)
             return k in ("list", "view", "ptr")
         if isinstance(e, A.Deref):
@@ -3994,6 +4181,12 @@ class CodeGen:
                 i = self.gen_borrow(e.index)
                 self.bounds_check(i, str(ot.n), e.span)
                 return self.gep(self.lt(ot), base, 0, f"i64 {i}")
+            if k == "vec":
+                # a vector's lanes sit in memory like an array of its element type
+                base = self.gen_addr(e.obj) if self.is_addressable(e.obj) else self.spill(ot, self.gen_borrow(e.obj))
+                i = self.gen_borrow(e.index)
+                self.bounds_check(i, str(ot.n), e.span)
+                return self.gep(self.lt(ot.elem), base, f"i64 {i}")
             if k == "view":
                 v = self.gen_borrow(e.obj)
                 i = self.gen_borrow(e.index)
@@ -4047,7 +4240,15 @@ class CodeGen:
         k = e.ikind
         t = self.ty(e)
         ot = resolve(self.ty(e.obj))
-        if k in ("list", "array", "view", "ptr", "map"):
+        if k == "vec" and not self.is_addressable(e.obj):
+            v = self.gen_borrow(e.obj)
+            i = self.gen_borrow(e.index)
+            if not isinstance(e.index, A.IntLit):
+                self.bounds_check(i, str(ot.n), e.span)
+            r = self.tmp()
+            self.emit(f"{r} = extractelement {self.lt(ot)} {v}, i64 {i}")
+            return r
+        if k in ("list", "array", "view", "ptr", "map", "vec"):
             if k == "array" and not self.is_addressable(e.obj):
                 av = self.gen_borrow(e.obj)
                 c = None
@@ -4418,6 +4619,16 @@ class CodeGen:
         if isinstance(t, PtrT) or t is CSTR:
             self.rt("soar_sb_ptr", "void", ["ptr", "ptr"], [sb, v])
             return
+        if isinstance(t, VecT):
+            self.sbc(sb, f"{t}(")
+            for i in range(t.n):
+                if i:
+                    self.sbc(sb, ", ")
+                x = self.tmp()
+                self.emit(f"{x} = extractelement {self.lt(t)} {v}, i64 {i}")
+                self.append_value(sb, t.elem, x)
+            self.sbc(sb, ")")
+            return
         if is_enum(t) and not t.info.has_payload and not self.checker.find_method(t, "text"):
             name = self.enum_name(t, v)
             self.rt("soar_sb_str", "void", ["ptr", "ptr"], [sb, name])
@@ -4731,6 +4942,8 @@ class CodeGen:
                            [self.sizeof(self.lt(et)), self.drop_fn_ref(et), cap])
         if b is None:
             raise CodegenError("internal: unnamed builtin")
+        if b.startswith("vec."):
+            return self.gen_vec_builtin(e, b, args)
         if "." in b:
             return self.gen_builtin_method(e, b, t, args)
         if b in ("isEmpty",):

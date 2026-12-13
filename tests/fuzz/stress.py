@@ -1,4 +1,4 @@
-"""Stress tests: memory churn, concurrency, allocators, ECS and generators under load.
+"""Stress tests: memory churn, concurrency, allocators, ECS, generators and SIMD under load.
 
 Each program is run as a debug and a release build with the leak checker on. Its printed
 results are compared with a Python model of the same computation, and the leak report
@@ -430,6 +430,128 @@ def generators_model(n):
         count += len(("a" + str(r)).upper()) + 2
     return f"{total} {count}"
 
+# ----------------------------------------------------------------------------- SIMD
+# Random vector operations on lists of i32, u8 and f64, compared lane by lane with a
+# Python model: wrapping integer arithmetic, min/max/abs, horizontal sums, loads and
+# stores at unaligned offsets. Float values stay whole numbers, so results are exact.
+SIMD = '''task run()
+    a: [i32] = []
+    b: [u8] = []
+    f: [f64] = []
+    seed = 11
+    loop i from 0 until 64
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        a.push((seed % 2001 - 1000) as i32)
+        b.push((seed % 256) as u8)
+        f.push((seed % 201 - 100) as f64)
+    end
+    check = 0
+    loop step from 0 until {N}
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        op = seed % 7
+        i = (seed / 7) % 61
+        j = (seed / 427) % 61
+        k = (seed / 26047) % 61
+        x = i32x4.load(a, i)
+        y = i32x4.load(a, j)
+        r = x
+        when op == 0
+            r = x + y
+        otherwise when op == 1
+            r = x - y
+        otherwise when op == 2
+            r = x * y
+        otherwise when op == 3
+            r = x & y
+        otherwise when op == 4
+            r = x ^ y
+        otherwise when op == 5
+            r = x.min(y).abs()
+        otherwise
+            r = x.max(y) + 7
+        end
+        r.store(a, k)
+        check = (check * 31 + r.sum() as int) % 1000000007
+        bi = (seed / 13) % 49
+        bj = (seed / 91) % 49
+        u = u8x16.load(b, bi)
+        v = u8x16.load(b, bj)
+        w = when op % 2 == 0 => u + v otherwise u * v - u
+        w.store(b, (seed / 637) % 49)
+        check = (check * 31 + w.max() as int + w.min() as int) % 1000000007
+        fi = (seed / 17) % 63
+        fj = (seed / 289) % 63
+        g = f64x2.load(f, fi)
+        h = f64x2.load(f, fj)
+        q = when op < 3 => (g + h).clamp(f64x2(-100000.0), f64x2(100000.0)) otherwise (g - h).abs().min(f64x2(5000.0))
+        q.store(f, (seed / 4913) % 63)
+        check = (check * 31 + q.sum() as int) % 1000000007
+    end
+    show check, a[0], b[0], f[0]
+end
+run()
+'''
+
+
+def simd_model(n):
+    def w32(x):
+        x &= 0xFFFFFFFF
+        return x - (1 << 32) if x >= 1 << 31 else x
+
+    def rem(x, m):  # Soarer's % keeps the sign of the dividend, like C
+        r = abs(x) % m
+        return -r if x < 0 else r
+
+    a, b, f = [], [], []
+    seed = 11
+    for _ in range(64):
+        seed = lcg(seed)
+        a.append(seed % 2001 - 1000)
+        b.append(seed % 256)
+        f.append(float(seed % 201 - 100))
+    check = 0
+    for _ in range(n):
+        seed = lcg(seed)
+        op = seed % 7
+        i, j, k = (seed // 7) % 61, (seed // 427) % 61, (seed // 26047) % 61
+        x, y = a[i:i + 4], a[j:j + 4]
+        if op == 0:
+            r = [w32(p + q) for p, q in zip(x, y)]
+        elif op == 1:
+            r = [w32(p - q) for p, q in zip(x, y)]
+        elif op == 2:
+            r = [w32(p * q) for p, q in zip(x, y)]
+        elif op == 3:
+            r = [p & q for p, q in zip(x, y)]
+        elif op == 4:
+            r = [p ^ q for p, q in zip(x, y)]
+        elif op == 5:
+            r = [w32(abs(min(p, q))) for p, q in zip(x, y)]
+        else:
+            r = [w32(max(p, q) + 7) for p, q in zip(x, y)]
+        a[k:k + 4] = r
+        check = rem(check * 31 + w32(sum(r)), 1000000007)
+        bi, bj = (seed // 13) % 49, (seed // 91) % 49
+        u, v = b[bi:bi + 16], b[bj:bj + 16]
+        if op % 2 == 0:
+            wv = [(p + q) & 255 for p, q in zip(u, v)]
+        else:
+            wv = [(p * q - p) & 255 for p, q in zip(u, v)]
+        b[(seed // 637) % 49:(seed // 637) % 49 + 16] = wv
+        check = rem(check * 31 + max(wv) + min(wv), 1000000007)
+        fi, fj = (seed // 17) % 63, (seed // 289) % 63
+        g, h = f[fi:fi + 2], f[fj:fj + 2]
+        if op < 3:
+            q = [min(max(p + s, -100000.0), 100000.0) for p, s in zip(g, h)]
+        else:
+            q = [min(abs(p - s), 5000.0) for p, s in zip(g, h)]
+        o = (seed // 4913) % 63
+        f[o:o + 2] = q
+        check = rem(check * 31 + int(q[0] + q[1]), 1000000007)
+    fv = f[0]
+    return f"{check} {a[0]} {b[0]} {fv:.1f}"
+
+
 
 TESTS = {
     "ecs": (ECS, ecs_model, 20000),
@@ -437,6 +559,7 @@ TESTS = {
     "concurrency": (CONCURRENCY, concurrency_model, 6),
     "allocators": (ALLOCATORS, allocators_model, 20000),
     "generators": (GENERATORS, generators_model, 300),
+    "simd": (SIMD, simd_model, 50000),
 }
 
 

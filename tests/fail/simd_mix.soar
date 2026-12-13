@@ -1,0 +1,2 @@
+-- expect-error: cannot combine `f32x4` and `f64x2`
+v = f32x4(1.0) + f64x2(1.0)

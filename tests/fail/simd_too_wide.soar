@@ -1,0 +1,2 @@
+-- expect-error: is wider than 128 bits
+v: f32x8 = f32x8(1.0)

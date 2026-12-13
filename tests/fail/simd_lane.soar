@@ -1,0 +1,3 @@
+-- expect-error: lane 4 is out of range for `f32x4`
+v = f32x4(1.0)
+show v[4]

@@ -23,6 +23,15 @@
   `give` and `fail` already did.
 - Runtime compiled with function sections and linked with dead stripping: hello world
   went from 97.7 KB to 52.6 KB.
+- SIMD vector types: `f32x4`, `f64x2`, `i32x4`, `u8x16` and the other 128-bit and 64-bit
+  combinations, compiled to LLVM vectors (one SSE/NEON instruction per operation).
+  Lane-wise arithmetic (a plain number is used in every lane), reductions, `dot`, `fma`,
+  `sqrt`, `clamp`, bounds-checked lane access and list loads/stores, and lldb support.
+  About 2.7x faster than a scalar loop on `y = a*x + y`. Covered by tests, a stress test
+  checked against a Python model, and the fuzzer.
+- `examples/games/gpu_particles.soar`: 100k particles simulated with `f32x4` and drawn by
+  OpenGL straight from the simulation's list; it checks the SIMD result against a scalar
+  version and counts lit pixels read back from the GPU.
 - VS Code extension: no dependencies (its own LSP client, with debounced edits). It has an
   end-to-end test against the real server, and `tools/package_vscode.py` builds the
   `.vsix` without npm. Fixed: a server path that cannot start no longer hangs restart.

@@ -165,10 +165,8 @@ class CodeGen:
     def loc(self, span):
         if span is None:
             return "null"
-        try:
-            path = os.path.relpath(span.file.path)
-        except ValueError:
-            path = span.file.path
+        from .diagnostics import display_path
+        path = display_path(span.file.path)
         return self.cstr(f"{path}:{span.line}:{span.col}")
 
     def cstr(self, s):
@@ -1940,7 +1938,16 @@ class CodeGen:
             if r and r[0] == "var":
                 v = r[1]
                 root = v.root()
-                if root.kind in ("local", "param", "me") and not root.captured and not root.is_ref:
+                if root.is_ref:
+                    return None
+                if root.kind in ("local", "param", "me") and not root.captured:
+                    return v
+                # captured variables and globals that are never reassigned cannot change
+                # while a statement runs, so reading them needs no reference count traffic
+                # (important for `parallel each`, where shared counters would contend)
+                if root.kind in ("local", "param", "me", "global") and not root.assigned_after_decl \
+                        and (root.kind != "global" or root.module is None or not root.module.is_main
+                             or self.f.fi is None or self.f.fi.kind != "init"):
                     return v
         return None
 

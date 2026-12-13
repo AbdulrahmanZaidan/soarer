@@ -18,6 +18,7 @@ foreign
     @cname("mica_args") task args() -> [str]
     @cname("mica_getenv") task _getenv(name: str) -> str
     @cname("mica_read_line") task _read_line(prompt: rawptr) -> str
+    @cname("mica_str_join") task _join_strs(parts: [str], sep: str) -> str
 end
 
 -- Random integer in lo..hi (both ends included).
@@ -156,14 +157,7 @@ task max_of<T: Comparable>(xs: [T]) -> T
 end
 
 task join<T>(xs: [T], sep: str) -> str
-    out = ""
-    each i, x in xs
-        when i > 0
-            out = out + sep
-        end
-        out = out + str(x)
-    end
-    give out
+    give _join_strs(xs.map(x => str(x)), sep)
 end
 
 task range_list(lo: int, hi: int) -> [int]

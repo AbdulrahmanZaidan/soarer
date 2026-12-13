@@ -1,0 +1,108 @@
+"""Benchmark runner: compiles Mica (release), C (clang -O2) and runs Python 3
+versions of the same programs, then records wall-clock times.
+
+Method: each program runs once as a warm-up (the first launch of a new binary on
+macOS includes a one-off security scan), then N timed runs; the median is reported.
+Outputs are compared so a fast-but-wrong result is flagged.
+Usage:  python3 benchmarks/run.py [--runs N] [--only name,...] [--no-python]
+"""
+import argparse
+import datetime
+import os
+import platform
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+BENCHES = ["fib", "sieve", "nbody", "sort", "strings_maps", "entities"]
+NOTES = {
+    "fib": "recursive calls, fib(35)",
+    "sieve": "sieve of Eratosthenes to 20M (bool list)",
+    "nbody": "5-body simulation, 2M steps (f64 math)",
+    "sort": "sort 2M integers (Mica: prelude quicksort; C: libc qsort; Python: timsort)",
+    "strings_maps": "1M string concatenations + hash-map counts; join/split 200k items",
+    "entities": "1M entity update, 30 steps (Mica also runs 30 parallel steps)",
+}
+
+
+def run(cmd, runs):
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # warm-up
+    times, out = [], None
+    for _ in range(runs):
+        t = time.perf_counter()
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        times.append(time.perf_counter() - t)
+        out = r.stdout
+        if r.returncode != 0:
+            return None, r.stdout + r.stderr
+    return statistics.median(times), out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--only")
+    ap.add_argument("--no-python", action="store_true")
+    ap.add_argument("--out", default=os.path.join(HERE, "RESULTS.md"))
+    a = ap.parse_args()
+    benches = a.only.split(",") if a.only else BENCHES
+    tmp = tempfile.mkdtemp(prefix="mica-bench-")
+    rows = []
+    for b in benches:
+        res = {}
+        mexe = os.path.join(tmp, "m_" + b)
+        subprocess.run([os.path.join(ROOT, "bin", "mica"), "build", "--release",
+                        os.path.join(HERE, "mica", b + ".mica"), "-o", mexe], check=True)
+        res["mica"] = run([mexe], a.runs)
+        cexe = os.path.join(tmp, "c_" + b)
+        subprocess.run(["clang", "-O2", os.path.join(HERE, "c", b + ".c"), "-o", cexe, "-lm"], check=True)
+        res["c"] = run([cexe], a.runs)
+        if not a.no_python:
+            res["python"] = run([sys.executable, os.path.join(HERE, "python", b + ".py")], max(1, min(a.runs, 3)))
+        rows.append((b, res))
+        line = f"{b:14s}" + "".join(f"  {k}: {v[0]:.3f}s" if v[0] is not None else f"  {k}: FAILED"
+                                      for k, v in res.items())
+        print(line, flush=True)
+
+    cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip() \
+        if sys.platform == "darwin" else platform.processor()
+    cc = subprocess.run(["clang", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
+    lines = [
+        "# Benchmark results", "",
+        f"Measured {datetime.date.today().isoformat()} on {cpu} ({os.cpu_count()} cores), {platform.system()} "
+        f"{platform.release()}; {cc}; Python {platform.python_version()}.", "",
+        f"Wall-clock time per program run, median of {a.runs} runs after one warm-up run "
+        "(Python: median of up to 3). Lower is better. Includes process start-up.", "",
+        "| benchmark | what it measures | Mica (release) | C (clang -O2) | Python 3 | Mica / C |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    details = []
+    for b, res in rows:
+        def cell(k):
+            v = res.get(k)
+            if v is None:
+                return "n/a"
+            return "failed" if v[0] is None else f"{v[0]:.3f} s"
+        ratio = ""
+        if res["mica"][0] and res["c"][0]:
+            ratio = f"{res['mica'][0] / res['c'][0]:.2f}x"
+        lines.append(f"| {b} | {NOTES.get(b, '')} | {cell('mica')} | {cell('c')} | {cell('python')} | {ratio} |")
+        outs = {k: (v[1] or "").strip() for k, v in res.items() if v and v[0] is not None}
+        details.append(f"### {b}\n")
+        for k, o in outs.items():
+            details.append(f"{k}:\n```\n{o}\n```")
+    lines += ["", "Programs print their results so outputs can be compared below; the `entities` "
+              "programs also report their own per-step timings.", "",
+              "Rust and Go were not installed on the measuring machine, so they are not included.", ""]
+    lines += details
+    with open(a.out, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()

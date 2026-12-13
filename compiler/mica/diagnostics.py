@@ -6,6 +6,20 @@ import sys
 from dataclasses import dataclass, field
 
 
+def display_path(path: str) -> str:
+    """Path relative to the working directory when it is below it, else absolute."""
+    if path.startswith("<"):
+        return path
+    std = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "stdlib")
+    if os.path.abspath(path).startswith(std + os.sep):
+        return "<std>/" + os.path.relpath(os.path.abspath(path), std)
+    try:
+        rel = os.path.relpath(path)
+    except ValueError:
+        return path
+    return path if rel.startswith("..") else rel
+
+
 class SourceFile:
     def __init__(self, path: str, text: str):
         self.path = path
@@ -146,7 +160,7 @@ class Reporter:
         f = span.file
         line, col = f.line_col(span.start)
         end_line, end_col = f.line_col(max(span.start, span.end - 1))
-        rel = os.path.relpath(f.path) if not f.path.startswith("<") else f.path
+        rel = display_path(f.path)
         gutter = len(str(end_line)) + 1
         res = [f"{' ' * (gutter - 1)}{self._c('1;34', '-->')} {rel}:{line}:{col}"]
         res.append(f"{' ' * gutter}{self._c('1;34', '|')}")

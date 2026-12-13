@@ -213,6 +213,22 @@ MicaStr *mica_str_concat(MicaStr *a, MicaStr *b) {
     return s;
 }
 
+/* Join a list of strings with a separator in one allocation. */
+MicaStr *mica_str_join(MicaList *l, MicaStr *sep) {
+    MicaStr **items = (MicaStr **)l->data;
+    int64_t total = 0;
+    for (int64_t i = 0; i < l->len; i++) total += items[i]->len;
+    if (l->len > 1) total += sep->len * (l->len - 1);
+    MicaStr *s = str_alloc(total);
+    char *p = s->data;
+    for (int64_t i = 0; i < l->len; i++) {
+        if (i) { memcpy(p, sep->data, (size_t)sep->len); p += sep->len; }
+        memcpy(p, items[i]->data, (size_t)items[i]->len);
+        p += items[i]->len;
+    }
+    return s;
+}
+
 bool mica_str_eq(MicaStr *a, MicaStr *b) {
     if (a == b) return true;
     return a->len == b->len && memcmp(a->data, b->data, (size_t)a->len) == 0;

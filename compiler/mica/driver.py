@@ -104,6 +104,11 @@ class Program:
                     self.r.error(f"cannot find module `{shown}`", s.span,
                                  help=f"looked next to this file and in the standard library ({STDLIB})")
                     continue
+                if os.path.abspath(dep_path) == os.path.abspath(path):
+                    self.r.error(f"this file imports itself: `use {'.'.join(s.path) or s.file}` found the file "
+                                 f"being compiled", s.span,
+                                 help="rename this file so it does not hide the module of the same name")
+                    continue
                 dep = self._load_one(dep_name, dep_path, False)
                 if dep is None:
                     continue

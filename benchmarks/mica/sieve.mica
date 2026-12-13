@@ -1,0 +1,23 @@
+n = 20_000_000
+flags: [bool] = []
+flags.resize(n + 1, true)
+flags[0] = false
+flags[1] = false
+i = 2
+loop while i * i <= n
+    when flags[i]
+        j = i * i
+        loop while j <= n
+            flags[j] = false
+            j += i
+        end
+    end
+    i += 1
+end
+count = 0
+each f in flags
+    when f
+        count += 1
+    end
+end
+show count

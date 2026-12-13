@@ -459,7 +459,11 @@ class Parser:
             name = "op" + name
             name_span = nt.span
         else:
-            nt = self.expect_ident("a task name")
+            if owner is not None and self.tok.kind == "kw" and self.tok.text.isalpha() and \
+                    self.tok.text not in ("task", "end") and self.peek().is_("("):
+                nt = self.advance()  # methods may use keyword names: `arena.alloc()`
+            else:
+                nt = self.expect_ident("a task name")
             name, name_span = nt.text, nt.span
         tps = self.parse_type_params()
         params = self.parse_params(allow_c_variadic=self.in_foreign is not None)

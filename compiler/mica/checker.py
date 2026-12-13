@@ -1300,7 +1300,9 @@ class Checker:
                 sym = self.lookup_symbol(t.name)
                 if isinstance(sym, Var):
                     v = sym
-                elif sym is not None and not isinstance(sym, ModuleRef) and s.annot is None and not s.fixed:
+                elif sym is not None and not isinstance(sym, ModuleRef) and s.annot is None and not s.fixed \
+                        and self.module.symbols.get(t.name) is sym:
+                    # names imported from other modules (e.g. the prelude's `count`) may be shadowed
                     what = "task" if isinstance(sym, OverloadSet) else "type"
                     self.error(f"cannot assign to `{t.name}` because it is a {what}", t.span,
                                help="choose a different variable name")
@@ -1396,6 +1398,7 @@ class Checker:
                 elif not getattr(self.ptr_source_var(s.value), "safe_ptr", False):
                     v.root().safe_ptr = False
             v.assigned_after_decl = True
+            v.root().assigned_after_decl = True
             t.ty = v.ty
             t.ref = ("var", v)
             s.declares = False
@@ -1453,6 +1456,7 @@ class Checker:
         if isinstance(t, A.Name):
             v = self.lookup_var(t.name, mark_used=False)
             if v is not None:
+                v.root().assigned_after_decl = True
                 t.ty = v.ty
                 t.ref = ("var", v)
                 return v.ty

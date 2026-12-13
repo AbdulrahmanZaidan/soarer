@@ -1,0 +1,120 @@
+-- ecs: a small entity-component-system.
+--
+-- Entities are integer ids with a generation counter, so stale ids are detected.
+-- Each component type lives in its own `Store<T>`: a sparse set with the
+-- components packed densely, so systems iterate over contiguous memory.
+--
+--   world = World()
+--   positions = Store<Vec2>()
+--   e = world.spawn()
+--   positions.add(e, Vec2(1.0, 2.0))
+--   each i, id in positions.ids
+--       p = positions.items[i]
+--   end
+
+-- An entity handle: index plus generation.
+shape Entity
+    index: int
+    gen: int
+    task ==(o: Entity) -> bool => index == o.index and gen == o.gen
+    task text() -> str => "Entity($index#$gen)"
+end
+
+object World
+    _gens: [int] = []
+    _alive: [bool] = []
+    _free: [int] = []
+    count: int = 0
+
+    task spawn() -> Entity
+        count += 1
+        when _free.len > 0
+            i = _free.pop()
+            _alive[i] = true
+            give Entity(i, _gens[i])
+        end
+        _gens.push(0)
+        _alive.push(true)
+        give Entity(_gens.len - 1, 0)
+    end
+
+    task alive(e: Entity) -> bool
+        give e.index < _gens.len and _alive[e.index] and _gens[e.index] == e.gen
+    end
+
+    -- Destroy an entity.  Remove its components from each store too.
+    task despawn(e: Entity)
+        when not alive(e)
+            fail "despawn of a dead entity $e"
+        end
+        _alive[e.index] = false
+        _gens[e.index] += 1
+        _free.push(e.index)
+        count -= 1
+    end
+end
+
+-- Dense component storage for one component type.
+object Store<T>
+    items: [T] = []
+    ids: [int] = []       -- entity index for each item
+    _sparse: [int] = []   -- entity index -> position in items, or -1
+
+    task has(e: Entity) -> bool
+        give e.index < _sparse.len and _sparse[e.index] >= 0
+    end
+
+    task add(e: Entity, item: T)
+        loop while _sparse.len <= e.index
+            _sparse.push(-1)
+        end
+        when _sparse[e.index] >= 0
+            items[_sparse[e.index]] = item
+            give
+        end
+        _sparse[e.index] = items.len
+        items.push(item)
+        ids.push(e.index)
+    end
+
+    task get(e: Entity) -> T?
+        when not has(e)
+            give empty
+        end
+        give items[_sparse[e.index]]
+    end
+
+    task set(e: Entity, item: T)
+        when not has(e)
+            fail "entity has no such component"
+        end
+        items[_sparse[e.index]] = item
+    end
+
+    -- Swap-remove: O(1), keeps storage dense.
+    task remove(e: Entity)
+        when not has(e)
+            give
+        end
+        i = _sparse[e.index]
+        last = items.len - 1
+        when i != last
+            items[i] = items[last]
+            ids[i] = ids[last]
+            _sparse[ids[i]] = i
+        end
+        items.pop()
+        ids.pop()
+        _sparse[e.index] = -1
+    end
+
+    task len() -> int => items.len
+
+    -- Position of an entity index inside `items`, or -1.
+    task slot(index: int) -> int
+        when index < _sparse.len
+            give _sparse[index]
+        end
+        give -1
+    end
+end

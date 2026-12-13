@@ -1,0 +1,7 @@
+task fib(n: int) -> int
+    when n < 2
+        give n
+    end
+    give fib(n - 1) + fib(n - 2)
+end
+show fib(35)

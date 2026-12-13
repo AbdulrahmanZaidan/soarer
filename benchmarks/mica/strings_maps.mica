@@ -1,0 +1,17 @@
+-- string building, splitting and hash map counting
+words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+counts: {str: int} = {}
+total = 0
+loop i from 0 until 1_000_000
+    w = words[(i * 7 + i / 3) % words.len] + str(i % 100)
+    counts[w] = (counts.get(w) ?? 0) + 1
+    total += w.len
+end
+show counts.len, total
+parts: [str] = []
+loop i from 0 until 200_000
+    parts.push(str(i))
+end
+joined = parts.join(",")
+back = joined.split(",")
+show joined.len, back.len

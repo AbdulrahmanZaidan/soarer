@@ -26,6 +26,7 @@ from .typesys import (
 
 
 SMALL_INTS = ("i1", "i8", "i16")
+FRESH_ALLOCS = ("soar_list_new",)
 
 class CodegenError(Exception):
     pass
@@ -416,6 +417,8 @@ class CodeGen:
         # extended to a full register; the runtime's small types are all unsigned
         params = [p + " zeroext" if p in SMALL_INTS else p for p in params]
         rret = "zeroext " + ret if ret in SMALL_INTS else ret
+        if name in FRESH_ALLOCS:
+            rret = "noalias " + rret  # returns new memory nothing else points to (like malloc)
         self.decl(name, rret, ", ".join(params))
         return self.call(ret, name, list(zip(params, args)), ret_attr="zeroext " if ret in SMALL_INTS else "")
 
@@ -1807,8 +1810,15 @@ class CodeGen:
         left = cur
         if lt_l != ty:
             left = self.convert_value(cur, ty, lt_l)
-        right = self.gen_borrow(b.right)
-        new = self.binop_values(b, left, right, lt_l, self.ty(b.right))
+        ft = self.float_prim(b.right) if b.op in ("+", "-") and self.lt(lt_l) == self.lt(ty) else None
+        if ft is not None and self.lt(ty) == self.lt(ft) and self.fusable_mul(b.right, ft):
+            # x += a * b, x -= a * b: one fused multiply-add, as for `x + a * b`
+            xa = self.gen_borrow(b.right.left)
+            ya = self.gen_borrow(b.right.right)
+            new = self.fmuladd(ft, xa, ya, left, neg_product=b.op == "-")
+        else:
+            right = self.gen_borrow(b.right)
+            new = self.binop_values(b, left, right, lt_l, self.ty(b.right))
         if rt != ty:
             new = self.convert_value(new, rt, ty, cast=True)
         if self.needs_drop(ty):
@@ -2814,11 +2824,16 @@ class CodeGen:
         esize = self.sizeof(elt)
         l = self.rt("soar_list_new", "ptr", ["i64", "ptr", "i64"], [esize, self.drop_fn_ref(et), str(len(e.items))])
         if e.items:
-            tmp = self.alloca(elt)
-            for it in e.items:
+            # the list was created with room for every item: write them in place instead of
+            # calling soar_list_push per item. The length is stored after each item, so if an
+            # item fails, the items before it are still released with the list. LLVM also sees
+            # the final length, which lets it unroll loops over small literal lists.
+            data = self.load("ptr", self.gep("%SoarList", l, 0, 5))
+            lenp = self.gep("%SoarList", l, 0, 2)
+            for i, it in enumerate(e.items):
                 v = self.gen_expr(it)
-                self.store(elt, v, tmp)
-                self.rt("soar_list_push", "void", ["ptr", "ptr"], [l, tmp])
+                self.store(elt, v, self.gep(elt, data, f"i64 {i}"))
+                self.store("i64", str(i + 1), lenp)
         return l
 
     def new_map(self, kt, vt):
@@ -2979,11 +2994,88 @@ class CodeGen:
             return c
         if op == "in":
             return self.gen_in(e)
+        fused = self.gen_fused(e)
+        if fused is not None:
+            return fused
         a = self.gen_borrow(e.left)
         b = self.gen_borrow(e.right)
         if isinstance(resolve(lt_t), VecT) or isinstance(resolve(rt_t), VecT):
             return self.vec_binop(e, op, a, b, lt_t, rt_t)
         return self.binop_values(e, a, b, lt_t, rt_t)
+
+    # ---------------------------------------------------------------- fused multiply-add
+    # `a * b + c` written as one expression is computed with a single rounding (a fused
+    # multiply-add) on CPUs where that instruction is always present (64-bit ARM), as clang
+    # does for C by default (-ffp-contract=on). Elsewhere it is a multiply and an add. The
+    # rule does not depend on the optimisation level, so debug and release builds give the
+    # same results. Fusion never crosses statements: `t = a * b` then `t + c` rounds twice.
+    def has_fma(self):
+        arch = (self.opts.get("triple") or self.opts.get("arch") or "").split("-")[0]
+        return arch in ("arm64", "aarch64", "arm64e")
+    def float_prim(self, *exprs):
+        """The float type (scalar, or a float SIMD vector) shared by all of exprs, else None."""
+        t = resolve(self.ty(exprs[0]))
+        if isinstance(t, VecT):
+            ok = resolve(t.elem).is_float and all(
+                isinstance(resolve(self.ty(x)), VecT) and self.lt(self.ty(x)) == self.lt(t) for x in exprs[1:])
+            return t if ok else None
+        if not (isinstance(t, Prim) and t.is_float):
+            return None
+        return t if all(resolve(self.ty(x)) is t for x in exprs[1:]) else None
+
+    def fusable_mul(self, m, t):
+        if not (isinstance(m, A.Binary) and m.op == "*" and getattr(m, "method", None) is None):
+            return False
+        mt = self.float_prim(m, m.left, m.right)
+        return mt is not None and self.lt(mt) == self.lt(t)
+
+    def fmuladd(self, t, x, y, c, neg_product=False, neg_addend=False):
+        lt = self.lt(t)
+        if not self.has_fma():
+            p = self.tmp()
+            self.emit(f"{p} = fmul {lt} {x}, {y}")
+            r = self.tmp()
+            if neg_product:
+                self.emit(f"{r} = fsub {lt} {c}, {p}")
+            elif neg_addend:
+                self.emit(f"{r} = fsub {lt} {p}, {c}")
+            else:
+                self.emit(f"{r} = fadd {lt} {p}, {c}")
+            return r
+        if neg_product:
+            n = self.tmp()
+            self.emit(f"{n} = fneg {lt} {x}")
+            x = n
+        if neg_addend:
+            n = self.tmp()
+            self.emit(f"{n} = fneg {lt} {c}")
+            c = n
+        if isinstance(t, VecT):
+            intr = self.vec_intr("fma", t)  # the same rule for SIMD vectors, lane by lane
+        else:
+            intr = f"llvm.fma.{'f32' if t.bits == 32 else 'f64'}"
+        self.decl(intr, lt, f"{lt}, {lt}, {lt}")
+        r = self.tmp()
+        self.emit(f"{r} = call {lt} @{intr}({lt} {x}, {lt} {y}, {lt} {c})")
+        return r
+
+    def gen_fused(self, e):
+        if e.op not in ("+", "-") or getattr(e, "method", None) is not None:
+            return None
+        t = self.float_prim(e, e.left, e.right)
+        if t is None:
+            return None
+        if self.fusable_mul(e.left, t):  # a * b +- c (operands evaluated left to right)
+            x = self.gen_borrow(e.left.left)
+            y = self.gen_borrow(e.left.right)
+            c = self.gen_borrow(e.right)
+            return self.fmuladd(t, x, y, c, neg_addend=e.op == "-")
+        if self.fusable_mul(e.right, t):  # c +- a * b
+            c = self.gen_borrow(e.left)
+            x = self.gen_borrow(e.right.left)
+            y = self.gen_borrow(e.right.right)
+            return self.fmuladd(t, x, y, c, neg_product=e.op == "-")
+        return None
 
     # ---------------------------------------------------------------- SIMD vectors
     def vec_splat_const(self, vt, c):

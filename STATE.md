@@ -55,8 +55,9 @@ Linux CI jobs (written, not yet run on GitHub).
 
 1. Keep the GitHub CI green (github.com/AbdulrahmanZaidan/soarer): Linux x86_64 and arm64
    run there; check the macOS job on `macos-latest`.
-2. nbody is about 1.17x C and 1.4x Rust: the inner loop is clean (no bounds checks, TBAA),
-   so compare the generated assembly with C's and Rust's. sieve is about 1.13x C (the inner marking loop keeps a bounds check C does not have).
+2. nbody now matches C (1.01x) and is about 1.25x Rust (Rust uses a fixed-size array).
+   sieve is about 1.11x C: the inner marking loop keeps a bounds check C does not have.
+   Self-hosting: the compiler is being ported to Soarer, starting with the lexer.
 3. Try the VS Code extension inside VS Code itself (tested only against a stand-in API).
 4. Wider SIMD: 256-bit types where AVX2 is available, lane masks/select, conversions
    between vector types (`f32x4` to `i32x4`).

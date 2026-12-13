@@ -1133,6 +1133,7 @@ SoarList *soar_list_new(int64_t esize, soar_drop_fn edrop, int64_t cap) {
     l->edrop = edrop;
     l->cap = cap > 0 ? cap : 0;
     l->data = l->cap ? (char *)malloc((size_t)(l->cap * (esize ? esize : 1))) : NULL;
+    if (l->cap && !l->data) soar_panic("out of memory creating a list", NULL);
     return l;
 }
 

@@ -59,10 +59,11 @@ end
 
 -- scalar version of exactly the same arithmetic, for checking and timing
 task step_scalar(pos: [f32], vel: [f32], n: int, dt: f32, frame: int)
+    gy = GRAVITY * dt  -- computed once, as in step_simd (`a + b * c` would round only once)
     loop i from 0 until n
         o = i * 4
         vx = vel[o] + 0.0
-        vy = vel[o + 1] + GRAVITY * dt
+        vy = vel[o + 1] + gy
         vz = vel[o + 2] + 0.0
         px = pos[o] + vx * dt
         py = pos[o + 1] + vy * dt

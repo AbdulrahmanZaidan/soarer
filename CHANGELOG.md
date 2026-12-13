@@ -97,6 +97,15 @@
   as the VS Code extension's icon and the icon of `.soar` files. Image files are in
   `assets/`.
 
+- nbody now runs at the speed of C (was about 1.17x). List literals are built in place
+  (one allocation, items written directly, length visible to LLVM), and `a * b + c`
+  written as one float expression is a fused multiply-add on 64-bit ARM, as clang does
+  for C. The rule is the same in debug and release builds, also applies to float SIMD
+  vectors, and is a multiply and an add on CPUs without a guaranteed FMA (x86_64 builds).
+  `soar_list_new` now panics instead of crashing when memory runs out. The particles
+  demo's scalar path computes `GRAVITY * dt` once, like its SIMD path, so both round
+  the same way.
+
 ## 0.1.0 (unreleased, 2026-12-13)
 
 First working version.

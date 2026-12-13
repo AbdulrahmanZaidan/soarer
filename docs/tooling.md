@@ -28,6 +28,20 @@ What the compiler does for speed, beyond LLVM's own passes:
 - **List alias information.** List lengths and data pointers are marked as never sharing
   memory with list elements, so LLVM keeps them in registers while a loop writes elements.
   This made the sieve benchmark about 2x faster and nbody about 1.8x faster.
+- **List literals built in place.** `[a, b, c]` allocates once and writes the items
+  directly, with no per-item runtime call. The length is visible to LLVM, so loops over
+  a small literal list can be unrolled as in C.
+- **Bools stored as bytes.** List elements of type `bool` are read and written as bytes
+  (as clang does for C's `bool`), so LLVM vectorises loops over them.
+- **Top-level variables in registers.** In release builds, a top-level variable that no
+  task, lambda or test uses is a local of the program's main function, so LLVM can keep
+  it in a register. Debug builds keep it a global, so the debugger can show it.
+- **Fused multiply-add.** `a * b + c` and `x += a * b`, written as one expression on
+  floats or float SIMD vectors, compile to one fused multiply-add (a single rounding) on
+  64-bit ARM, where that instruction always exists. This is clang's default for C.
+  Elsewhere it is a multiply and an add. Debug and release builds give the same result,
+  and fusion never crosses statements. Together with the in-place list literals this
+  brought nbody from about 1.17x C to the same speed as C.
 - **Inline `swap`.** `swap` on a list is plain loads and stores, not a runtime call.
 - **`sort` on a list of numbers** calls a runtime routine, a simplified pattern-defeating
   quicksort. It partitions in blocks without branches, so random data causes no branch

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -177,7 +178,8 @@ def host_os():
 
 def compile_ir(path, reporter, text=None, debug=True, dwarf=False):
     prog, ch = frontend(path, reporter, text, debug)
-    cg = CodeGen(ch, {"debug": debug, "source": os.path.basename(path), "dwarf": dwarf})
+    cg = CodeGen(ch, {"debug": debug, "source": os.path.basename(path), "dwarf": dwarf,
+                      "arch": (hosted_target() or platform.machine()).split("-")[0]})
     ir = cg.generate()
     reporter.check()
     return ir, ch

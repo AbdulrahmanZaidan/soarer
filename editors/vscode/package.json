@@ -5,6 +5,15 @@
   "version": "0.1.0",
   "publisher": "soarer-lang",
   "license": "MIT",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AbdulrahmanZaidan/soarer"
+  },
+  "galleryBanner": {
+    "color": "#0b1033",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -28,7 +37,11 @@
         "extensions": [
           ".soar"
         ],
-        "configuration": "./language-configuration.json"
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icon.png",
+          "dark": "./icon.png"
+        }
       }
     ],
     "grammars": [

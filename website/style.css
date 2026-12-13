@@ -1,12 +1,13 @@
-:root { --bg:#fbfaf7; --fg:#1f2230; --mut:#646b7d; --acc:#6d3fe0; --line:#e6e3dc; --code:#f2efe8; --side:#f5f3ee;
-  --k:#8a2be2; --s:#1d7f4e; --n:#b25d00; --c:#8b8f9c; --t:#1f6fb2; }
-[data-theme="dark"] { --bg:#15161c; --fg:#e4e5ec; --mut:#9aa0b2; --acc:#a98bff; --line:#2a2c37; --code:#1e2029; --side:#191a21;
-  --k:#c79bff; --s:#7fd3a0; --n:#f0b26b; --c:#6f7486; --t:#7fb8ec; }
+:root { --bg:#fbfbfd; --fg:#0b1033; --mut:#5d6580; --acc:#0043fb; --line:#e2e6ef; --code:#eef1f7; --side:#f3f5fa;
+  --k:#2b3fd1; --s:#1d7f4e; --n:#b25d00; --c:#8b8f9c; --t:#1f6fb2; }
+[data-theme="dark"] { --bg:#0d1117; --fg:#e6e9f2; --mut:#9aa3b8; --acc:#3aa8ff; --line:#232a36; --code:#161b24; --side:#10151d;
+  --k:#8fb0ff; --s:#7fd3a0; --n:#f0b26b; --c:#6f7486; --t:#7fb8ec; }
 * { box-sizing:border-box }
 body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif }
 header { position:sticky; top:0; z-index:5; display:flex; gap:14px; align-items:center; padding:10px 20px;
   background:var(--bg); border-bottom:1px solid var(--line) }
-.brand { font-weight:700; font-size:20px; color:var(--acc); text-decoration:none; letter-spacing:.02em }
+.brand { display:flex; align-items:center; gap:8px; font-weight:800; font-style:italic; font-size:21px; color:var(--fg); text-decoration:none; letter-spacing:.01em }
+.brand img { width:30px; height:30px }
 #search { flex:1; max-width:420px; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--code); color:var(--fg); font-size:15px }
 #results { position:absolute; top:52px; left:120px; width:480px; max-height:60vh; overflow:auto; background:var(--bg);
   border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 30px rgba(0,0,0,.15); display:none }
@@ -37,3 +38,11 @@ blockquote { margin:1em 0; padding:10px 16px; border-left:4px solid var(--acc); 
   main { padding:18px } #results { left:10px; width:calc(100vw - 20px) } }
 .slogan { color: var(--muted, #888); font-style: italic; margin-left: 1rem; font-size: .9rem; }
 @media (max-width: 700px) { .slogan { display: none; } }
+
+/* home page logo: the wordmark is navy, so dark mode shows the white-text variant */
+.hero { text-align:center; margin:8px 0 28px }
+.hero img { width:240px; max-width:60%; height:auto }
+.hero .tagline { margin:6px 0 0; color:var(--mut); font-style:italic; font-size:18px }
+.logo-dark { display:none }
+[data-theme="dark"] .logo-light { display:none }
+[data-theme="dark"] .logo-dark { display:inline }

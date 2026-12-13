@@ -92,6 +92,11 @@
 - CI: the macOS job uses `macos-latest` (the `macos-14` image is no longer offered), and
   the checkout/setup-python actions moved to versions that run on Node 24.
 
+- The Soarer logo: at the top of the README (with a white-text variant for dark mode), on
+  the documentation site (header, home page, favicon) with colours taken from the logo, and
+  as the VS Code extension's icon and the icon of `.soar` files. Image files are in
+  `assets/`.
+
 ## 0.1.0 (unreleased, 2026-12-13)
 
 First working version.

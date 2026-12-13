@@ -1,6 +1,11 @@
-# Soarer
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <img src="assets/logo.png" alt="Soarer" width="260">
+  </picture>
+</p>
 
-*Simple by design. Fast by nature.*
+<p align="center"><em>Simple by design. Fast by nature.</em></p>
 
 Soarer is a statically typed, compiled, general-purpose programming language with
 beginner-friendly English keywords and native performance. Programs compile through

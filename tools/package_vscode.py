@@ -20,7 +20,7 @@ from xml.sax.saxutils import escape
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXT = os.path.join(ROOT, "editors", "vscode")
 FILES = ["package.json", "extension.js", "language-configuration.json", "README.md",
-         "syntaxes/soarer.tmLanguage.json", "snippets/soarer.json"]
+         "syntaxes/soarer.tmLanguage.json", "snippets/soarer.json", "icon.png"]
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -28,6 +28,7 @@ CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".js" ContentType="application/javascript"/>
   <Default Extension=".md" ContentType="text/markdown"/>
   <Default Extension=".txt" ContentType="text/plain"/>
+  <Default Extension=".png" ContentType="image/png"/>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>
 """
@@ -55,6 +56,7 @@ def manifest(pkg):
       <Property Id="Microsoft.VisualStudio.Services.Content.Pricing" Value="Free"/>
     </Properties>
     <License>extension/LICENSE.txt</License>
+    <Icon>extension/icon.png</Icon>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Code"/>
@@ -64,6 +66,7 @@ def manifest(pkg):
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true"/>
   </Assets>
 </PackageManifest>
 """
@@ -75,6 +78,10 @@ def referenced_paths(pkg):
     out += [l["configuration"] for l in c.get("languages", []) if "configuration" in l]
     out += [g["path"] for g in c.get("grammars", [])]
     out += [s["path"] for s in c.get("snippets", [])]
+    if "icon" in pkg:
+        out.append(pkg["icon"])
+    for l in c.get("languages", []):
+        out += list(l.get("icon", {}).values())
     return [os.path.normpath(p) for p in out]
 
 

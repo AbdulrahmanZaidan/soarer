@@ -180,6 +180,9 @@ def build():
     os.makedirs(OUT)
     shutil.copy(os.path.join(HERE, "style.css"), OUT)
     shutil.copy(os.path.join(HERE, "site.js"), OUT)
+    shutil.copy(os.path.join(HERE, "favicon.png"), OUT)
+    for name in ("logo.png", "logo-dark.png", "mark.png"):
+        shutil.copy(os.path.join(ROOT, "assets", name), OUT)
     nav = "".join(f'<a href="{slug}.html" data-slug="{slug}">{html.escape(title)}</a>' for _, slug, title in PAGES)
     index = []
     for src, slug, title in PAGES:
@@ -187,17 +190,25 @@ def build():
         if not os.path.exists(path):
             continue
         md = open(path, encoding="utf-8").read()
+        hero = ""
+        if slug == "index":
+            # the README opens with an HTML logo block for GitHub; the site draws its own
+            md = re.sub(r"\A(?:\s*<[^\n]*\n)+", "", md).lstrip("\n")
+            hero = ('<div class="hero"><img class="logo-light" src="logo.png" alt="Soarer">'
+                    '<img class="logo-dark" src="logo-dark.png" alt="Soarer">'
+                    '<p class="tagline">Simple by design. Fast by nature.</p></div>')
         body, toc = md_to_html(md, os.path.dirname(src))
+        body = hero + body
         toc_html = "".join(f'<a class="l{l}" href="#{sid}">{html.escape(t)}</a>' for l, t, sid in toc)
         for lvl, t, sid in toc:
             index.append({"page": slug, "title": title, "section": t, "id": sid})
         index.append({"page": slug, "title": title, "section": "", "id": "", "text": plain(md)[:4000]})
         page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} - Soarer</title><link rel="stylesheet" href="style.css">
+<title>{html.escape(title)} - Soarer</title><link rel="icon" type="image/png" href="favicon.png"><link rel="stylesheet" href="style.css">
 <script>document.documentElement.dataset.theme = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")</script>
 </head><body data-page="{slug}">
-<header><a class="brand" href="index.html">Soarer</a><input id="search" type="search" placeholder="Search docs  ( / )" autocomplete="off">
+<header><a class="brand" href="index.html"><img src="mark.png" alt="">Soarer</a><input id="search" type="search" placeholder="Search docs  ( / )" autocomplete="off">
 <span class="slogan">Simple by design. Fast by nature.</span><div id="results"></div><button id="theme" title="Toggle dark mode">◐</button></header>
 <div class="layout"><nav class="side">{nav}</nav><main>{body}</main><aside class="toc">{toc_html}</aside></div>
 <script src="search-index.js"></script><script src="site.js"></script></body></html>"""

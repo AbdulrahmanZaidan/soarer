@@ -1,0 +1,990 @@
+/* Soarer core runtime: memory, strings, collections, errors and I/O. */
+#include "soar_rt.h"
+
+#include <ctype.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <execinfo.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+_Thread_local void *soar_err = NULL;
+
+/* provided by generated code (prelude `Error` object) */
+extern void *soar_make_error(SoarStr *msg);
+extern SoarStr *soar_error_text(void *err);
+
+static int g_argc;
+static char **g_argv;
+
+/* ------------------------------------------------------------------ memory */
+/* SOARER_LEAKCHECK=1 counts live reference-counted objects and reports them at exit */
+static int g_leakcheck;
+static int64_t g_live;
+
+static void leak_report(void) {
+    fflush(stdout);
+    fprintf(stderr, "soarer leakcheck: %lld reference-counted object(s) still alive at exit\n", (long long)g_live);
+}
+
+void *soar_alloc(int64_t size, soar_drop_fn drop) {
+    SoarHdr *h = (SoarHdr *)calloc(1, (size_t)size);
+    if (!h) soar_panic("out of memory", NULL);
+    if (g_leakcheck) __atomic_fetch_add(&g_live, 1, __ATOMIC_RELAXED);
+    h->rc = 1;
+    h->drop = drop;
+    return h;
+}
+
+void soar_retain(void *p) {
+    if (!p) return;
+    SoarHdr *h = (SoarHdr *)p;
+    if (h->rc < 0) return;
+    __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+}
+
+void soar_release(void *p) {
+    if (!p) return;
+    SoarHdr *h = (SoarHdr *)p;
+    if (h->rc < 0) return;
+    if (__atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL) == 1) {
+        if (h->drop) h->drop(p);
+        if (g_leakcheck) __atomic_fetch_sub(&g_live, 1, __ATOMIC_RELAXED);
+        free(p);
+    }
+}
+
+void soar_drop_ptr_elem(void *slot) { soar_release(*(void **)slot); }
+void soar_retain_ptr_elem(void *slot) { soar_retain(*(void **)slot); }
+
+void *soar_raw_alloc(int64_t size) {
+    void *p = calloc(1, (size_t)(size > 0 ? size : 1));
+    if (!p) soar_panic("out of memory in alloc", NULL);
+    return p;
+}
+void soar_raw_free(void *p) { free(p); }
+void *soar_raw_realloc(void *p, int64_t size) { return realloc(p, (size_t)size); }
+void soar_memcpy(void *d, const void *s, int64_t n) { memmove(d, s, (size_t)n); }
+void soar_memset(void *d, int64_t v, int64_t n) { memset(d, (int)v, (size_t)n); }
+void *soar_aligned_alloc(int64_t size, int64_t align) {
+    void *p = NULL;
+    if (align < (int64_t)sizeof(void *)) align = sizeof(void *);
+    if (posix_memalign(&p, (size_t)align, (size_t)size) != 0) soar_panic("out of memory in aligned alloc", NULL);
+    memset(p, 0, (size_t)size);
+    return p;
+}
+
+/* ------------------------------------------------------------------ panics */
+/* Turn a generated symbol such as `Player.move#12.cold.1` into `Player.move`. */
+static void pretty_name(const char *s, char *out, size_t sz) {
+    if (strncmp(s, "top.", 4) == 0) {
+        if (strcmp(s + 4, "main") == 0 || strncmp(s + 4, "main.", 5) == 0) snprintf(out, sz, "<top level>");
+        else snprintf(out, sz, "<module %s>", s + 4);
+        char *c = strstr(out, ".cold");
+        if (c) { c[0] = '>'; c[1] = 0; }
+        return;
+    }
+    size_t n = 0;
+    for (; s[n] && s[n] != '#' && n + 1 < sz; n++) out[n] = s[n];
+    out[n] = 0;
+    char *c = strstr(out, ".cold.");
+    if (c) *c = 0;
+}
+
+static void print_trace(void) {
+    if (getenv("SOARER_NO_TRACE")) return;
+    void *frames[64];
+    int n = backtrace(frames, 64);
+    int shown = 0;
+    char last[256] = "";
+    fprintf(stderr, "stack trace (most recent call first):\n");
+    for (int i = 1; i < n && shown < 20; i++) {
+        Dl_info info;
+        /* return addresses point after the call; step back into the calling function */
+        if (dladdr((char *)frames[i] - 1, &info) && info.dli_sname) {
+            const char *s = info.dli_sname;
+            if (strncmp(s, "soar_", 5) == 0 || strncmp(s, "drop.", 5) == 0 || strcmp(s, "start") == 0) continue;
+            if (strcmp(s, "main") == 0) break;
+            char name[256];
+            pretty_name(s, name, sizeof name);
+            if (strcmp(name, last) == 0) continue;
+            snprintf(last, sizeof last, "%s", name);
+            fprintf(stderr, "  at %s\n", name);
+            shown++;
+        }
+    }
+    if (!shown) fprintf(stderr, "  (build in debug mode for a stack trace)\n");
+}
+
+void soar_panic(const char *msg, const char *loc) {
+    fflush(stdout);
+    fprintf(stderr, "\npanic: %s\n", msg);
+    if (loc) fprintf(stderr, "  --> %s\n", loc);
+    print_trace();
+    exit(101);
+}
+
+void soar_panic_str(SoarStr *msg, const char *loc) { soar_panic(msg ? msg->data : "(null)", loc); }
+
+void soar_panic_index(int64_t i, int64_t len, const char *loc) {
+    char buf[160];
+    snprintf(buf, sizeof buf, "index %lld is out of bounds (length is %lld)", (long long)i, (long long)len);
+    soar_panic(buf, loc);
+}
+
+void soar_panic_div(const char *loc) { soar_panic("division by zero", loc); }
+void soar_panic_overflow(const char *loc) { soar_panic("integer overflow", loc); }
+void soar_panic_unwrap(const char *loc) { soar_panic("value is empty", loc); }
+void soar_panic_assert(SoarStr *msg, const char *loc) {
+    char buf[512];
+    snprintf(buf, sizeof buf, "assertion failed%s%s", msg ? ": " : "", msg ? msg->data : "");
+    soar_panic(buf, loc);
+}
+void soar_panic_key(const char *loc) { soar_panic("key not found in map (use .get(key) for an optional result)", loc); }
+
+void soar_set_error(const char *msg) {
+    SoarStr *s = soar_str_new(msg, (int64_t)strlen(msg));
+    void *e = soar_make_error(s);
+    soar_release(s);
+    if (soar_err) soar_release(soar_err);
+    soar_err = e;
+}
+
+void soar_set_error_obj(void *e) {
+    if (soar_err) soar_release(soar_err);
+    soar_err = e;
+}
+
+void soar_discard_error(void) {
+    if (soar_err) { soar_release(soar_err); soar_err = NULL; }
+}
+
+/* vtable layout: { i64 id, vtable *parent, SoarStr *name, fn slots[] } */
+typedef struct SoarVT { int64_t id; struct SoarVT *parent; void *name; } SoarVT;
+bool soar_vt_is(void *vt, void *target) {
+    for (SoarVT *v = (SoarVT *)vt; v; v = v->parent)
+        if (v == target) return true;
+    return false;
+}
+
+void *soar_take_error(void) {
+    void *e = soar_err;
+    soar_err = NULL;
+    return e;
+}
+
+void soar_uncaught(void *err) {
+    fflush(stdout);
+    SoarStr *t = err ? soar_error_text(err) : NULL;
+    fprintf(stderr, "\nerror: %s\n", t ? t->data : "unknown error");
+    fprintf(stderr, "  (this error was not handled; wrap the code in `attempt ... recover err ... end`)\n");
+    exit(1);
+}
+
+void soar_init(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+    setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+    const char *lc = getenv("SOARER_LEAKCHECK");
+    if (lc && *lc && *lc != '0') {
+        g_leakcheck = 1;
+        atexit(leak_report);
+    }
+}
+
+void soar_exit(int64_t code) {
+    fflush(stdout);
+    exit((int)code);
+}
+
+/* ------------------------------------------------------------------ strings */
+SoarStr *soar_str_new(const char *data, int64_t len) {
+    SoarStr *s = (SoarStr *)soar_alloc((int64_t)sizeof(SoarStr) + len + 1, NULL);
+    s->len = len;
+    if (len) memcpy(s->data, data, (size_t)len);
+    s->data[len] = 0;
+    return s;
+}
+
+static SoarStr *str_alloc(int64_t len) {
+    SoarStr *s = (SoarStr *)soar_alloc((int64_t)sizeof(SoarStr) + len + 1, NULL);
+    s->len = len;
+    s->data[len] = 0;
+    return s;
+}
+
+SoarStr *soar_str_from_cstr(const char *c) {
+    if (!c) return str_alloc(0);
+    return soar_str_new(c, (int64_t)strlen(c));
+}
+
+SoarStr *soar_str_concat(SoarStr *a, SoarStr *b) {
+    SoarStr *s = str_alloc(a->len + b->len);
+    memcpy(s->data, a->data, (size_t)a->len);
+    memcpy(s->data + a->len, b->data, (size_t)b->len);
+    return s;
+}
+
+/* Join a list of strings with a separator in one allocation. */
+SoarStr *soar_str_join(SoarList *l, SoarStr *sep) {
+    SoarStr **items = (SoarStr **)l->data;
+    int64_t total = 0;
+    for (int64_t i = 0; i < l->len; i++) total += items[i]->len;
+    if (l->len > 1) total += sep->len * (l->len - 1);
+    SoarStr *s = str_alloc(total);
+    char *p = s->data;
+    for (int64_t i = 0; i < l->len; i++) {
+        if (i) { memcpy(p, sep->data, (size_t)sep->len); p += sep->len; }
+        memcpy(p, items[i]->data, (size_t)items[i]->len);
+        p += items[i]->len;
+    }
+    return s;
+}
+
+bool soar_str_eq(SoarStr *a, SoarStr *b) {
+    if (a == b) return true;
+    return a->len == b->len && memcmp(a->data, b->data, (size_t)a->len) == 0;
+}
+
+int64_t soar_str_cmp(SoarStr *a, SoarStr *b) {
+    int64_t n = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->data, b->data, (size_t)n);
+    if (c) return c < 0 ? -1 : 1;
+    return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
+}
+
+uint64_t soar_hash_bytes(const void *p, int64_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    uint64_t h = 1469598103934665603ULL;
+    for (int64_t i = 0; i < n; i++) {
+        h ^= b[i];
+        h *= 1099511628211ULL;
+    }
+    h ^= h >> 29;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 32;
+    return h;
+}
+
+uint64_t soar_str_hash(SoarStr *s) { return soar_hash_bytes(s->data, s->len); }
+
+uint8_t soar_str_byte(SoarStr *s, int64_t i, const char *loc) {
+    if ((uint64_t)i >= (uint64_t)s->len) soar_panic_index(i, s->len, loc);
+    return (uint8_t)s->data[i];
+}
+
+SoarStr *soar_str_slice(SoarStr *s, int64_t lo, int64_t hi, const char *loc) {
+    if (lo < 0 || hi > s->len || lo > hi) {
+        char buf[160];
+        snprintf(buf, sizeof buf, "text slice %lld..<%lld is out of bounds (length is %lld)", (long long)lo,
+                 (long long)hi, (long long)s->len);
+        soar_panic(buf, loc);
+    }
+    return soar_str_new(s->data + lo, hi - lo);
+}
+
+SoarStr *soar_str_upper(SoarStr *s) {
+    SoarStr *r = soar_str_new(s->data, s->len);
+    for (int64_t i = 0; i < r->len; i++) r->data[i] = (char)toupper((unsigned char)r->data[i]);
+    return r;
+}
+SoarStr *soar_str_lower(SoarStr *s) {
+    SoarStr *r = soar_str_new(s->data, s->len);
+    for (int64_t i = 0; i < r->len; i++) r->data[i] = (char)tolower((unsigned char)r->data[i]);
+    return r;
+}
+static SoarStr *trim_impl(SoarStr *s, int left, int right) {
+    int64_t a = 0, b = s->len;
+    if (left) while (a < b && isspace((unsigned char)s->data[a])) a++;
+    if (right) while (b > a && isspace((unsigned char)s->data[b - 1])) b--;
+    return soar_str_new(s->data + a, b - a);
+}
+SoarStr *soar_str_trim(SoarStr *s) { return trim_impl(s, 1, 1); }
+SoarStr *soar_str_trimStart(SoarStr *s) { return trim_impl(s, 1, 0); }
+SoarStr *soar_str_trimEnd(SoarStr *s) { return trim_impl(s, 0, 1); }
+
+static int64_t find_impl(SoarStr *s, const char *needle, int64_t n, int64_t from) {
+    if (n == 0) return from <= s->len ? from : -1;
+    for (int64_t i = from; i + n <= s->len; i++)
+        if (s->data[i] == needle[0] && memcmp(s->data + i, needle, (size_t)n) == 0) return i;
+    return -1;
+}
+int64_t soar_str_find(SoarStr *s, SoarStr *t) { return find_impl(s, t->data, t->len, 0); }
+bool soar_str_contains(SoarStr *s, SoarStr *t) { return find_impl(s, t->data, t->len, 0) >= 0; }
+bool soar_str_contains_char(SoarStr *s, int32_t c) {
+    char buf[4];
+    int n;
+    if (c < 0x80) { buf[0] = (char)c; n = 1; }
+    else if (c < 0x800) { buf[0] = (char)(0xC0 | (c >> 6)); buf[1] = (char)(0x80 | (c & 63)); n = 2; }
+    else if (c < 0x10000) { buf[0] = (char)(0xE0 | (c >> 12)); buf[1] = (char)(0x80 | ((c >> 6) & 63)); buf[2] = (char)(0x80 | (c & 63)); n = 3; }
+    else { buf[0] = (char)(0xF0 | (c >> 18)); buf[1] = (char)(0x80 | ((c >> 12) & 63)); buf[2] = (char)(0x80 | ((c >> 6) & 63)); buf[3] = (char)(0x80 | (c & 63)); n = 4; }
+    return find_impl(s, buf, n, 0) >= 0;
+}
+bool soar_str_startsWith(SoarStr *s, SoarStr *t) { return t->len <= s->len && memcmp(s->data, t->data, (size_t)t->len) == 0; }
+bool soar_str_endsWith(SoarStr *s, SoarStr *t) {
+    return t->len <= s->len && memcmp(s->data + s->len - t->len, t->data, (size_t)t->len) == 0;
+}
+
+SoarStr *soar_str_replace(SoarStr *s, SoarStr *a, SoarStr *b) {
+    if (a->len == 0) return soar_str_new(s->data, s->len);
+    SoarSB sb;
+    soar_sb_init(&sb);
+    int64_t i = 0;
+    for (;;) {
+        int64_t j = find_impl(s, a->data, a->len, i);
+        if (j < 0) break;
+        soar_sb_cstr(&sb, s->data + i, j - i);
+        soar_sb_cstr(&sb, b->data, b->len);
+        i = j + a->len;
+    }
+    soar_sb_cstr(&sb, s->data + i, s->len - i);
+    return soar_sb_finish(&sb);
+}
+
+SoarList *soar_str_split(SoarStr *s, SoarStr *sep) {
+    SoarList *l = soar_list_new(sizeof(void *), soar_drop_ptr_elem, 4);
+    int64_t i = 0;
+    if (sep->len == 0) {
+        for (int64_t k = 0; k < s->len; k++) {
+            SoarStr *p = soar_str_new(s->data + k, 1);
+            soar_list_push(l, &p);
+        }
+        return l;
+    }
+    for (;;) {
+        int64_t j = find_impl(s, sep->data, sep->len, i);
+        int64_t end = j < 0 ? s->len : j;
+        SoarStr *p = soar_str_new(s->data + i, end - i);
+        soar_list_push(l, &p);
+        if (j < 0) break;
+        i = j + sep->len;
+    }
+    return l;
+}
+
+SoarList *soar_str_lines(SoarStr *s) {
+    SoarList *l = soar_list_new(sizeof(void *), soar_drop_ptr_elem, 4);
+    int64_t i = 0;
+    while (i < s->len) {
+        int64_t j = i;
+        while (j < s->len && s->data[j] != '\n') j++;
+        int64_t end = j;
+        if (end > i && s->data[end - 1] == '\r') end--;
+        SoarStr *p = soar_str_new(s->data + i, end - i);
+        soar_list_push(l, &p);
+        i = j + 1;
+    }
+    return l;
+}
+
+SoarStr *soar_str_repeat(SoarStr *s, int64_t n) {
+    if (n <= 0) return str_alloc(0);
+    SoarStr *r = str_alloc(s->len * n);
+    for (int64_t i = 0; i < n; i++) memcpy(r->data + i * s->len, s->data, (size_t)s->len);
+    return r;
+}
+
+SoarStr *soar_str_reverse(SoarStr *s) {
+    SoarStr *r = str_alloc(s->len);
+    for (int64_t i = 0; i < s->len; i++) r->data[i] = s->data[s->len - 1 - i];
+    return r;
+}
+
+static SoarStr *pad_impl(SoarStr *s, int64_t w, int left) {
+    if (s->len >= w) return soar_str_new(s->data, s->len);
+    SoarStr *r = str_alloc(w);
+    int64_t pad = w - s->len;
+    if (left) { memset(r->data, ' ', (size_t)pad); memcpy(r->data + pad, s->data, (size_t)s->len); }
+    else { memcpy(r->data, s->data, (size_t)s->len); memset(r->data + s->len, ' ', (size_t)pad); }
+    return r;
+}
+SoarStr *soar_str_padLeft(SoarStr *s, int64_t w) { return pad_impl(s, w, 1); }
+SoarStr *soar_str_padRight(SoarStr *s, int64_t w) { return pad_impl(s, w, 0); }
+
+/* UTF-8 decoding: returns code point, advances *i */
+int32_t soar_utf8_next(SoarStr *s, int64_t *i) {
+    const unsigned char *d = (const unsigned char *)s->data;
+    int64_t k = *i;
+    unsigned c = d[k];
+    int32_t cp;
+    int n;
+    if (c < 0x80) { cp = (int32_t)c; n = 1; }
+    else if ((c >> 5) == 6 && k + 1 < s->len) { cp = (int32_t)(((c & 31) << 6) | (d[k + 1] & 63)); n = 2; }
+    else if ((c >> 4) == 14 && k + 2 < s->len) { cp = (int32_t)(((c & 15) << 12) | ((d[k + 1] & 63) << 6) | (d[k + 2] & 63)); n = 3; }
+    else if ((c >> 3) == 30 && k + 3 < s->len) { cp = (int32_t)(((c & 7) << 18) | ((d[k + 1] & 63) << 12) | ((d[k + 2] & 63) << 6) | (d[k + 3] & 63)); n = 4; }
+    else { cp = 0xFFFD; n = 1; }
+    *i = k + n;
+    return cp;
+}
+
+int64_t soar_str_charCount(SoarStr *s) {
+    int64_t n = 0;
+    for (int64_t i = 0; i < s->len; i++)
+        if (((unsigned char)s->data[i] & 0xC0) != 0x80) n++;
+    return n;
+}
+
+SoarList *soar_str_chars(SoarStr *s) {
+    SoarList *l = soar_list_new(4, NULL, s->len);
+    int64_t i = 0;
+    while (i < s->len) {
+        int32_t c = soar_utf8_next(s, &i);
+        soar_list_push(l, &c);
+    }
+    return l;
+}
+
+SoarList *soar_str_bytes(SoarStr *s) {
+    SoarList *l = soar_list_new(1, NULL, s->len);
+    for (int64_t i = 0; i < s->len; i++) soar_list_push(l, &s->data[i]);
+    return l;
+}
+
+SoarStr *soar_str_from_char(int32_t c) {
+    SoarSB sb;
+    soar_sb_init(&sb);
+    soar_sb_char(&sb, c);
+    return soar_sb_finish(&sb);
+}
+
+SoarStr *soar_str_from_bytes(SoarList *l) { return soar_str_new(l->data, l->len); }
+
+int64_t soar_str_toInt(SoarStr *s) {
+    const char *p = s->data;
+    while (isspace((unsigned char)*p)) p++;
+    if (!*p) { soar_set_error("cannot convert empty text to a number"); return 0; }
+    char *end;
+    errno = 0;
+    long long v = strtoll(p, &end, 10);
+    while (isspace((unsigned char)*end)) end++;
+    if (*end || errno) {
+        char buf[300];
+        snprintf(buf, sizeof buf, "cannot convert \"%.200s\" to an integer", s->data);
+        soar_set_error(buf);
+        return 0;
+    }
+    return v;
+}
+
+double soar_str_toFloat(SoarStr *s) {
+    const char *p = s->data;
+    while (isspace((unsigned char)*p)) p++;
+    char *end;
+    double v = strtod(p, &end);
+    while (isspace((unsigned char)*end)) end++;
+    if (*end || end == p) {
+        char buf[300];
+        snprintf(buf, sizeof buf, "cannot convert \"%.200s\" to a number", s->data);
+        soar_set_error(buf);
+        return 0;
+    }
+    return v;
+}
+
+const char *soar_str_cstr(SoarStr *s) { return s ? s->data : ""; }
+
+/* ------------------------------------------------------------------ string builder */
+void soar_sb_init(SoarSB *sb) {
+    sb->cap = 64;
+    sb->len = 0;
+    sb->buf = (char *)malloc((size_t)sb->cap);
+}
+
+static void sb_grow(SoarSB *sb, int64_t extra) {
+    if (sb->len + extra + 1 <= sb->cap) return;
+    while (sb->len + extra + 1 > sb->cap) sb->cap *= 2;
+    sb->buf = (char *)realloc(sb->buf, (size_t)sb->cap);
+}
+
+void soar_sb_cstr(SoarSB *sb, const char *s, int64_t n) {
+    sb_grow(sb, n);
+    memcpy(sb->buf + sb->len, s, (size_t)n);
+    sb->len += n;
+}
+
+void soar_sb_str(SoarSB *sb, SoarStr *s) { soar_sb_cstr(sb, s->data, s->len); }
+
+void soar_sb_str_quoted(SoarSB *sb, SoarStr *s) {
+    soar_sb_cstr(sb, "\"", 1);
+    for (int64_t i = 0; i < s->len; i++) {
+        char c = s->data[i];
+        if (c == '"') soar_sb_cstr(sb, "\\\"", 2);
+        else if (c == '\\') soar_sb_cstr(sb, "\\\\", 2);
+        else if (c == '\n') soar_sb_cstr(sb, "\\n", 2);
+        else if (c == '\t') soar_sb_cstr(sb, "\\t", 2);
+        else soar_sb_cstr(sb, &c, 1);
+    }
+    soar_sb_cstr(sb, "\"", 1);
+}
+
+void soar_sb_i64(SoarSB *sb, int64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
+    soar_sb_cstr(sb, buf, n);
+}
+
+void soar_sb_u64(SoarSB *sb, uint64_t v) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
+    soar_sb_cstr(sb, buf, n);
+}
+
+static int fmt_double(char *buf, size_t sz, double v, int maxprec) {
+    if (isnan(v)) return snprintf(buf, sz, "nan");
+    if (isinf(v)) return snprintf(buf, sz, v < 0 ? "-inf" : "inf");
+    int n = 0;
+    for (int p = 1; p <= maxprec; p++) {
+        n = snprintf(buf, sz, "%.*g", p, v);
+        if (maxprec <= 9 ? (float)strtod(buf, NULL) == (float)v : strtod(buf, NULL) == v) {
+            /* like Python: plain notation for exponents in [-5, 16) */
+            char *e = strchr(buf, 'e');
+            if (e) {
+                int ex = atoi(e + 1);
+                if (ex >= -5 && ex < 16) {
+                    int dec = p - 1 - ex;
+                    if (dec < 0) dec = 0;
+                    n = snprintf(buf, sz, "%.*f", dec, v);
+                }
+            }
+            break;
+        }
+    }
+    int has = 0;
+    for (int i = 0; i < n; i++)
+        if (buf[i] == '.' || buf[i] == 'e' || buf[i] == 'n' || buf[i] == 'i') has = 1;
+    if (!has) { buf[n++] = '.'; buf[n++] = '0'; buf[n] = 0; }
+    return n;
+}
+
+void soar_sb_f64(SoarSB *sb, double v) {
+    char buf[64];
+    int n = fmt_double(buf, sizeof buf, v, 17);
+    soar_sb_cstr(sb, buf, n);
+}
+
+void soar_sb_f32(SoarSB *sb, float v) {
+    char buf[64];
+    int n = fmt_double(buf, sizeof buf, (double)v, 9);
+    soar_sb_cstr(sb, buf, n);
+}
+
+void soar_sb_char(SoarSB *sb, int32_t c) {
+    char b[4];
+    int n;
+    uint32_t u = (uint32_t)c;
+    if (u < 0x80) { b[0] = (char)u; n = 1; }
+    else if (u < 0x800) { b[0] = (char)(0xC0 | (u >> 6)); b[1] = (char)(0x80 | (u & 63)); n = 2; }
+    else if (u < 0x10000) { b[0] = (char)(0xE0 | (u >> 12)); b[1] = (char)(0x80 | ((u >> 6) & 63)); b[2] = (char)(0x80 | (u & 63)); n = 3; }
+    else { b[0] = (char)(0xF0 | (u >> 18)); b[1] = (char)(0x80 | ((u >> 12) & 63)); b[2] = (char)(0x80 | ((u >> 6) & 63)); b[3] = (char)(0x80 | (u & 63)); n = 4; }
+    soar_sb_cstr(sb, b, n);
+}
+
+void soar_sb_char_quoted(SoarSB *sb, int32_t c) {
+    soar_sb_cstr(sb, "'", 1);
+    if (c == '\n') soar_sb_cstr(sb, "\\n", 2);
+    else if (c == '\'') soar_sb_cstr(sb, "\\'", 2);
+    else soar_sb_char(sb, c);
+    soar_sb_cstr(sb, "'", 1);
+}
+
+void soar_sb_bool(SoarSB *sb, bool b) {
+    if (b) soar_sb_cstr(sb, "true", 4);
+    else soar_sb_cstr(sb, "false", 5);
+}
+
+void soar_sb_ptr(SoarSB *sb, void *p) {
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%p", p);
+    soar_sb_cstr(sb, buf, n);
+}
+
+SoarStr *soar_sb_finish(SoarSB *sb) {
+    SoarStr *s = soar_str_new(sb->buf, sb->len);
+    free(sb->buf);
+    sb->buf = NULL;
+    return s;
+}
+
+void soar_sb_println(SoarSB *sb) {
+    sb_grow(sb, 1);
+    sb->buf[sb->len++] = '\n';
+    fwrite(sb->buf, 1, (size_t)sb->len, stdout);
+    free(sb->buf);
+    sb->buf = NULL;
+}
+
+void soar_print_cstr(const char *s, int64_t n) {
+    fwrite(s, 1, (size_t)n, stdout);
+    fputc('\n', stdout);
+}
+
+void soar_write_str(SoarStr *s) { fwrite(s->data, 1, (size_t)s->len, stdout); }
+void soar_flush(void) { fflush(stdout); }
+
+/* ------------------------------------------------------------------ input */
+SoarStr *soar_read_line(SoarStr *prompt) {
+    if (prompt && prompt->len) {
+        fwrite(prompt->data, 1, (size_t)prompt->len, stdout);
+        if (prompt->data[prompt->len - 1] != ' ') fputc(' ', stdout);
+    }
+    fflush(stdout);
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, stdin);
+    if (n < 0) {
+        free(line);
+        return str_alloc(0);
+    }
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) n--;
+    SoarStr *s = soar_str_new(line, n);
+    free(line);
+    return s;
+}
+
+int64_t soar_ask_int(SoarStr *prompt) {
+    for (int tries = 0; tries < 100; tries++) {
+        SoarStr *s = soar_read_line(prompt);
+        if (s->len == 0 && feof(stdin)) { soar_release(s); return 0; }
+        char *end;
+        long long v = strtoll(s->data, &end, 10);
+        int ok = s->len > 0 && *end == 0;
+        soar_release(s);
+        if (ok) return v;
+        fputs("Please enter a whole number.\n", stdout);
+    }
+    return 0;
+}
+
+double soar_ask_float(SoarStr *prompt) {
+    for (int tries = 0; tries < 100; tries++) {
+        SoarStr *s = soar_read_line(prompt);
+        if (s->len == 0 && feof(stdin)) { soar_release(s); return 0; }
+        char *end;
+        double v = strtod(s->data, &end);
+        int ok = s->len > 0 && *end == 0;
+        soar_release(s);
+        if (ok) return v;
+        fputs("Please enter a number.\n", stdout);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ lists */
+static void list_drop(void *p) {
+    SoarList *l = (SoarList *)p;
+    if (l->edrop)
+        for (int64_t i = 0; i < l->len; i++) l->edrop(l->data + i * l->esize);
+    free(l->data);
+}
+
+SoarList *soar_list_new(int64_t esize, soar_drop_fn edrop, int64_t cap) {
+    SoarList *l = (SoarList *)soar_alloc(sizeof(SoarList), list_drop);
+    l->esize = esize;
+    l->edrop = edrop;
+    l->cap = cap > 0 ? cap : 0;
+    l->data = l->cap ? (char *)malloc((size_t)(l->cap * (esize ? esize : 1))) : NULL;
+    return l;
+}
+
+void soar_list_reserve(SoarList *l, int64_t n) {
+    if (n <= l->cap) return;
+    int64_t c = l->cap ? l->cap : 4;
+    while (c < n) c *= 2;
+    l->data = (char *)realloc(l->data, (size_t)(c * (l->esize ? l->esize : 1)));
+    if (!l->data) soar_panic("out of memory growing a list", NULL);
+    l->cap = c;
+}
+
+void soar_list_push(SoarList *l, const void *elem) {
+    if (l->len == l->cap) soar_list_reserve(l, l->len + 1);
+    memcpy(l->data + l->len * l->esize, elem, (size_t)l->esize);
+    l->len++;
+}
+
+void soar_list_pop(SoarList *l, void *out, const char *loc) {
+    if (l->len == 0) soar_panic("pop() on an empty list", loc);
+    l->len--;
+    memcpy(out, l->data + l->len * l->esize, (size_t)l->esize);
+}
+
+void soar_list_insert(SoarList *l, int64_t i, const void *elem, const char *loc) {
+    if (i < 0 || i > l->len) soar_panic_index(i, l->len, loc);
+    if (l->len == l->cap) soar_list_reserve(l, l->len + 1);
+    memmove(l->data + (i + 1) * l->esize, l->data + i * l->esize, (size_t)((l->len - i) * l->esize));
+    memcpy(l->data + i * l->esize, elem, (size_t)l->esize);
+    l->len++;
+}
+
+void soar_list_remove(SoarList *l, int64_t i, void *out, const char *loc) {
+    if (i < 0 || i >= l->len) soar_panic_index(i, l->len, loc);
+    memcpy(out, l->data + i * l->esize, (size_t)l->esize);
+    memmove(l->data + i * l->esize, l->data + (i + 1) * l->esize, (size_t)((l->len - i - 1) * l->esize));
+    l->len--;
+}
+
+void soar_list_clear(SoarList *l) {
+    if (l->edrop)
+        for (int64_t i = 0; i < l->len; i++) l->edrop(l->data + i * l->esize);
+    l->len = 0;
+}
+
+SoarList *soar_list_slice(SoarList *l, int64_t lo, int64_t hi, soar_drop_fn eretain, const char *loc) {
+    if (lo < 0 || hi > l->len || lo > hi) {
+        char buf[160];
+        snprintf(buf, sizeof buf, "slice %lld..<%lld is out of bounds (length is %lld)", (long long)lo,
+                 (long long)hi, (long long)l->len);
+        soar_panic(buf, loc);
+    }
+    SoarList *r = soar_list_new(l->esize, l->edrop, hi - lo);
+    if (hi > lo) memcpy(r->data, l->data + lo * l->esize, (size_t)((hi - lo) * l->esize));
+    r->len = hi - lo;
+    if (eretain)
+        for (int64_t i = 0; i < r->len; i++) eretain(r->data + i * r->esize);
+    return r;
+}
+
+SoarList *soar_list_copy(SoarList *l, soar_drop_fn eretain) { return soar_list_slice(l, 0, l->len, eretain, NULL); }
+
+void soar_list_extend(SoarList *l, SoarList *o, soar_drop_fn eretain) {
+    int64_t n = o->len, old = l->len;
+    soar_list_reserve(l, l->len + n);
+    memmove(l->data + l->len * l->esize, o->data, (size_t)(n * l->esize));
+    l->len += n;
+    if (eretain)
+        for (int64_t i = old; i < l->len; i++) eretain(l->data + i * l->esize);
+}
+
+SoarList *soar_list_concat(SoarList *a, SoarList *b, soar_drop_fn eretain) {
+    SoarList *r = soar_list_copy(a, eretain);
+    soar_list_extend(r, b, eretain);
+    return r;
+}
+
+void soar_list_reverse(SoarList *l) {
+    char tmp[256];
+    char *t = l->esize <= 256 ? tmp : (char *)malloc((size_t)l->esize);
+    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {
+        memcpy(t, l->data + i * l->esize, (size_t)l->esize);
+        memcpy(l->data + i * l->esize, l->data + j * l->esize, (size_t)l->esize);
+        memcpy(l->data + j * l->esize, t, (size_t)l->esize);
+    }
+    if (t != tmp) free(t);
+}
+
+void soar_list_swap(SoarList *l, int64_t i, int64_t j, const char *loc) {
+    if ((uint64_t)i >= (uint64_t)l->len) soar_panic_index(i, l->len, loc);
+    if ((uint64_t)j >= (uint64_t)l->len) soar_panic_index(j, l->len, loc);
+    char tmp[256];
+    char *t = l->esize <= 256 ? tmp : (char *)malloc((size_t)l->esize);
+    memcpy(t, l->data + i * l->esize, (size_t)l->esize);
+    memcpy(l->data + i * l->esize, l->data + j * l->esize, (size_t)l->esize);
+    memcpy(l->data + j * l->esize, t, (size_t)l->esize);
+    if (t != tmp) free(t);
+}
+
+void soar_list_resize(SoarList *l, int64_t n, const void *fill, soar_drop_fn eretain) {
+    if (n < 0) n = 0;
+    if (n < l->len) {
+        if (l->edrop)
+            for (int64_t i = n; i < l->len; i++) l->edrop(l->data + i * l->esize);
+        l->len = n;
+        return;
+    }
+    soar_list_reserve(l, n);
+    for (int64_t i = l->len; i < n; i++) {
+        if (fill) {
+            memcpy(l->data + i * l->esize, fill, (size_t)l->esize);
+            if (eretain) eretain(l->data + i * l->esize);
+        } else
+            memset(l->data + i * l->esize, 0, (size_t)l->esize);
+    }
+    l->len = n;
+}
+
+void soar_list_check(SoarList *l, const char *loc) {
+    if (l->len == 0) soar_panic("the list is empty", loc);
+}
+
+/* ------------------------------------------------------------------ maps */
+static void map_drop(void *p) {
+    SoarMap *m = (SoarMap *)p;
+    for (int64_t i = 0; i < m->cap; i++)
+        if (m->state[i] == 1) {
+            if (m->kdrop) m->kdrop(m->slots + i * m->slot);
+            if (m->vdrop) m->vdrop(m->slots + i * m->slot + m->ksize);
+        }
+    free(m->slots);
+    free(m->state);
+    free(m->hashes);
+}
+
+static uint64_t key_hash(SoarMap *m, const void *key) {
+    if (m->kkind == 1) {
+        SoarStr *s = *(SoarStr **)key;
+        return soar_hash_bytes(s->data, s->len);
+    }
+    return soar_hash_bytes(key, m->ksize);
+}
+
+static bool key_eq(SoarMap *m, const void *a, const void *b) {
+    if (m->kkind == 1) return soar_str_eq(*(SoarStr **)a, *(SoarStr **)b);
+    return memcmp(a, b, (size_t)m->ksize) == 0;
+}
+
+SoarMap *soar_map_new(int32_t kkind, int64_t ksize, int64_t vsize, soar_drop_fn kdrop, soar_drop_fn vdrop) {
+    SoarMap *m = (SoarMap *)soar_alloc(sizeof(SoarMap), map_drop);
+    m->kkind = kkind;
+    m->ksize = ksize;
+    m->vsize = vsize;
+    int64_t align = 8;
+    m->slot = ((ksize + vsize) + align - 1) / align * align;
+    if (m->slot == 0) m->slot = 8;
+    m->kdrop = kdrop;
+    m->vdrop = vdrop;
+    return m;
+}
+
+static void map_rehash(SoarMap *m, int64_t ncap) {
+    char *os = m->slots;
+    uint8_t *ost = m->state;
+    uint64_t *oh = m->hashes;
+    int64_t oc = m->cap;
+    m->slots = (char *)calloc((size_t)ncap, (size_t)m->slot);
+    m->state = (uint8_t *)calloc((size_t)ncap, 1);
+    m->hashes = (uint64_t *)calloc((size_t)ncap, sizeof(uint64_t));
+    m->cap = ncap;
+    m->tomb = 0;
+    for (int64_t i = 0; i < oc; i++)
+        if (ost[i] == 1) {
+            uint64_t h = oh[i];
+            int64_t j = (int64_t)(h & (uint64_t)(ncap - 1));
+            while (m->state[j]) j = (j + 1) & (ncap - 1);
+            m->state[j] = 1;
+            m->hashes[j] = h;
+            memcpy(m->slots + j * m->slot, os + i * m->slot, (size_t)m->slot);
+        }
+    free(os);
+    free(ost);
+    free(oh);
+}
+
+static int64_t map_find(SoarMap *m, const void *key, uint64_t h) {
+    if (m->cap == 0) return -1;
+    int64_t j = (int64_t)(h & (uint64_t)(m->cap - 1));
+    for (int64_t n = 0; n < m->cap; n++) {
+        if (m->state[j] == 0) return -1;
+        if (m->state[j] == 1 && m->hashes[j] == h && key_eq(m, m->slots + j * m->slot, key)) return j;
+        j = (j + 1) & (m->cap - 1);
+    }
+    return -1;
+}
+
+void *soar_map_get(SoarMap *m, const void *key) {
+    int64_t j = map_find(m, key, key_hash(m, key));
+    return j < 0 ? NULL : m->slots + j * m->slot + m->ksize;
+}
+
+void *soar_map_slot(SoarMap *m, const void *key, bool *inserted) {
+    uint64_t h = key_hash(m, key);
+    int64_t j = map_find(m, key, h);
+    if (j >= 0) {
+        *inserted = false;
+        return m->slots + j * m->slot + m->ksize;
+    }
+    if ((m->len + m->tomb + 1) * 4 > m->cap * 3) map_rehash(m, m->cap ? (m->len * 2 >= m->cap ? m->cap * 2 : m->cap) : 8);
+    j = (int64_t)(h & (uint64_t)(m->cap - 1));
+    while (m->state[j] == 1) j = (j + 1) & (m->cap - 1);
+    if (m->state[j] == 2) m->tomb--;
+    m->state[j] = 1;
+    m->hashes[j] = h;
+    memcpy(m->slots + j * m->slot, key, (size_t)m->ksize);
+    memset(m->slots + j * m->slot + m->ksize, 0, (size_t)m->vsize);
+    m->len++;
+    *inserted = true;
+    return m->slots + j * m->slot + m->ksize;
+}
+
+bool soar_map_remove(SoarMap *m, const void *key) {
+    int64_t j = map_find(m, key, key_hash(m, key));
+    if (j < 0) return false;
+    if (m->kdrop) m->kdrop(m->slots + j * m->slot);
+    if (m->vdrop) m->vdrop(m->slots + j * m->slot + m->ksize);
+    m->state[j] = 2;
+    m->len--;
+    m->tomb++;
+    return true;
+}
+
+int64_t soar_map_next(SoarMap *m, int64_t i) {
+    for (; i < m->cap; i++)
+        if (m->state[i] == 1) return i;
+    return -1;
+}
+
+void *soar_map_key_at(SoarMap *m, int64_t i) { return m->slots + i * m->slot; }
+void *soar_map_val_at(SoarMap *m, int64_t i) { return m->slots + i * m->slot + m->ksize; }
+
+void soar_map_clear(SoarMap *m) {
+    for (int64_t i = 0; i < m->cap; i++)
+        if (m->state[i] == 1) {
+            if (m->kdrop) m->kdrop(m->slots + i * m->slot);
+            if (m->vdrop) m->vdrop(m->slots + i * m->slot + m->ksize);
+        }
+    if (m->cap) memset(m->state, 0, (size_t)m->cap);
+    m->len = 0;
+    m->tomb = 0;
+}
+
+SoarList *soar_map_keys(SoarMap *m, soar_drop_fn kretain) {
+    SoarList *l = soar_list_new(m->ksize, m->kdrop, m->len);
+    for (int64_t i = 0; i < m->cap; i++)
+        if (m->state[i] == 1) {
+            soar_list_push(l, m->slots + i * m->slot);
+            if (kretain) kretain(l->data + (l->len - 1) * l->esize);
+        }
+    return l;
+}
+
+SoarList *soar_map_values(SoarMap *m, soar_drop_fn vretain) {
+    SoarList *l = soar_list_new(m->vsize, m->vdrop, m->len);
+    for (int64_t i = 0; i < m->cap; i++)
+        if (m->state[i] == 1) {
+            soar_list_push(l, m->slots + i * m->slot + m->ksize);
+            if (vretain) vretain(l->data + (l->len - 1) * l->esize);
+        }
+    return l;
+}
+
+/* ------------------------------------------------------------------ numbers */
+int64_t soar_ipow(int64_t b, int64_t e, const char *loc) {
+    if (e < 0) soar_panic("negative exponent for an integer power (use floats)", loc);
+    int64_t r = 1;
+    while (e) {
+        if (e & 1) r *= b;
+        b *= b;
+        e >>= 1;
+    }
+    return r;
+}
+
+double soar_fmod(double a, double b) { return fmod(a, b); }
+
+/* ------------------------------------------------------------------ process */
+SoarList *soar_args(void) {
+    SoarList *l = soar_list_new(sizeof(void *), soar_drop_ptr_elem, g_argc);
+    for (int i = 0; i < g_argc; i++) {
+        SoarStr *s = soar_str_from_cstr(g_argv[i]);
+        soar_list_push(l, &s);
+    }
+    return l;
+}
+
+SoarStr *soar_getenv(SoarStr *name) { return soar_str_from_cstr(getenv(name->data)); }
+int64_t soar_system(SoarStr *cmd) {
+    fflush(stdout);
+    return system(cmd->data);
+}

@@ -4,7 +4,7 @@ __pycache__/
 *.o
 /build/
 /out/
-.mica-cache/
+.soar-cache/
 node_modules/
 *.vsix
 .DS_Store

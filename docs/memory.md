@@ -1,6 +1,6 @@
 # Memory model and safety
 
-Mica's goal is predictable performance without garbage-collector pauses, with memory
+Soarer's goal is predictable performance without garbage-collector pauses, with memory
 safety by default and explicit, greppable escape hatches.
 
 ## Ownership by reference counting
@@ -21,7 +21,7 @@ safety by default and explicit, greppable escape hatches.
 Freeing is deterministic, so `drop()` is a reliable place to release files, windows or GPU
 resources:
 
-```mica
+```soarer
 object Texture
     id: int
     task drop()
@@ -39,7 +39,7 @@ show "after level"
 
 **Cycles.** Reference counting does not reclaim cycles (A refers to B and B refers to A).
 Break them explicitly (set a field to `empty`) or use indices/handles into a list, which is
-the usual pattern in games (see `ecs.mica`'s generational `Entity` handles).
+the usual pattern in games (see `ecs.soar`'s generational `Entity` handles).
 
 ## Safety checks
 
@@ -47,7 +47,7 @@ Checked in every build: list, string and array indexing; slices; `empty` unwraps
 by zero; null pointers from C in safe code; use of `ask`/conversions on bad input (errors,
 not crashes).
 
-Checked in debug builds (`mica build`) and removed by `--release`: integer overflow.
+Checked in debug builds (`soarer build`) and removed by `--release`: integer overflow.
 
 Checked at compile time:
 - using an optional without testing it for `empty`
@@ -63,7 +63,7 @@ and a stack trace, then exits with status 101.
 
 ## Pointers
 
-```mica
+```soarer
 hp = 100
 p = address hp       -- a typed pointer: *int
 value p -= 25        -- write through the pointer
@@ -79,7 +79,7 @@ Inside `unsafe` you can allocate and free memory yourself, cast pointers, do poi
 arithmetic, and pass raw pointers to C. The compiler trusts you there; keeping these blocks
 small makes them easy to audit.
 
-```mica
+```soarer
 shape Particle
     x: f32
     y: f32
@@ -98,14 +98,14 @@ end
 
 ## Custom allocators
 
-The standard library's `memory` module provides two allocators written in Mica itself:
+The standard library's `memory` module provides two allocators written in Soarer itself:
 
 - `Arena(capacity)`: bump allocation, everything released at once with `reset()`. Ideal
   for per-frame scratch data.
 - `Pool(block_size, count)`: fixed-size blocks recycled through an intrusive free list,
   with an ownership check on `free`.
 
-`examples/games/allocators.mica` compares them with reference-counted objects (1.5 million
+`examples/games/allocators.soar` compares them with reference-counted objects (1.5 million
 allocations per run). On the development machine (Apple M4, release build) one run took
 about 25 ms with reference-counted objects, 4 ms with the arena and 7 ms with the pool.
 These are single runs of the demo, not a rigorous benchmark.
@@ -119,8 +119,8 @@ and fixed arrays, or use the arena and pool allocators.
 
 ## Freestanding mode
 
-`mica build --freestanding file.mica -o module.o` compiles to a relocatable object file
-that needs no C library, no Mica runtime and no heap, for kernels, bootloaders and
+`soarer build --freestanding file.soar -o module.o` compiles to a relocatable object file
+that needs no C library, no Soarer runtime and no heap, for kernels, bootloaders and
 microcontrollers. `--target` cross-compiles to any target clang supports, for example
 `aarch64-none-elf`, `x86_64-unknown-none-elf` or `thumbv7em-none-eabi` (Cortex-M).
 
@@ -131,20 +131,20 @@ microcontrollers. `--target` cross-compiles to any target clang supports, for ex
   pointers and `unsafe`, and `foreign` functions. Anything that needs the heap or the
   operating system (text values, lists, maps, objects, closures, `show`, errors, threads)
   is reported by the compiler with the feature that caused it.
-- Safety checks stay on. A failed check calls `mica_on_panic(message, location)`, which the
+- Safety checks stay on. A failed check calls `soar_on_panic(message, location)`, which the
   host may define (it must not return); the default executes a trap instruction.
 - The object may reference `memcpy`/`memset` and the compiler's helper routines
   (`__aeabi_*`, `__divdi3`, ...), which every bare-metal toolchain provides.
 
-`examples/freestanding/kernel.mica` and `host.c` show a module and a C program that uses it:
+`examples/freestanding/kernel.soar` and `host.c` show a module and a C program that uses it:
 
 ```text
-$ mica build --freestanding examples/freestanding/kernel.mica -o kernel.o
+$ soarer build --freestanding examples/freestanding/kernel.soar -o kernel.o
 $ nm -u kernel.o                       (no undefined symbols)
 $ cc examples/freestanding/host.c kernel.o -o host && ./host
 bounced=2  x: 15 1002 -4  v: 5 -4 7
 fletcher16("abcde") = 51440 (expected 51440)
 table(7) = 49
 table(8) = ...
-panic caught by host: index out of bounds at .../kernel.mica:49:10
+panic caught by host: index out of bounds at .../kernel.soar:49:10
 ```

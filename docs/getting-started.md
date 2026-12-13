@@ -13,33 +13,33 @@ You need:
 Put the `bin` folder of this repository on your `PATH`:
 
 ```bash
-export PATH="/path/to/mica/bin:$PATH"
+export PATH="/path/to/soarer/bin:$PATH"
 ```
 
 ```bash
-mica --version
+soarer --version
 ```
 
 ## Your first program
 
-Create `hello.mica`:
+Create `hello.soar`:
 
-```mica
+```soarer
 show "Hello World"
 ask "What is your name?" into name
 show "Nice to meet you, $name!"
 ```
 
 ```bash
-mica run hello.mica
+soarer run hello.soar
 ```
 
-`mica build hello.mica` produces a native executable `hello` that runs without Mica
+`soarer build hello.soar` produces a native executable `hello` that runs without Soarer
 installed.
 
 ## A tour in ten small steps
 
-```mica
+```soarer
 -- 1. variables and constants
 fixed TAX = 0.2
 price = 50.0
@@ -116,11 +116,11 @@ show squares
 
 ## When something goes wrong
 
-Mica's error messages point at the exact place and usually suggest a fix:
+Soarer's error messages point at the exact place and usually suggest a fix:
 
 ```text
 error: unknown name `scoer`
- --> game.mica:5:6
+ --> game.soar:5:6
   |
 5 | show scoer
   |      ^^^^^
@@ -132,6 +132,6 @@ that shows where it happened and the chain of calls that led there.
 
 ## Next steps
 
-- Create a project: `mica new mygame` (see [tooling](tooling.md)).
+- Create a project: `soarer new mygame` (see [tooling](tooling.md)).
 - Read the [language reference](reference.md) and the [keyword list](keywords.md).
 - Make a game: [game development](gamedev.md).

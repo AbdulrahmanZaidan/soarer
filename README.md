@@ -1,12 +1,14 @@
-# Mica
+# Soarer
 
-Mica is a statically typed, compiled, general-purpose programming language with
+*Simple by design. Fast by nature.*
+
+Soarer is a statically typed, compiled, general-purpose programming language with
 beginner-friendly English keywords and native performance. Programs compile through
 LLVM to native executables; memory is managed by deterministic reference counting
 (no garbage-collector pauses), and low-level control (pointers, manual allocation,
 C interop) is available behind an explicit `unsafe` opt-in.
 
-```mica
+```soarer
 use window
 use math
 
@@ -34,7 +36,7 @@ loop while win.is_open()
 end
 ```
 
-> **Status: experimental (0.1.0).** Mica is a working language with a native compiler,
+> **Status: experimental (0.1.0).** Soarer is a working language with a native compiler,
 > runtime, standard library, tooling, tests and demos, but it is young and not
 > production-ready. See [CHECKLIST.md](CHECKLIST.md) for what is implemented,
 > tested and documented, and the known gaps.
@@ -49,22 +51,22 @@ export PATH="$PWD/bin:$PATH"
 ```
 
 ```bash
-mica run examples/hello.mica
+soarer run examples/hello.soar
 ```
 
 ```bash
-mica new mygame && cd mygame && mica run
+soarer new mygame && cd mygame && soarer run
 ```
 
 ## What's in the box
 
 | Part | Where |
 |---|---|
-| Compiler (lexer, parser, type checker, LLVM IR code generator) | [compiler/mica](compiler/mica) |
+| Compiler (lexer, parser, type checker, LLVM IR code generator) | [compiler/soarer](compiler/soarer) |
 | Runtime (reference counting, strings, collections, threads, panics, I/O) | [runtime](runtime) |
 | Standard library (prelude, math, fs, json, window, gl, ecs, memory) | [stdlib](stdlib) |
-| `mica` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [compiler/mica/cli.py](compiler/mica/cli.py) |
-| Language server and VS Code extension | [compiler/mica/lsp.py](compiler/mica/lsp.py), [editors/vscode](editors/vscode) |
+| `soarer` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [compiler/soarer/cli.py](compiler/soarer/cli.py) |
+| Language server and VS Code extension | [compiler/soarer/lsp.py](compiler/soarer/lsp.py), [editors/vscode](editors/vscode) |
 | Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
 | Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
@@ -79,7 +81,7 @@ mica new mygame && cd mygame && mica run
 - [Memory model and safety](docs/memory.md)
 - [Concurrency](docs/concurrency.md)
 - [Standard library](docs/stdlib.md)
-- [Game development with Mica](docs/gamedev.md)
+- [Game development with Soarer](docs/gamedev.md)
 - [Toolchain and packages](docs/tooling.md)
 - [Grammar](docs/grammar.md)
 - [Design decisions](docs/design.md)

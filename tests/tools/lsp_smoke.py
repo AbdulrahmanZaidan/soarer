@@ -1,6 +1,6 @@
 import json, subprocess, sys, os
 root = sys.argv[1]
-p = subprocess.Popen([os.path.join(root, "bin", "mica-lsp")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+p = subprocess.Popen([os.path.join(root, "bin", "soarer-lsp")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def send(m):
     d = json.dumps(m).encode(); p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(d) + d); p.stdin.flush()
 def recv():
@@ -10,7 +10,7 @@ def recv():
         if not l: break
         k, v = l.split(":", 1); h[k.lower()] = v.strip()
     return json.loads(p.stdout.read(int(h["content-length"])))
-uri = "file:///tmp/lsp_doc.mica"
+uri = "file:///tmp/lsp_doc.soar"
 text = 'task double(x: int) -> int\n    give x * 2\nend\nscore = double(21)\nshow scoer\nnums = [1, 2]\nnums.\n'
 send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}); print("init:", list(recv()["result"]["capabilities"]))
 send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "text": text.replace("nums.\n", "")}}})

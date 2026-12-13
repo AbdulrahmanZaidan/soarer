@@ -1,21 +1,21 @@
-# Mica language reference
+# Soarer language reference
 
-This is the reference for Mica 0.1. Every complete `mica` code block in this document is
+This is the reference for Soarer 0.1. Every complete `soarer` code block in this document is
 compiled by the test suite (`tests/tools/check_docs.py`), so the examples stay correct.
 
 ## 1. Source files
 
-- Source files are UTF-8 text with the extension `.mica`.
+- Source files are UTF-8 text with the extension `.soar`.
 - Statements end at the end of a line. Inside `()`, `[]` and `{}`, and after a binary
   operator or a comma, a statement continues onto the next line.
 - Blocks are opened by a keyword (`when`, `loop`, `each`, `task`, `object`, ...) and closed
-  with `end`. Indentation is not significant, but `mica format` normalises it to 4 spaces.
+  with `end`. Indentation is not significant, but `soarer format` normalises it to 4 spaces.
 - Comments start with `--` and run to the end of the line.
 - Semicolons are not used; the compiler reports an error with a fix if it sees one.
 
 ## 2. Values and variables
 
-```mica
+```soarer
 name = "Alex"            -- type inferred: str
 health: int = 100        -- explicit type
 fixed MAX_SPEED = 300.0  -- a constant; assigning to it is a compile error
@@ -72,7 +72,7 @@ Numeric limits are written `int.max`, `u8.min`, `float.epsilon`, and so on.
 Conversions between numeric types are explicit with `as`. In debug builds, integer
 overflow panics; `x as u8` truncates on purpose.
 
-```mica
+```soarer
 a: u8 = 250
 b = a as int + 10
 c = 3.99 as int
@@ -83,7 +83,7 @@ Aliases name a type: `alias Id = int`.
 
 ### Optionals and unions
 
-```mica
+```soarer
 task find(xs: [str], target: str) -> int?
     each i, x in xs
         when x == target
@@ -112,7 +112,7 @@ Using an optional without checking it is a compile error; checking with `when x 
 
 ## 4. Output and input
 
-```mica
+```soarer
 show "Hello World"
 show "a", 1, 2.5          -- several values separated by spaces
 ask "Your name?" into name          -- reads a line into a new str variable
@@ -126,7 +126,7 @@ At end of input, `ask` gives `""` for text and `0` for numbers.
 
 ### Conditions
 
-```mica
+```soarer
 health = 35
 when health > 50
     show "Healthy"
@@ -149,7 +149,7 @@ Conditions must be `bool`; `when count` with an `int` is a type error with a hin
 
 ### Loops
 
-```mica
+```soarer
 loop 3 times
     show "Hi"
 end
@@ -187,7 +187,7 @@ end
 
 ### Match
 
-```mica
+```soarer
 task classify(n: int) -> str
     give match n
         0 => "zero"
@@ -206,7 +206,7 @@ cover every case or have a `default`; the compiler lists the missing cases.
 
 ## 6. Tasks (functions)
 
-```mica
+```soarer
 task add(a: int, b: int) -> int
     give a + b
 end
@@ -245,7 +245,7 @@ show nums
 Recoverable errors use `fail` and `attempt`/`recover`. A task that can fail is inferred from
 its body; callers either handle the error or pass it on automatically.
 
-```mica
+```soarer
 task parse_age(text: str) -> int
     n = text.toInt()          -- fails with an error if the text is not a number
     when n < 0
@@ -277,7 +277,7 @@ work()
 
 ## 8. Objects, shapes, choices and traits
 
-```mica
+```soarer
 object Player
     name: str
     health: int = 100
@@ -350,7 +350,7 @@ show h.shout()
 
 ## 9. Collections
 
-```mica
+```soarer
 nums = [5, 3, 8]
 nums.push(1)
 show nums.len, nums[0], nums.last(), nums.contains(8)
@@ -380,13 +380,13 @@ min_of max_of clamp abs any all count find_first`.
 
 ## 10. Modules
 
-```mica
-use math            -- the standard library module stdlib/math.mica
+```soarer
+use math            -- the standard library module stdlib/math.soar
 show sqrt(16.0), PI
 ```
 
-`use name` looks for `name.mica` next to the importing file, then in the project's
-dependencies (`mica.toml`), then in the standard library. `use "path/file.mica"` imports
+`use name` looks for `name.soar` next to the importing file, then in the project's
+dependencies (`soarer.toml`), then in the standard library. `use "path/file.soar"` imports
 a file by relative path, and `use name as alias` qualifies names (`alias.thing`). Names
 starting with `_` are private to their module.
 
@@ -394,7 +394,7 @@ starting with `_` are private to their module.
 
 See [memory.md](memory.md) for the full model. In short:
 
-```mica
+```soarer
 x = 10
 ptr = address x       -- pointer to x
 value ptr = 50        -- write through it
@@ -424,7 +424,7 @@ distinct list elements by the loop index.
 A task that uses `yield` is a generator: calling it returns a `Generator<T>` without
 running anything, and `each` runs the body step by step, pausing at every `yield`.
 
-```mica
+```soarer
 task countdown(from_n: int) -> Generator<int>
     loop i from from_n to 1 by -1
         yield i
@@ -461,7 +461,7 @@ end
 
 ## 14. Foreign functions (C interop)
 
-```mica
+```soarer
 foreign "m"
     task cbrt(x: f64) -> f64
 end

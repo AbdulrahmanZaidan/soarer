@@ -1,6 +1,6 @@
-# Game development with Mica
+# Game development with Soarer
 
-Mica ships with the foundations for games: a window with input and 2D drawing, vector and
+Soarer ships with the foundations for games: a window with input and 2D drawing, vector and
 matrix math, an entity-component store, custom allocators, parallel loops, and direct
 OpenGL access. Everything below compiles and runs today; the demos are in
 [examples/games](../examples/games).
@@ -9,7 +9,7 @@ Windowed programs need SDL2 (`brew install sdl2`).
 
 ## The window module
 
-```mica
+```soarer
 use window
 use math
 
@@ -42,8 +42,8 @@ end
 Key constants: `KEY_A` to `KEY_Z`, `KEY_0` to `KEY_9`, `KEY_SPACE`, `KEY_RETURN`, `KEY_ESCAPE`,
 `KEY_BACKSPACE`, `KEY_TAB`, `KEY_LEFT/RIGHT/UP/DOWN`, `KEY_LSHIFT`, `KEY_LCTRL`, `KEY_LALT`.
 
-**Automated runs.** `MICA_FRAMES=N` closes the window after N frames and
-`MICA_SCREENSHOT=file.bmp` saves the last frame. With `SDL_VIDEODRIVER=dummy` and
+**Automated runs.** `SOARER_FRAMES=N` closes the window after N frames and
+`SOARER_SCREENSHOT=file.bmp` saves the last frame. With `SDL_VIDEODRIVER=dummy` and
 `SDL_RENDER_DRIVER=software` the demos run without a display; the toolchain tests use this.
 
 ## Math
@@ -54,7 +54,7 @@ Key constants: `KEY_A` to `KEY_Z`, `KEY_0` to `KEY_9`, `KEY_SPACE`, `KEY_RETURN`
 `mat4_perspective`, `mat4_look_at`, `Mat4.point`, `Mat4.transform`, `mat4_translate/scale/rotate_x/y/z`, `ray_sphere`,
 `ray_aabb`, `circles_overlap`, `circle_rect`.
 
-```mica
+```soarer
 use math
 
 a = Vec3(1.0, 0.0, 0.0)
@@ -71,7 +71,7 @@ show hit ?? -1.0
 `use ecs` gives generational entity handles and sparse-set component stores. A despawned
 entity's handle stops working even if its slot is reused.
 
-```mica
+```soarer
 use ecs
 use math
 
@@ -96,23 +96,23 @@ end
 show positions.items
 ```
 
-`examples/games/ecs_swarm.mica` runs 20,000 entities (set `SWARM=n`) with flocking forces
+`examples/games/ecs_swarm.soar` runs 20,000 entities (set `SWARM=n`) with flocking forces
 computed in a `parallel each`.
 
 ## Allocators
 
 `use memory` provides `Arena` and `Pool` (see [memory.md](memory.md) and
-`examples/games/allocators.mica`).
+`examples/games/allocators.soar`).
 
 ## GPU access with OpenGL
 
 `use gl` opens a window with an OpenGL context and declares the OpenGL functions the demo
-uses. Mica lists are contiguous, so `list.data()` (inside `unsafe`) passes them straight to
-the driver without copying. `examples/games/gpu_interop.mica` draws a rotating, depth-tested
+uses. Soarer lists are contiguous, so `list.data()` (inside `unsafe`) passes them straight to
+the driver without copying. `examples/games/gpu_interop.soar` draws a rotating, depth-tested
 cube and reads the center pixel back from the GPU to verify the result:
 
 ```text
-$ MICA_FRAMES=30 mica run examples/games/gpu_interop.mica
+$ SOARER_FRAMES=30 soarer run examples/games/gpu_interop.soar
 GPU: Apple M4 / OpenGL 2.1 Metal - 91.7
 center pixel read back from GPU: 240, 90, 80
 cube rendered: yes
@@ -126,14 +126,14 @@ Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way w
 
 | Demo | What it shows |
 |---|---|
-| `bounce.mica` | the smallest windowed program |
-| `window_input.mica` | keyboard and mouse input, text, shapes |
-| `comet_garden.mica` | a complete original arcade game: thrust physics, collisions, particles, scoring, game over and restart; `COMET_BOT=1` lets an autopilot play |
-| `render3d.mica` | a software 3D pipeline in Mica: model/view/projection matrices, back-face culling, flat lighting, depth sorting, drawn through `draw_triangles` |
-| `ecs_swarm.mica` | 20k entities in an ECS with parallel physics; prints timing |
-| `allocators.mica` | arena vs pool vs reference-counted allocation |
-| `gpu_interop.mica` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
+| `bounce.soar` | the smallest windowed program |
+| `window_input.soar` | keyboard and mouse input, text, shapes |
+| `comet_garden.soar` | a complete original arcade game: thrust physics, collisions, particles, scoring, game over and restart; `COMET_BOT=1` lets an autopilot play |
+| `render3d.soar` | a software 3D pipeline in Soarer: model/view/projection matrices, back-face culling, flat lighting, depth sorting, drawn through `draw_triangles` |
+| `ecs_swarm.soar` | 20k entities in an ECS with parallel physics; prints timing |
+| `allocators.soar` | arena vs pool vs reference-counted allocation |
+| `gpu_interop.soar` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
 
 ```bash
-mica run --release examples/games/comet_garden.mica
+soarer run --release examples/games/comet_garden.soar
 ```

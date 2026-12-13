@@ -1,0 +1,5 @@
+#!/bin/sh
+# Launcher for the Soarer toolchain.
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${SOARER_PYTHON:-python3}"
+PYTHONPATH="$HERE/compiler${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m soarer.cli "$@"

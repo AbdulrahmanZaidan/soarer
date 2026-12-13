@@ -1,36 +1,36 @@
 {
-  "name": "mica-lang",
-  "displayName": "Mica",
-  "description": "Mica language support: syntax highlighting, snippets, diagnostics, hover, go to definition, completion and formatting via mica-lsp.",
+  "name": "soarer-lang",
+  "displayName": "Soarer",
+  "description": "Soarer (Simple by design. Fast by nature.) language support: syntax highlighting, snippets, diagnostics, hover, go to definition, completion and formatting via soarer-lsp.",
   "version": "0.1.0",
-  "publisher": "mica-lang",
+  "publisher": "soarer-lang",
   "license": "MIT",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Formatters", "Snippets"],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:mica"],
+  "activationEvents": ["onLanguage:soarer"],
   "contributes": {
     "languages": [{
-      "id": "mica",
-      "aliases": ["Mica", "mica"],
-      "extensions": [".mica"],
+      "id": "soarer",
+      "aliases": ["Soarer", "soarer"],
+      "extensions": [".soar"],
       "configuration": "./language-configuration.json"
     }],
-    "grammars": [{ "language": "mica", "scopeName": "source.mica", "path": "./syntaxes/mica.tmLanguage.json" }],
-    "snippets": [{ "language": "mica", "path": "./snippets/mica.json" }],
+    "grammars": [{ "language": "soarer", "scopeName": "source.soar", "path": "./syntaxes/soarer.tmLanguage.json" }],
+    "snippets": [{ "language": "soarer", "path": "./snippets/soarer.json" }],
     "configuration": {
-      "title": "Mica",
+      "title": "Soarer",
       "properties": {
-        "mica.serverPath": {
+        "soarer.serverPath": {
           "type": "string",
-          "default": "mica-lsp",
-          "description": "Path to the mica-lsp executable (bin/mica-lsp in the Mica repository)."
+          "default": "soarer-lsp",
+          "description": "Path to the soarer-lsp executable (bin/soarer-lsp in the Soarer repository)."
         }
       }
     },
     "commands": [
-      { "command": "mica.run", "title": "Mica: Run Current File" },
-      { "command": "mica.restartServer", "title": "Mica: Restart Language Server" }
+      { "command": "soarer.run", "title": "Soarer: Run Current File" },
+      { "command": "soarer.restartServer", "title": "Soarer: Restart Language Server" }
     ]
   },
   "dependencies": { "vscode-languageclient": "^9.0.1" }

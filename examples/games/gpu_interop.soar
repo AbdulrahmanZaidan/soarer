@@ -1,0 +1,70 @@
+-- GPU interop: geometry built in Soarer lists is handed directly to the OpenGL
+-- driver (no copies), drawn with hardware depth testing, then read back from
+-- the GPU framebuffer to verify what was rendered.
+use gl
+use math
+
+win = GLWindow("Soarer + OpenGL", 800, 600)
+show "GPU: ${win.renderer()}"
+
+-- Build a colored cube as triangle lists: 36 vertices of xyz (f32) and rgba (u8).
+positions: [f32] = []
+colors: [u8] = []
+corners = [Vec3(-1.0, -1.0, -1.0), Vec3(1.0, -1.0, -1.0), Vec3(1.0, 1.0, -1.0), Vec3(-1.0, 1.0, -1.0),
+           Vec3(-1.0, -1.0, 1.0), Vec3(1.0, -1.0, 1.0), Vec3(1.0, 1.0, 1.0), Vec3(-1.0, 1.0, 1.0)]
+faces = [(4, 5, 6, 7), (1, 0, 3, 2), (0, 4, 7, 3), (5, 1, 2, 6), (7, 6, 2, 3), (0, 1, 5, 4)]
+palette = [rgb(240, 90, 80), rgb(80, 200, 120), rgb(80, 140, 250), rgb(250, 210, 80), rgb(200, 100, 230), rgb(90, 220, 230)]
+each fi, f in faces
+    a, b, c, d = f
+    each idx in [a, b, c, a, c, d]
+        p = corners[idx]
+        positions.push(p.x as f32)
+        positions.push(p.y as f32)
+        positions.push(p.z as f32)
+        col = palette[fi]
+        colors.push(col.r)
+        colors.push(col.g)
+        colors.push(col.b)
+        colors.push(255)
+    end
+end
+
+t = 0.0
+fixed_step = env("SOARER_FRAMES") != empty
+pixels: [u8] = []
+loop while win.is_open()
+    win.poll()
+    t += 1.0 / 60.0
+    w, h = win.drawable_size()
+    glViewport(0, 0, w as i32, h as i32)
+    glClearColor(0.07, 0.08, 0.12, 1.0)
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glEnable(GL_DEPTH_TEST)
+    gl_load_matrix(GL_PROJECTION, mat4_perspective(radians(55.0), w / (h as float), 0.1, 50.0))
+    model = mat4_translate(Vec3(0.0, 0.0, -5.0)) * mat4_from_quat(quat_axis_angle(Vec3(0.6, 1.0, 0.2), t))
+    gl_load_matrix(GL_MODELVIEW, model)
+    glEnableClientState(GL_VERTEX_ARRAY)
+    glEnableClientState(GL_COLOR_ARRAY)
+    unsafe
+        glVertexPointer(3, GL_FLOAT, 0, positions.data())
+        glColorPointer(4, GL_UNSIGNED_BYTE, 0, colors.data())
+    end
+    glDrawArrays(GL_TRIANGLES, 0, (positions.len / 3) as i32)
+    glDisableClientState(GL_COLOR_ARRAY)
+    glDisableClientState(GL_VERTEX_ARRAY)
+
+    when not win.is_open() or (fixed_step and true)
+        -- read the center pixel back from the GPU
+        pixels.resize(4, 0)
+        glFinish()
+        unsafe
+            glReadPixels((w / 2) as i32, (h / 2) as i32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data())
+        end
+    end
+    win.swap()
+end
+when pixels.len == 4
+    show "center pixel read back from GPU: ${pixels[0]}, ${pixels[1]}, ${pixels[2]}"
+    show when pixels[0] as int + pixels[1] as int + pixels[2] as int > 100 => "cube rendered: yes" otherwise "cube rendered: no"
+end
+show "gl errors: ${glGetError()}"

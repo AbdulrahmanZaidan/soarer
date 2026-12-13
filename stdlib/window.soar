@@ -1,0 +1,410 @@
+-- window: native windows, 2D drawing, keyboard and mouse input (backed by SDL2).
+--
+--   use window
+--   win = Window("Demo", 800, 600)
+--   loop while win.is_open()
+--       win.poll()
+--       win.clear(rgb(20, 20, 30))
+--       win.fill_rect(10.0, 10.0, 50.0, 50.0, rgb(255, 0, 0))
+--       win.present()
+--   end
+--
+-- Automation: set SOARER_FRAMES=N to close after N frames and SOARER_SCREENSHOT=file.bmp
+-- to save the last frame (used by the test suite; works with SDL_VIDEODRIVER=offscreen).
+
+use math
+
+shape FRect
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+end
+
+-- Matches SDL_Vertex: position, color, texture coordinate.
+shape Vertex
+    x: f32
+    y: f32
+    r: u8
+    g: u8
+    b: u8
+    a: u8
+    u: f32 = 0.0
+    v: f32 = 0.0
+end
+
+foreign "SDL2"
+    task SDL_Init(flags: u32) -> i32
+    task SDL_Quit()
+    task SDL_GetError() -> cstr
+    task SDL_CreateWindow(title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32) -> rawptr
+    task SDL_DestroyWindow(w: rawptr)
+    task SDL_SetWindowTitle(w: rawptr, title: cstr)
+    task SDL_CreateRenderer(w: rawptr, index: i32, flags: u32) -> rawptr
+    task SDL_DestroyRenderer(r: rawptr)
+    task SDL_SetRenderDrawColor(r: rawptr, red: u8, green: u8, blue: u8, alpha: u8) -> i32
+    task SDL_SetRenderDrawBlendMode(r: rawptr, mode: i32) -> i32
+    task SDL_RenderClear(r: rawptr) -> i32
+    task SDL_RenderPresent(r: rawptr)
+    task SDL_RenderFillRectF(r: rawptr, rect: rawptr) -> i32
+    task SDL_RenderDrawRectF(r: rawptr, rect: rawptr) -> i32
+    task SDL_RenderDrawLineF(r: rawptr, x1: f32, y1: f32, x2: f32, y2: f32) -> i32
+    task SDL_RenderDrawPointF(r: rawptr, x: f32, y: f32) -> i32
+    task SDL_RenderGeometry(r: rawptr, tex: rawptr, verts: rawptr, n: i32, idx: rawptr, nidx: i32) -> i32
+    task SDL_RenderSetLogicalSize(r: rawptr, w: i32, h: i32) -> i32
+    task SDL_PollEvent(ev: rawptr) -> i32
+    task SDL_GetKeyboardState(n: rawptr) -> *u8
+    task SDL_GetMouseState(x: rawptr, y: rawptr) -> u32
+    task SDL_GetTicks64() -> u64
+    task SDL_Delay(ms: u32)
+    task SDL_CreateRGBSurfaceWithFormat(flags: u32, w: i32, h: i32, depth: i32, format: u32) -> rawptr
+    task SDL_FreeSurface(s: rawptr)
+    task SDL_RenderReadPixels(r: rawptr, rect: rawptr, format: u32, pixels: rawptr, pitch: i32) -> i32
+    task SDL_RWFromFile(file: cstr, mode: cstr) -> rawptr
+    task SDL_SaveBMP_RW(s: rawptr, dst: rawptr, freedst: i32) -> i32
+    task SDL_GetRendererOutputSize(r: rawptr, w: rawptr, h: rawptr) -> i32
+    task SDL_ShowCursor(toggle: i32) -> i32
+end
+
+-- Keyboard scancodes (layout-independent key positions).
+fixed KEY_A = 4
+fixed KEY_B = 5
+fixed KEY_C = 6
+fixed KEY_D = 7
+fixed KEY_E = 8
+fixed KEY_F = 9
+fixed KEY_G = 10
+fixed KEY_H = 11
+fixed KEY_I = 12
+fixed KEY_J = 13
+fixed KEY_K = 14
+fixed KEY_L = 15
+fixed KEY_M = 16
+fixed KEY_N = 17
+fixed KEY_O = 18
+fixed KEY_P = 19
+fixed KEY_Q = 20
+fixed KEY_R = 21
+fixed KEY_S = 22
+fixed KEY_T = 23
+fixed KEY_U = 24
+fixed KEY_V = 25
+fixed KEY_W = 26
+fixed KEY_X = 27
+fixed KEY_Y = 28
+fixed KEY_Z = 29
+fixed KEY_1 = 30
+fixed KEY_2 = 31
+fixed KEY_3 = 32
+fixed KEY_4 = 33
+fixed KEY_5 = 34
+fixed KEY_6 = 35
+fixed KEY_7 = 36
+fixed KEY_8 = 37
+fixed KEY_9 = 38
+fixed KEY_0 = 39
+fixed KEY_RETURN = 40
+fixed KEY_ESCAPE = 41
+fixed KEY_BACKSPACE = 42
+fixed KEY_TAB = 43
+fixed KEY_SPACE = 44
+fixed KEY_RIGHT = 79
+fixed KEY_LEFT = 80
+fixed KEY_DOWN = 81
+fixed KEY_UP = 82
+fixed KEY_LCTRL = 224
+fixed KEY_LSHIFT = 225
+fixed KEY_LALT = 226
+
+fixed _EV_QUIT = 256
+fixed _EV_KEYDOWN = 768
+fixed _EV_MOUSEDOWN = 1025
+fixed _PIXELS_ARGB: u32 = 372645892
+
+object Window
+    width: int
+    height: int
+    _win: rawptr
+    _ren: rawptr
+    _open: bool = true
+    _keys: *u8
+    _pressed: {int} = {}
+    _clicked: bool = false
+    _frame: int = 0
+    _frame_limit: int = 0
+    _shot: str = ""
+    _last: float = 0.0
+    -- Seconds since the previous frame (capped at 0.1).
+    dt: float = 0.0
+    mouse_x: float = 0.0
+    mouse_y: float = 0.0
+
+    task init(title: str, w: int, h: int, vsync: bool = true)
+        width = w
+        height = h
+        when SDL_Init(32) != 0
+            fail "could not start SDL video: " + _err()
+        end
+        _win = SDL_CreateWindow(title, 805240832, 805240832, w as i32, h as i32, 4)
+        when _win == empty
+            fail "could not open a window: " + _err()
+        end
+        flags: u32 = 2
+        when vsync
+            flags = 6
+        end
+        _ren = SDL_CreateRenderer(_win, -1, flags)
+        when _ren == empty
+            _ren = SDL_CreateRenderer(_win, -1, 1)
+        end
+        when _ren == empty
+            fail "could not create a renderer: " + _err()
+        end
+        SDL_RenderSetLogicalSize(_ren, w as i32, h as i32)
+        SDL_SetRenderDrawBlendMode(_ren, 1)
+        _keys = SDL_GetKeyboardState(empty)
+        limit = env("SOARER_FRAMES")
+        when limit != empty
+            _frame_limit = limit.toInt()
+        end
+        shot = env("SOARER_SCREENSHOT")
+        when shot != empty
+            _shot = shot
+        end
+        _last = clock()
+    end
+
+    task _poll(ref ev: [64]u8) -> i32
+        unsafe
+            give SDL_PollEvent(ev.data())
+        end
+    end
+
+    task _err() -> str
+        unsafe
+            give _cstr_to_str(SDL_GetError())
+        end
+    end
+
+    task is_open() -> bool => _open
+    task close()
+        _open = false
+    end
+    task frame() -> int => _frame
+    task set_title(t: str)
+        SDL_SetWindowTitle(_win, t)
+    end
+
+    -- Process pending events; call once per frame.
+    task poll()
+        _pressed.clear()
+        _clicked = false
+        ev: [64]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        loop while _poll(ev) != 0
+            kind = (ev[0] as int) | ((ev[1] as int) << 8)
+            when kind == _EV_QUIT
+                _open = false
+            otherwise when kind == _EV_KEYDOWN
+                code = (ev[16] as int) | ((ev[17] as int) << 8)
+                when ev[13] == 0
+                    _pressed.add(code)
+                end
+            otherwise when kind == _EV_MOUSEDOWN
+                _clicked = true
+            end
+        end
+        mx: i32 = 0
+        my: i32 = 0
+        SDL_GetMouseState(address mx, address my)
+        mouse_x = mx as float
+        mouse_y = my as float
+        now = clock()
+        dt = min(now - _last, 0.1)
+        _last = now
+    end
+
+    -- Is the key held down right now?
+    task key_down(code: int) -> bool
+        unsafe
+            give _keys[code] != 0
+        end
+    end
+
+    -- Was the key pressed since the last poll?
+    task key_pressed(code: int) -> bool => _pressed.has(code)
+    task mouse_clicked() -> bool => _clicked
+
+    task clear(c: Color)
+        SDL_SetRenderDrawColor(_ren, c.r, c.g, c.b, c.a)
+        SDL_RenderClear(_ren)
+    end
+
+    task fill_rect(x: float, y: float, w: float, h: float, c: Color)
+        SDL_SetRenderDrawColor(_ren, c.r, c.g, c.b, c.a)
+        r = FRect(x as f32, y as f32, w as f32, h as f32)
+        SDL_RenderFillRectF(_ren, address r)
+    end
+
+    task draw_rect(x: float, y: float, w: float, h: float, c: Color)
+        SDL_SetRenderDrawColor(_ren, c.r, c.g, c.b, c.a)
+        r = FRect(x as f32, y as f32, w as f32, h as f32)
+        SDL_RenderDrawRectF(_ren, address r)
+    end
+
+    task draw_line(x1: float, y1: float, x2: float, y2: float, c: Color)
+        SDL_SetRenderDrawColor(_ren, c.r, c.g, c.b, c.a)
+        SDL_RenderDrawLineF(_ren, x1 as f32, y1 as f32, x2 as f32, y2 as f32)
+    end
+
+    task draw_point(x: float, y: float, c: Color)
+        SDL_SetRenderDrawColor(_ren, c.r, c.g, c.b, c.a)
+        SDL_RenderDrawPointF(_ren, x as f32, y as f32)
+    end
+
+    task fill_triangle(a: Vec2, b: Vec2, c: Vec2, col: Color)
+        vs = [Vertex(a.x as f32, a.y as f32, col.r, col.g, col.b, col.a),
+              Vertex(b.x as f32, b.y as f32, col.r, col.g, col.b, col.a),
+              Vertex(c.x as f32, c.y as f32, col.r, col.g, col.b, col.a)]
+        unsafe
+            SDL_RenderGeometry(_ren, empty, vs.data(), 3, empty, 0)
+        end
+    end
+
+    -- Draw many colored triangles in one call (3 vertices per triangle).
+    task draw_triangles(vs: [Vertex])
+        when vs.len > 0
+            unsafe
+                SDL_RenderGeometry(_ren, empty, vs.data(), vs.len as i32, empty, 0)
+            end
+        end
+    end
+
+    task fill_circle(cx: float, cy: float, r: float, c: Color, segments: int = 24)
+        vs: [Vertex] = []
+        vs.reserve(segments * 3)
+        loop i from 0 until segments
+            a0 = TAU * (i as float) / (segments as float)
+            a1 = TAU * ((i + 1) as float) / (segments as float)
+            vs.push(Vertex(cx as f32, cy as f32, c.r, c.g, c.b, c.a))
+            vs.push(Vertex((cx + cos(a0) * r) as f32, (cy + sin(a0) * r) as f32, c.r, c.g, c.b, c.a))
+            vs.push(Vertex((cx + cos(a1) * r) as f32, (cy + sin(a1) * r) as f32, c.r, c.g, c.b, c.a))
+        end
+        draw_triangles(vs)
+    end
+
+    -- Draw text with the built-in 5x7 pixel font (A-Z, 0-9 and some punctuation).
+    task draw_text(text: str, x: float, y: float, scale: float, c: Color)
+        SDL_SetRenderDrawColor(_ren, c.r, c.g, c.b, c.a)
+        cx = x
+        each ch in text.upper()
+            rows = _glyph(ch)
+            loop row from 0 until 7
+                bits = rows[row]
+                loop col from 0 until 5
+                    when (bits >> (4 - col)) & 1 == 1
+                        r = FRect((cx + col * scale) as f32, (y + row * scale) as f32, scale as f32, scale as f32)
+                        SDL_RenderFillRectF(_ren, address r)
+                    end
+                end
+            end
+            cx += 6.0 * scale
+        end
+    end
+
+    task text_width(text: str, scale: float) -> float => text.charCount() * 6.0 * scale
+
+    task present()
+        _frame += 1
+        when _frame_limit > 0 and _frame >= _frame_limit
+            when _shot.len > 0
+                screenshot(_shot)
+            end
+            _open = false
+        end
+        SDL_RenderPresent(_ren)
+    end
+
+    -- Save the current frame as a BMP image.
+    task screenshot(path: str)
+        ow: i32 = 0
+        oh: i32 = 0
+        SDL_GetRendererOutputSize(_ren, address ow, address oh)
+        surf = SDL_CreateRGBSurfaceWithFormat(0, ow, oh, 32, _PIXELS_ARGB)
+        when surf == empty
+            fail "screenshot failed: " + _err()
+        end
+        unsafe
+            fields = surf as *i32
+            pitch = fields[6]
+            pixels = (surf as *rawptr)[4]
+            SDL_RenderReadPixels(_ren, empty, _PIXELS_ARGB, pixels, pitch)
+        end
+        SDL_SaveBMP_RW(surf, SDL_RWFromFile(path, "wb"), 1)
+        SDL_FreeSurface(surf)
+    end
+
+    task drop()
+        SDL_DestroyRenderer(_ren)
+        SDL_DestroyWindow(_win)
+        SDL_Quit()
+    end
+end
+
+foreign
+    @cname("soar_str_from_cstr") task _cstr_to_str(s: cstr) -> str
+end
+
+-- 5x7 font: each glyph is 7 rows of 5 bits.
+task _glyph(ch: char) -> [int]
+    give match ch
+        'A' => [14, 17, 17, 31, 17, 17, 17]
+        'B' => [30, 17, 17, 30, 17, 17, 30]
+        'C' => [14, 17, 16, 16, 16, 17, 14]
+        'D' => [30, 17, 17, 17, 17, 17, 30]
+        'E' => [31, 16, 16, 30, 16, 16, 31]
+        'F' => [31, 16, 16, 30, 16, 16, 16]
+        'G' => [14, 17, 16, 23, 17, 17, 15]
+        'H' => [17, 17, 17, 31, 17, 17, 17]
+        'I' => [14, 4, 4, 4, 4, 4, 14]
+        'J' => [7, 2, 2, 2, 2, 18, 12]
+        'K' => [17, 18, 20, 24, 20, 18, 17]
+        'L' => [16, 16, 16, 16, 16, 16, 31]
+        'M' => [17, 27, 21, 21, 17, 17, 17]
+        'N' => [17, 17, 25, 21, 19, 17, 17]
+        'O' => [14, 17, 17, 17, 17, 17, 14]
+        'P' => [30, 17, 17, 30, 16, 16, 16]
+        'Q' => [14, 17, 17, 17, 21, 18, 13]
+        'R' => [30, 17, 17, 30, 20, 18, 17]
+        'S' => [15, 16, 16, 14, 1, 1, 30]
+        'T' => [31, 4, 4, 4, 4, 4, 4]
+        'U' => [17, 17, 17, 17, 17, 17, 14]
+        'V' => [17, 17, 17, 17, 17, 10, 4]
+        'W' => [17, 17, 17, 21, 21, 21, 10]
+        'X' => [17, 17, 10, 4, 10, 17, 17]
+        'Y' => [17, 17, 10, 4, 4, 4, 4]
+        'Z' => [31, 1, 2, 4, 8, 16, 31]
+        '0' => [14, 17, 19, 21, 25, 17, 14]
+        '1' => [4, 12, 4, 4, 4, 4, 14]
+        '2' => [14, 17, 1, 2, 4, 8, 31]
+        '3' => [31, 2, 4, 2, 1, 17, 14]
+        '4' => [2, 6, 10, 18, 31, 2, 2]
+        '5' => [31, 16, 30, 1, 1, 17, 14]
+        '6' => [6, 8, 16, 30, 17, 17, 14]
+        '7' => [31, 1, 2, 4, 8, 8, 8]
+        '8' => [14, 17, 17, 14, 17, 17, 14]
+        '9' => [14, 17, 17, 15, 1, 2, 12]
+        ':' => [0, 12, 12, 0, 12, 12, 0]
+        '.' => [0, 0, 0, 0, 0, 12, 12]
+        ',' => [0, 0, 0, 0, 12, 4, 8]
+        '!' => [4, 4, 4, 4, 4, 0, 4]
+        '?' => [14, 17, 1, 2, 4, 0, 4]
+        '-' => [0, 0, 0, 31, 0, 0, 0]
+        '+' => [0, 4, 4, 31, 4, 4, 0]
+        '/' => [1, 1, 2, 4, 8, 16, 16]
+        '(' => [2, 4, 8, 8, 8, 4, 2]
+        ')' => [8, 4, 2, 2, 2, 4, 8]
+        '=' => [0, 0, 31, 0, 31, 0, 0]
+        '%' => [24, 25, 2, 4, 8, 19, 3]
+        default => [0, 0, 0, 0, 0, 0, 0]
+    end
+end

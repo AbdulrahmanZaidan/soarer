@@ -1,6 +1,6 @@
 # Keyword reference
 
-Every Mica keyword, what it does, and a short example. Keywords are reserved: they cannot
+Every Soarer keyword, what it does, and a short example. Keywords are reserved: they cannot
 be used as variable, field or parameter names (the compiler says so and suggests another
 name), but they may be used as task names inside a type (`task free()`).
 
@@ -61,7 +61,7 @@ name), but they may be used as task names inside a type (`task free()`).
 
 ### show, ask, into
 
-```mica
+```soarer
 show "Hello World"
 ask "Name?" into name
 ask "How many?" into count: int
@@ -70,7 +70,7 @@ show "Hello $name, you asked for", count
 
 ### when, otherwise
 
-```mica
+```soarer
 temp = 18
 when temp > 25
     show "hot"
@@ -84,7 +84,7 @@ show when temp > 15 => "jacket optional" otherwise "bring a jacket"
 
 ### loop, times, from, to, until, while, by, stop, skip
 
-```mica
+```soarer
 loop 2 times
     show "again"
 end
@@ -109,7 +109,7 @@ show k
 
 ### each, in
 
-```mica
+```soarer
 each fruit in ["apple", "pear"]
     show fruit
 end
@@ -120,7 +120,7 @@ end
 
 ### task, give
 
-```mica
+```soarer
 task area(w: float, h: float) -> float
     give w * h
 end
@@ -130,7 +130,7 @@ show area(2.0, 3.0), square(4)
 
 ### use, fixed
 
-```mica
+```soarer
 use math
 fixed GRAVITY = 9.81
 show GRAVITY * 2.0, sqrt(GRAVITY)
@@ -138,7 +138,7 @@ show GRAVITY * 2.0, sqrt(GRAVITY)
 
 ### object, shape, choices, empty, me
 
-```mica
+```soarer
 object Counter
     count: int = 0
     task bump() -> Counter
@@ -167,7 +167,7 @@ show c.count, best ?? Size(0, 0), Light.Green
 
 ### match, default
 
-```mica
+```soarer
 choices Cmd
     Move(dx: int, dy: int)
     Say(text: str)
@@ -186,7 +186,7 @@ show run(Cmd.Move(1, 2)), run(Cmd.Say("hi")), run(Cmd.Quit)
 
 ### attempt, recover, fail, defer
 
-```mica
+```soarer
 task withdraw(balance: int, amount: int) -> int
     when amount > balance
         fail "insufficient funds"
@@ -208,7 +208,7 @@ demo()
 
 ### parallel, spawn, wait
 
-```mica
+```soarer
 squares: [int] = [0, 0, 0, 0, 0, 0, 0, 0]
 parallel each i, s in squares
     squares[i] = i * i
@@ -222,7 +222,7 @@ wait 0.01          -- sleep 10 ms
 
 ### address, value, ref, alloc, free, sizeof, unsafe
 
-```mica
+```soarer
 task reset(ref n: int)
     n = 0
 end
@@ -243,7 +243,7 @@ end
 
 ### foreign
 
-```mica
+```soarer
 foreign "c"
     @cname("abs") task c_abs(x: i32) -> i32
 end
@@ -252,7 +252,7 @@ show c_abs(-5)
 
 ### yield
 
-```mica
+```soarer
 task evens(limit: int)
     loop i from 0 to limit by 2
         yield i

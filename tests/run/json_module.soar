@@ -1,0 +1,18 @@
+use json
+text = """
+    {"name": "Soarer", "version": 0.1, "tags": ["fast", "safe"], "stable": false,
+     "nested": {"a": [1, 2, {"b": null}]}, "esc": "line\\nnext \\"q\\" \\u0041"}
+    """
+d = parse_json(text)
+show d.get("name").text_or("?"), d.get("version").number_or(0.0), d.get("tags").size()
+show d.get("tags").at(1), d.get("stable").bool_or(true), d.get("nested").get("a").at(2).get("b").is_null()
+show d.get("missing").is_null(), d.members()
+show to_json(d)
+show parse_json(to_json(d)) == d, to_json(parse_json(to_json(d))) == to_json(d)
+attempt
+    parse_json("{\"a\": [1, 2,}")
+recover e
+    show e.message
+end
+o = with_member(with_member(json_object(), "score", Json.Number(42.0)), "who", Json.Text("ada"))
+show o

@@ -17,7 +17,7 @@ Last updated: 2026-12-13.
 | Type checker: inference, generics, constraints, unions, optionals, narrowing | Documented | |
 | Objects, inheritance, dynamic dispatch, traits with defaults | Documented | |
 | Shapes, operator overloading, `text()` | Documented | |
-| Tasks on `choices` types | Documented | `tests/run/choices_tasks.mica` |
+| Tasks on `choices` types | Documented | `tests/run/choices_tasks.soar` |
 | Structural `==` for lists, maps, sets, tuples, shapes, choices | Documented | |
 | Choices with payloads, exhaustive match | Documented | |
 | Error handling: `fail`, `attempt`/`recover`, `defer`, inferred fallibility | Documented | |
@@ -27,11 +27,11 @@ Last updated: 2026-12-13.
 | Escape checking for safe pointers | Documented | |
 | LLVM IR code generation (debug and release) | Verified | outputs match C versions of the benchmarks |
 | Mandatory keyword set (all 39) | Documented | `docs/keywords.md`, each keyword has a compiled example |
-| `ask ... into name: type` | Documented | `tests/run/ask.mica` |
+| `ask ... into name: type` | Documented | `tests/run/ask.soar` |
 | Array slicing `xs[a..b]` | Documented | |
-| Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.mica`; leak count 0; not yet in objects/lambdas |
-| `wait` on a list of futures | Documented | `tests/run/wait_all.mica` |
-| Source-level debug info (DWARF line tables) | Tested | `mica build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
+| Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.soar`; leak count 0; not yet in objects/lambdas |
+| `wait` on a list of futures | Documented | `tests/run/wait_all.soar` |
+| Source-level debug info (DWARF line tables) | Tested | `soarer build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
 | Freestanding / no-runtime mode | Verified | object with no undefined symbols, linked into a C host; cross-compiled for aarch64, x86-64, thumbv7em (not run on real boards) |
 | Self-hosting compiler | Not started | the bootstrap compiler is Python |
 
@@ -39,7 +39,7 @@ Last updated: 2026-12-13.
 
 | Item | Status | Notes |
 |---|---|---|
-| Atomic reference counting, deterministic `drop()` | Verified | macOS `leaks --atExit`: 0 leaks on the run tests; `MICA_LEAKCHECK=1` counts live objects |
+| Atomic reference counting, deterministic `drop()` | Verified | macOS `leaks --atExit`: 0 leaks on the run tests; `SOARER_LEAKCHECK=1` counts live objects |
 | Strings, lists, maps, sets, channels, futures | Documented | |
 | Thread pool for parallel loops, spawn/wait | Documented | |
 | Mutex and Atomic | Documented | |
@@ -49,14 +49,14 @@ Last updated: 2026-12-13.
 
 | Item | Status | Notes |
 |---|---|---|
-| Prelude (collections helpers, sorting, search, I/O, env, random) | Documented | `tests/run/prelude.mica` |
-| `math` (vectors, quaternions, matrices, colors, collisions) | Documented | `tests/run/mathlib.mica` |
+| Prelude (collections helpers, sorting, search, I/O, env, random) | Documented | `tests/run/prelude.soar` |
+| `math` (vectors, quaternions, matrices, colors, collisions) | Documented | `tests/run/mathlib.soar` |
 | `window` (SDL2 window, input, 2D drawing, text, screenshots) | Verified | headless screenshots inspected; runs in toolchain tests |
 | `gl` (OpenGL context and functions) | Verified | GPU read-back check on Apple M4 |
-| `ecs` (generational entities, sparse-set stores) | Documented | `tests/run/ecs_memory.mica` |
-| `memory` (Arena, Pool) | Documented | `tests/run/ecs_memory.mica` |
-| File system (`fs`) | Documented | `tests/run/filesystem.mica` |
-| JSON (`json`, written in Mica) | Documented | `tests/run/json_module.mica` |
+| `ecs` (generational entities, sparse-set stores) | Documented | `tests/run/ecs_memory.soar` |
+| `memory` (Arena, Pool) | Documented | `tests/run/ecs_memory.soar` |
+| File system (`fs`) | Documented | `tests/run/filesystem.soar` |
+| JSON (`json`, written in Soarer) | Documented | `tests/run/json_module.soar` |
 | Networking | Not started | |
 
 ## Toolchain
@@ -96,7 +96,7 @@ Last updated: 2026-12-13.
 
 | Item | Status | Notes |
 |---|---|---|
-| README, getting started, reference, keywords, memory, concurrency, game dev, tooling, grammar, design | Verified | every `mica` example compiled and run by `tests/tools/check_docs.py` |
+| README, getting started, reference, keywords, memory, concurrency, game dev, tooling, grammar, design | Verified | every `soarer` example compiled and run by `tests/tools/check_docs.py` |
 | Documentation website | Tested | `website/build.py`; search, dark mode, highlighting checked in a browser |
 | Benchmarks against C and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 5) |
 | Rust and Go benchmark versions | Not started | toolchains not installed |

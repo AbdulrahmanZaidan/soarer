@@ -1,6 +1,6 @@
 # Grammar
 
-This is the grammar the parser in `compiler/mica/parser.py` implements, in EBNF.
+This is the grammar the parser in `compiler/soarer/parser.py` implements, in EBNF.
 `{ x }` means zero or more, `[ x ]` optional, `|` alternatives; terminals are quoted.
 `NL` is a line break that ends a statement (line breaks inside brackets, or after an
 operator or comma, do not end statements).

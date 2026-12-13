@@ -1,0 +1,162 @@
+-- 3D rendering demo: a rotating lit scene drawn through Soarer's math library.
+-- Vertices are transformed with Mat4 (model, view, perspective), back faces are
+-- culled, faces are flat-shaded with a directional light and painter-sorted,
+-- then submitted to the GPU renderer as one triangle batch per frame.
+use window
+use math
+
+fixed W = 900
+fixed H = 600
+
+shape Face
+    a: int
+    b: int
+    c: int
+    color: Color
+end
+
+object Mesh
+    verts: [Vec3] = []
+    faces: [Face] = []
+    position: Vec3 = Vec3(0.0, 0.0, 0.0)
+    scale: float = 1.0
+end
+
+shape DrawTri
+    p0: Vec2
+    p1: Vec2
+    p2: Vec2
+    depth: float
+    color: Color
+end
+
+task cube(color: Color) -> Mesh
+    m = Mesh()
+    loop i from 0 until 8
+        m.verts.push(Vec3(when i & 1 == 1 => 1.0 otherwise -1.0,
+                          when i & 2 == 2 => 1.0 otherwise -1.0,
+                          when i & 4 == 4 => 1.0 otherwise -1.0))
+    end
+    quads = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    each q in quads
+        a, b, c, d = q
+        m.faces.push(Face(a, b, c, color))
+        m.faces.push(Face(a, c, d, color))
+    end
+    give m
+end
+
+-- UV sphere
+task sphere(rings: int, segs: int, color: Color) -> Mesh
+    m = Mesh()
+    loop r from 0 to rings
+        phi = PI * r / rings
+        loop s from 0 until segs
+            th = TAU * s / segs
+            m.verts.push(Vec3(sin(phi) * cos(th), cos(phi), sin(phi) * sin(th)))
+        end
+    end
+    loop r from 0 until rings
+        loop s from 0 until segs
+            i0 = r * segs + s
+            i1 = r * segs + (s + 1) % segs
+            i2 = (r + 1) * segs + s
+            i3 = (r + 1) * segs + (s + 1) % segs
+            m.faces.push(Face(i0, i1, i3, color))
+            m.faces.push(Face(i0, i3, i2, color))
+        end
+    end
+    give m
+end
+
+-- Flat grid floor made of two-colored tiles
+task floor_grid(n: int) -> Mesh
+    m = Mesh()
+    loop z from 0 to n
+        loop x from 0 to n
+            m.verts.push(Vec3(x - n / 2.0, 0.0, z - n / 2.0))
+        end
+    end
+    loop z from 0 until n
+        loop x from 0 until n
+            i = z * (n + 1) + x
+            col = when (x + z) % 2 == 0 => rgb(60, 70, 95) otherwise rgb(40, 46, 66)
+            m.faces.push(Face(i, i + n + 1, i + n + 2, col))
+            m.faces.push(Face(i, i + n + 2, i + 1, col))
+        end
+    end
+    give m
+end
+
+task render(win: Window, meshes: [Mesh], models: [Mat4], view: Mat4, proj: Mat4, light: Vec3) -> int
+    tris: [DrawTri] = []
+    each mi, mesh in meshes
+        model = models[mi]
+        mv = view * model
+        world: [Vec3] = []
+        cam: [Vec3] = []
+        each v in mesh.verts
+            world.push(model.point(v))
+            cam.push(mv.point(v))
+        end
+        each f in mesh.faces
+            a = cam[f.a]
+            b = cam[f.b]
+            c = cam[f.c]
+            when a.z > -0.1 or b.z > -0.1 or c.z > -0.1
+                skip
+            end
+            n = (b - a).cross(c - a)
+            when n.dot(a) >= 0.0
+                skip  -- back face
+            end
+            wn = (world[f.b] - world[f.a]).cross(world[f.c] - world[f.a]).normalized()
+            diffuse = max(0.0, wn.dot(light.neg()))
+            k = 0.25 + 0.75 * diffuse
+            pa = proj.point(a)
+            pb = proj.point(b)
+            pc = proj.point(c)
+            col = Color((f.color.r * k) as u8, (f.color.g * k) as u8, (f.color.b * k) as u8, 255)
+            tris.push(DrawTri(Vec2((pa.x + 1.0) * W / 2.0, (1.0 - pa.y) * H / 2.0),
+                              Vec2((pb.x + 1.0) * W / 2.0, (1.0 - pb.y) * H / 2.0),
+                              Vec2((pc.x + 1.0) * W / 2.0, (1.0 - pc.y) * H / 2.0),
+                              (a.z + b.z + c.z) / 3.0, col))
+        end
+    end
+    -- painter's algorithm: far triangles first
+    tris.sort_by((x, y) => x.depth < y.depth)
+    verts: [Vertex] = []
+    verts.reserve(tris.len * 3)
+    each t in tris
+        verts.push(Vertex(t.p0.x as f32, t.p0.y as f32, t.color.r, t.color.g, t.color.b, 255))
+        verts.push(Vertex(t.p1.x as f32, t.p1.y as f32, t.color.r, t.color.g, t.color.b, 255))
+        verts.push(Vertex(t.p2.x as f32, t.p2.y as f32, t.color.r, t.color.g, t.color.b, 255))
+    end
+    win.draw_triangles(verts)
+    give tris.len
+end
+
+win = Window("Soarer 3D", W, H)
+proj = mat4_perspective(radians(60.0), W / (H as float), 0.1, 100.0)
+light = Vec3(-0.4, -1.0, -0.6).normalized()
+meshes = [floor_grid(12), cube(rgb(240, 120, 80)), sphere(14, 24, rgb(90, 200, 255)), cube(rgb(140, 230, 120))]
+t = 0.0
+fixed_step = env("SOARER_FRAMES") != empty
+loop while win.is_open()
+    win.poll()
+    when win.key_pressed(KEY_ESCAPE)
+        win.close()
+    end
+    t += when fixed_step => 1.0 / 60.0 otherwise win.dt
+    eye = Vec3(sin(t * 0.3) * 9.0, 4.5, cos(t * 0.3) * 9.0)
+    view = mat4_look_at(eye, Vec3(0.0, 0.5, 0.0), Vec3(0.0, 1.0, 0.0))
+    q = quat_axis_angle(Vec3(1.0, 1.0, 0.3), t)
+    models = [mat4_identity(),
+              mat4_translate(Vec3(-2.5, 1.2, 0.0)) * mat4_from_quat(q),
+              mat4_translate(Vec3(1.5, 1.3 + sin(t * 2.0) * 0.4, 1.0)) * mat4_scale(Vec3(1.2, 1.2, 1.2)),
+              mat4_translate(Vec3(2.0, 0.6, -2.5)) * mat4_rotate_y(t * 1.5) * mat4_scale(Vec3(0.6, 0.6, 0.6))]
+    win.clear(rgb(14, 16, 26))
+    n = render(win, meshes, models, view, proj, light)
+    win.draw_text("SOARER 3D: $n TRIANGLES", 14.0, 14.0, 2.0, rgb(220, 225, 240))
+    win.present()
+end

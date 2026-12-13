@@ -1,0 +1,350 @@
+-- The Soarer prelude: imported automatically into every module.
+-- Everything here is ordinary Soarer code built on the C runtime.
+
+-- Base type of every error raised with `fail`.
+object Error
+    message: str
+
+    task text() -> str
+        give message
+    end
+end
+
+foreign
+    @cname("soar_clock") task clock() -> float
+    @cname("soar_random") task random() -> float
+    @cname("soar_random_int") task _random_int(lo: int, hi: int) -> int
+    @cname("soar_seed") task seed_random(seed: int)
+    @cname("soar_args") task args() -> [str]
+    @cname("soar_getenv") task _getenv(name: str) -> str
+    @cname("soar_read_line") task _read_line(prompt: rawptr) -> str
+    @cname("soar_str_join") task _join_strs(parts: [str], sep: str) -> str
+end
+
+-- Random integer in lo..hi (both ends included).
+task random_int(lo: int, hi: int) -> int
+    give _random_int(lo, hi)
+end
+
+-- Read one line from standard input (without the newline).
+task read_line() -> str
+    give _read_line(empty)
+end
+
+-- Value of an environment variable, or empty when it is not set.
+task env(name: str) -> str?
+    v = _getenv(name)
+    when v.len == 0
+        give empty
+    end
+    give v
+end
+
+-- ---------------------------------------------------------------- numbers
+task min<T: Comparable>(a: T, b: T) -> T => when b < a => b otherwise a
+task max<T: Comparable>(a: T, b: T) -> T => when b > a => b otherwise a
+task clamp<T: Comparable>(x: T, lo: T, hi: T) -> T => when x < lo => lo otherwise when x > hi => hi otherwise x
+task abs<T: Number>(x: T) -> T => when x < 0 => -x otherwise x
+task sign<T: Number>(x: T) -> T => when x > 0 => 1 otherwise when x < 0 => -1 otherwise 0
+
+-- ---------------------------------------------------------------- list helpers
+-- These read naturally with method syntax: `nums.map(x => x * 2)`.
+
+task map<T, U>(xs: [T], f: task(T) -> U) -> [U]
+    out: [U] = []
+    out.reserve(xs.len)
+    each x in xs
+        out.push(f(x))
+    end
+    give out
+end
+
+task filter<T>(xs: [T], keep: task(T) -> bool) -> [T]
+    out: [T] = []
+    each x in xs
+        when keep(x)
+            out.push(x)
+        end
+    end
+    give out
+end
+
+task reduce<T, A>(xs: [T], start: A, f: task(A, T) -> A) -> A
+    acc = start
+    each x in xs
+        acc = f(acc, x)
+    end
+    give acc
+end
+
+task each_index<T>(xs: [T], f: task(int, T))
+    each i, x in xs
+        f(i, x)
+    end
+end
+
+task any<T>(xs: [T], test: task(T) -> bool) -> bool
+    each x in xs
+        when test(x)
+            give true
+        end
+    end
+    give false
+end
+
+task all<T>(xs: [T], test: task(T) -> bool) -> bool
+    each x in xs
+        when not test(x)
+            give false
+        end
+    end
+    give true
+end
+
+task count<T>(xs: [T], test: task(T) -> bool) -> int
+    n = 0
+    each x in xs
+        when test(x)
+            n += 1
+        end
+    end
+    give n
+end
+
+task find_first<T>(xs: [T], test: task(T) -> bool) -> T?
+    each x in xs
+        when test(x)
+            give x
+        end
+    end
+    give empty
+end
+
+task sum<T: Number>(xs: [T]) -> T
+    total: T = 0
+    each x in xs
+        total += x
+    end
+    give total
+end
+
+task product<T: Number>(xs: [T]) -> T
+    total: T = 1
+    each x in xs
+        total *= x
+    end
+    give total
+end
+
+task min_of<T: Comparable>(xs: [T]) -> T
+    best = xs[0]
+    each x in xs
+        when x < best
+            best = x
+        end
+    end
+    give best
+end
+
+task max_of<T: Comparable>(xs: [T]) -> T
+    best = xs[0]
+    each x in xs
+        when x > best
+            best = x
+        end
+    end
+    give best
+end
+
+task join<T>(xs: [T], sep: str) -> str
+    give _join_strs(xs.map(x => str(x)), sep)
+end
+
+task range_list(lo: int, hi: int) -> [int]
+    out: [int] = []
+    loop i from lo until hi
+        out.push(i)
+    end
+    give out
+end
+
+task zip<A, B>(xs: [A], ys: [B]) -> [(A, B)]
+    out: [(A, B)] = []
+    n = min(xs.len, ys.len)
+    loop i from 0 until n
+        out.push((xs[i], ys[i]))
+    end
+    give out
+end
+
+task enumerate<T>(xs: [T]) -> [(int, T)]
+    out: [(int, T)] = []
+    each i, x in xs
+        out.push((i, x))
+    end
+    give out
+end
+
+task reversed<T>(xs: [T]) -> [T]
+    out = xs.copy()
+    out.reverse()
+    give out
+end
+
+task unique<T: Hashable>(xs: [T]) -> [T]
+    seen: {T} = {}
+    out: [T] = []
+    each x in xs
+        when not seen.has(x)
+            seen.add(x)
+            out.push(x)
+        end
+    end
+    give out
+end
+
+-- In-place sort (ascending).  Introsort-style: quicksort with insertion sort for small runs.
+task sort<T: Comparable>(xs: [T])
+    sort_by(xs, (a: T, b: T) => a < b)
+end
+
+-- Sorted copy.
+task sorted<T: Comparable>(xs: [T]) -> [T]
+    out = xs.copy()
+    sort_by(out, (a: T, b: T) => a < b)
+    give out
+end
+
+-- In-place sort with a custom "comes before" test.
+task sort_by<T>(xs: [T], less: task(T, T) -> bool)
+    _quicksort(xs, 0, xs.len - 1, less)
+end
+
+task _insertion<T>(xs: [T], lo: int, hi: int, less: task(T, T) -> bool)
+    loop i from lo + 1 to hi
+        j = i
+        loop while j > lo and less(xs[j], xs[j - 1])
+            xs.swap(j, j - 1)
+            j -= 1
+        end
+    end
+end
+
+task _quicksort<T>(xs: [T], lo0: int, hi0: int, less: task(T, T) -> bool)
+    lo = lo0
+    hi = hi0
+    loop while hi - lo > 16
+        mid = lo + (hi - lo) / 2
+        -- median of three
+        when less(xs[mid], xs[lo])
+            xs.swap(mid, lo)
+        end
+        when less(xs[hi], xs[lo])
+            xs.swap(hi, lo)
+        end
+        when less(xs[hi], xs[mid])
+            xs.swap(hi, mid)
+        end
+        pivot = xs[mid]
+        i = lo
+        j = hi
+        loop while i <= j
+            loop while less(xs[i], pivot)
+                i += 1
+            end
+            loop while less(pivot, xs[j])
+                j -= 1
+            end
+            when i <= j
+                xs.swap(i, j)
+                i += 1
+                j -= 1
+            end
+        end
+        -- recurse into the smaller half, loop on the larger
+        when j - lo < hi - i
+            _quicksort(xs, lo, j, less)
+            lo = i
+        otherwise
+            _quicksort(xs, i, hi, less)
+            hi = j
+        end
+    end
+    when lo < hi
+        _insertion(xs, lo, hi, less)
+    end
+end
+
+-- Binary search in a sorted list; gives the index or empty.
+task search<T: Comparable>(xs: [T], target: T) -> int?
+    lo = 0
+    hi = xs.len - 1
+    loop while lo <= hi
+        mid = lo + (hi - lo) / 2
+        when xs[mid] == target
+            give mid
+        end
+        when xs[mid] < target
+            lo = mid + 1
+        otherwise
+            hi = mid - 1
+        end
+    end
+    give empty
+end
+
+-- ---------------------------------------------------------------- synchronisation
+foreign
+    @cname("soar_mutex_new") task _mutex_new() -> rawptr
+    @cname("soar_mutex_lock") task _mutex_lock(m: rawptr)
+    @cname("soar_mutex_unlock") task _mutex_unlock(m: rawptr)
+    @cname("soar_mutex_free") task _mutex_free(m: rawptr)
+    @cname("soar_atomic_new") task _atomic_new(v: int) -> rawptr
+    @cname("soar_atomic_load") task _atomic_load(p: rawptr) -> int
+    @cname("soar_atomic_store") task _atomic_store(p: rawptr, v: int)
+    @cname("soar_atomic_add") task _atomic_add(p: rawptr, v: int) -> int
+    @cname("soar_atomic_cas") task _atomic_cas(p: rawptr, expect: int, want: int) -> bool
+    @cname("soar_atomic_free") task _atomic_free(p: rawptr)
+end
+
+-- A mutual-exclusion lock.  Prefer `m.locked(task() ... end)`, which always unlocks.
+object Mutex
+    _h: rawptr
+
+    task init()
+        _h = _mutex_new()
+    end
+    task lock()
+        _mutex_lock(_h)
+    end
+    task unlock()
+        _mutex_unlock(_h)
+    end
+    task locked(body: task())
+        _mutex_lock(_h)
+        defer _mutex_unlock(_h)
+        body()
+    end
+    task drop()
+        _mutex_free(_h)
+    end
+end
+
+-- A lock-free shared integer.
+object Atomic
+    _h: rawptr
+
+    task init(v: int = 0)
+        _h = _atomic_new(v)
+    end
+    task get() -> int => _atomic_load(_h)
+    task set(v: int)
+        _atomic_store(_h, v)
+    end
+    -- Adds `v` and gives the previous value.
+    task add(v: int) -> int => _atomic_add(_h, v)
+    task compare_swap(expect: int, want: int) -> bool => _atomic_cas(_h, expect, want)
+    task drop()
+        _atomic_free(_h)
+    end
+end

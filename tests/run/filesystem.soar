@@ -1,0 +1,22 @@
+use fs
+base = env("TMPDIR") ?? "/tmp"
+dir = join_path(base, "soarer-fs-test-" + str(random_int(1, 1000000000)))
+make_dir(dir)
+p = join_path(dir, "notes.txt")
+write_file(p, "first line\n")
+append_file(p, "second line\nthird line\n")
+show read_file(p).len, file_size(p), exists(p), is_dir(dir), is_dir(p)
+each line in read_lines(p)
+    show "> $line"
+end
+write_file(join_path(dir, "a.png"), "")
+show list_dir(dir), base_name(p), extension(p), extension("noext"), join_path("a/", "b")
+attempt
+    show read_file(join_path(dir, "missing.txt"))
+recover e
+    show "missing file reported:", e.message.contains("No such file")
+end
+remove_file(p)
+remove_file(join_path(dir, "a.png"))
+remove_file(dir)
+show exists(p), exists(dir)

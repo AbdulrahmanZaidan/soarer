@@ -14,15 +14,15 @@ jobs:
       - name: Install SDL2
         run: brew install sdl2
       - name: Compiler test suite (debug)
-        run: bin/mica test
+        run: bin/soarer test
       - name: Compiler test suite (release)
-        run: bin/mica test --release
+        run: bin/soarer test --release
       - name: Toolchain tests (format, LSP, packages, headless demos)
         env:
-          MICA_SKIP_GPU: "1"   # hosted runners have no reliable OpenGL context
+          SOARER_SKIP_GPU: "1"   # hosted runners have no reliable OpenGL context
         run: tests/tools/run_tools_tests.sh
       - name: Formatting
-        run: bin/mica format --check examples stdlib benchmarks/mica tests/run
+        run: bin/soarer format --check examples stdlib benchmarks/soarer tests/run
       - name: Python lint (compiler)
         run: python -m pyflakes compiler || true
       - name: Benchmarks (smoke, 1 run, no Python)

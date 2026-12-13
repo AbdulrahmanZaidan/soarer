@@ -1,0 +1,196 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Soarer",
+  "scopeName": "source.soar",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#declaration"
+    },
+    {
+      "include": "#keyword"
+    },
+    {
+      "include": "#type"
+    },
+    {
+      "include": "#call"
+    },
+    {
+      "include": "#operator"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        {
+          "name": "comment.line.double-dash.soar",
+          "match": "--.*$"
+        }
+      ]
+    },
+    "string": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.soar",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "include": "#interp"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.raw.soar",
+          "begin": "r\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted.double.soar",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.soar",
+              "match": "\\\\."
+            },
+            {
+              "include": "#interp"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.soar",
+          "match": "'(\\\\.|[^'])'"
+        }
+      ]
+    },
+    "interp": {
+      "patterns": [
+        {
+          "name": "meta.interpolation.soar",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.soar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.soar"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "name": "variable.other.interpolated.soar",
+          "match": "\\$[A-Za-z_]\\w*"
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        {
+          "name": "constant.numeric.soar",
+          "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9]+)?)([iuf](8|16|32|64))?\\b"
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(task)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.soar"
+            },
+            "2": {
+              "name": "entity.name.function.soar"
+            }
+          }
+        },
+        {
+          "match": "\\b(object|shape|choices|trait|alias)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.soar"
+            },
+            "2": {
+              "name": "entity.name.type.soar"
+            }
+          }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.soar",
+          "match": "\\b(attempt|by|default|defer|each|end|fail|from|give|in|loop|match|otherwise|parallel|recover|skip|stop|times|to|unsafe|until|wait|when|while)\\b"
+        },
+        {
+          "name": "keyword.declaration.soar",
+          "match": "\\b(alias|choices|fixed|foreign|is|object|shape|task|trait|use)\\b"
+        },
+        {
+          "name": "keyword.operator.word.soar",
+          "match": "\\b(address|alloc|and|as|free|into|not|or|ref|sizeof|value)\\b"
+        },
+        {
+          "name": "constant.language.soar",
+          "match": "\\b(empty|false|me|true)\\b"
+        },
+        {
+          "name": "keyword.other.soar",
+          "match": "\\b(ask|show|yield)\\b"
+        }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.soar",
+          "match": "\\b(int|float|bool|str|char|byte|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|rawptr|cstr|void)\\b"
+        },
+        {
+          "name": "entity.name.type.soar",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "call": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_]\\w*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.soar"
+            }
+          }
+        }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        {
+          "name": "keyword.operator.soar",
+          "match": "=>|->|\\.\\.<|\\.\\.|\\?\\?|[-+*/%=<>!&|^]=?|<<|>>"
+        }
+      ]
+    }
+  }
+}

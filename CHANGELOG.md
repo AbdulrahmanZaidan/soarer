@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (in progress)
+
+- The language is now called **Soarer** (formerly Mica): command `soarer`, files `.soar`,
+  environment variables `SOARER_*`, package registry `~/.soarer/registry`.
+  Slogan: *Simple by design. Fast by nature.*
+- Tasks on `choices` types; structural `==` for maps and sets; `json` module.
+
 ## 0.1.0 (unreleased, 2026-12-13)
 
 First working version.

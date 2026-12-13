@@ -1,0 +1,96 @@
+-- memory: manual memory allocators for performance-critical code.
+--
+-- Soarer normally manages memory with reference counting.  For hot paths (particle
+-- systems, per-frame scratch data) these allocators hand out raw memory that you
+-- manage yourself inside `unsafe` code.
+
+foreign
+    @cname("soar_raw_alloc") task _raw_alloc(size: int) -> rawptr
+    @cname("soar_raw_free") task _raw_free(p: rawptr)
+end
+
+-- Bump allocator: very fast allocation, everything is freed at once with `reset`.
+object Arena
+    _base: rawptr
+    capacity: int
+    used: int = 0
+    peak: int = 0
+
+    task init(capacity: int)
+        me.capacity = capacity
+        _base = _raw_alloc(capacity)
+    end
+
+    -- Allocate `size` bytes aligned to `align`; empty when the arena is full.
+    task alloc(size: int, align: int = 8) -> rawptr
+        start = (used + align - 1) & -align
+        when start + size > capacity
+            give empty
+        end
+        used = start + size
+        peak = max(peak, used)
+        unsafe
+            give ((_base as *u8) + start) as rawptr
+        end
+    end
+
+    task reset()
+        used = 0
+    end
+
+    task drop()
+        _raw_free(_base)
+    end
+end
+
+-- Fixed-size block pool with an intrusive free list: O(1) alloc and free.
+object Pool
+    block: int
+    count: int
+    _base: rawptr
+    _free: int = -1   -- index of the first free block
+    in_use: int = 0
+
+    task init(block: int, count: int)
+        me.block = max(block, 8)
+        me.count = count
+        _base = _raw_alloc(me.block * count)
+        -- thread the free list through the blocks
+        unsafe
+            loop i from 0 until count
+                slot = ((_base as *u8) + i * me.block) as *int
+                value slot = when i + 1 < count => i + 1 otherwise -1
+            end
+        end
+        _free = 0
+    end
+
+    task alloc() -> rawptr
+        when _free < 0
+            give empty
+        end
+        unsafe
+            p = ((_base as *u8) + _free * block) as *int
+            _free = value p
+            in_use += 1
+            give p as rawptr
+        end
+    end
+
+    task free(p: rawptr)
+        unsafe
+            offset = (p as int) - (_base as int)
+            when offset < 0 or offset >= block * count or offset % block != 0
+                panic("Pool.free: pointer does not belong to this pool")
+            end
+            slot = p as *int
+            value slot = _free
+            _free = offset / block
+            in_use -= 1
+        end
+    end
+
+    task drop()
+        _raw_free(_base)
+    end
+end

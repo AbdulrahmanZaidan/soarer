@@ -1,6 +1,6 @@
 # Concurrency
 
-Mica programs can use all CPU cores. Threads are operating-system threads (pthreads);
+Soarer programs can use all CPU cores. Threads are operating-system threads (pthreads);
 reference counts are atomic, so values can be shared safely.
 
 ## Parallel loops
@@ -8,7 +8,7 @@ reference counts are atomic, so values can be shared safely.
 `parallel each` and `parallel loop` split the iterations over a pool of worker threads,
 one per core. The loop finishes when every iteration has finished.
 
-```mica
+```soarer
 positions: [float] = []
 loop i from 0 until 100000
     positions.push(i * 1.0)
@@ -28,7 +28,7 @@ a list, or use `Atomic`/`Mutex`).
 
 A `parallel` block runs each of its statements concurrently and waits for all of them.
 
-```mica
+```soarer
 a = 0
 b = 0
 parallel
@@ -40,7 +40,7 @@ show a + b
 
 ## Tasks on threads: spawn and wait
 
-```mica
+```soarer
 task slow_square(n: int) -> int
     wait 0.01
     give n * n
@@ -56,7 +56,7 @@ result is ready (an error raised in the spawned task is raised again by `wait`).
 `wait` on a list of futures waits for all of them and gives a list of their results, in
 order:
 
-```mica
+```soarer
 task cube(n: int) -> int => n * n * n
 
 jobs: [Future<int>] = []
@@ -69,7 +69,7 @@ show wait jobs
 
 ## Channels
 
-```mica
+```soarer
 ch = channel<int>(16)
 producer = spawn(task()
     loop i from 1 to 5
@@ -89,7 +89,7 @@ show total
 
 ## Locks and atomics
 
-```mica
+```soarer
 counter = Atomic(0)
 lock = Mutex()
 names: [str] = []
@@ -107,5 +107,5 @@ show counter.get(), names.len
 
 Measured on the development machine (Apple M4, 10 cores), updating one million entities
 per step: 1.14 ms/step serially and 0.75 ms/step with `parallel each`
-(`benchmarks/mica/entities.mica`). The work per element is small, so memory bandwidth
+(`benchmarks/soarer/entities.soar`). The work per element is small, so memory bandwidth
 limits the speed-up; heavier per-element work scales better.

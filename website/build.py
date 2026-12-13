@@ -1,4 +1,4 @@
-"""Build the Mica documentation website from docs/*.md (no third-party packages).
+"""Build the Soarer documentation website from docs/*.md (no third-party packages).
 
 Output: website/dist/ (index.html, one page per doc, search index, CSS, JS).
 Usage:  python3 website/build.py && open website/dist/index.html
@@ -14,7 +14,7 @@ ROOT = os.path.dirname(HERE)
 OUT = os.path.join(HERE, "dist")
 
 PAGES = [  # (source, slug, title)
-    ("README.md", "index", "Mica"),
+    ("README.md", "index", "Soarer"),
     ("docs/getting-started.md", "getting-started", "Getting started"),
     ("docs/reference.md", "reference", "Language reference"),
     ("docs/keywords.md", "keywords", "Keywords"),
@@ -106,7 +106,7 @@ def md_to_html(md, src_dir):
                 buf.append(lines[j])
                 j += 1
             code = "\n".join(buf)
-            body = highlight(code) if lang == "mica" else html.escape(code)
+            body = highlight(code) if lang == "soarer" else html.escape(code)
             out.append(f'<pre class="lang-{lang or "text"}"><button class="copy">copy</button><code>{body}</code></pre>')
             i = j + 1
             continue
@@ -194,11 +194,11 @@ def build():
         index.append({"page": slug, "title": title, "section": "", "id": "", "text": plain(md)[:4000]})
         page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} - Mica</title><link rel="stylesheet" href="style.css">
+<title>{html.escape(title)} - Soarer</title><link rel="stylesheet" href="style.css">
 <script>document.documentElement.dataset.theme = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")</script>
 </head><body data-page="{slug}">
-<header><a class="brand" href="index.html">Mica</a><input id="search" type="search" placeholder="Search docs  ( / )" autocomplete="off">
-<div id="results"></div><button id="theme" title="Toggle dark mode">◐</button></header>
+<header><a class="brand" href="index.html">Soarer</a><input id="search" type="search" placeholder="Search docs  ( / )" autocomplete="off">
+<span class="slogan">Simple by design. Fast by nature.</span><div id="results"></div><button id="theme" title="Toggle dark mode">◐</button></header>
 <div class="layout"><nav class="side">{nav}</nav><main>{body}</main><aside class="toc">{toc_html}</aside></div>
 <script src="search-index.js"></script><script src="site.js"></script></body></html>"""
         with open(os.path.join(OUT, slug + ".html"), "w", encoding="utf-8") as fh:

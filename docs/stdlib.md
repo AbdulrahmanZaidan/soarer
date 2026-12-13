@@ -11,14 +11,14 @@
 | ecs | `use ecs` | `World` with generational `Entity` handles, `Store<T>` component storage |
 | memory | `use memory` | `Arena` and `Pool` allocators |
 
-`mica docs` generates browsable API pages for all of them from their doc comments.
+`soarer docs` generates browsable API pages for all of them from their doc comments.
 
 ## Files
 
-```mica
+```soarer
 use fs
 
-path = join_path(env("TMPDIR") ?? "/tmp", "mica-example.txt")
+path = join_path(env("TMPDIR") ?? "/tmp", "soarer-example.txt")
 write_file(path, "one\ntwo\n")
 append_file(path, "three\n")
 each line in read_lines(path)        -- lines are read one at a time
@@ -37,7 +37,7 @@ operating system's reason.
 
 ## JSON
 
-```mica
+```soarer
 use json
 
 doc = parse_json("""{"player": "ada", "scores": [12, 40, 7], "active": true}""")

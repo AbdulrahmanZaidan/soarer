@@ -1,0 +1,4 @@
+#!/bin/sh
+# Soarer language server (stdio).
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$HERE/compiler${PYTHONPATH:+:$PYTHONPATH}" exec "${SOARER_PYTHON:-python3}" -m soarer.lsp "$@"

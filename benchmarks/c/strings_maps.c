@@ -1,4 +1,4 @@
-/* Same work as strings_maps.mica using a simple open-addressing table. */
+/* Same work as strings_maps.soar using a simple open-addressing table. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

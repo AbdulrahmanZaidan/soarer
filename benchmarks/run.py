@@ -1,4 +1,4 @@
-"""Benchmark runner: compiles Mica (release), C (clang -O2) and runs Python 3
+"""Benchmark runner: compiles Soarer (release), C (clang -O2) and runs Python 3
 versions of the same programs, then records wall-clock times.
 
 Method: each program runs once as a warm-up (the first launch of a new binary on
@@ -23,9 +23,9 @@ NOTES = {
     "fib": "recursive calls, fib(35)",
     "sieve": "sieve of Eratosthenes to 20M (bool list)",
     "nbody": "5-body simulation, 2M steps (f64 math)",
-    "sort": "sort 2M integers (Mica: prelude quicksort; C: libc qsort; Python: timsort)",
+    "sort": "sort 2M integers (Soarer: prelude quicksort; C: libc qsort; Python: timsort)",
     "strings_maps": "1M string concatenations + hash-map counts; join/split 200k items",
-    "entities": "1M entity update, 30 steps (Mica also runs 30 parallel steps)",
+    "entities": "1M entity update, 30 steps (Soarer also runs 30 parallel steps)",
 }
 
 
@@ -50,14 +50,14 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "RESULTS.md"))
     a = ap.parse_args()
     benches = a.only.split(",") if a.only else BENCHES
-    tmp = tempfile.mkdtemp(prefix="mica-bench-")
+    tmp = tempfile.mkdtemp(prefix="soarer-bench-")
     rows = []
     for b in benches:
         res = {}
         mexe = os.path.join(tmp, "m_" + b)
-        subprocess.run([os.path.join(ROOT, "bin", "mica"), "build", "--release",
-                        os.path.join(HERE, "mica", b + ".mica"), "-o", mexe], check=True)
-        res["mica"] = run([mexe], a.runs)
+        subprocess.run([os.path.join(ROOT, "bin", "soarer"), "build", "--release",
+                        os.path.join(HERE, "soarer", b + ".soar"), "-o", mexe], check=True)
+        res["soarer"] = run([mexe], a.runs)
         cexe = os.path.join(tmp, "c_" + b)
         subprocess.run(["clang", "-O2", os.path.join(HERE, "c", b + ".c"), "-o", cexe, "-lm"], check=True)
         res["c"] = run([cexe], a.runs)
@@ -77,7 +77,7 @@ def main():
         f"{platform.release()}; {cc}; Python {platform.python_version()}.", "",
         f"Wall-clock time per program run, median of {a.runs} runs after one warm-up run "
         "(Python: median of up to 3). Lower is better. Includes process start-up.", "",
-        "| benchmark | what it measures | Mica (release) | C (clang -O2) | Python 3 | Mica / C |",
+        "| benchmark | what it measures | Soarer (release) | C (clang -O2) | Python 3 | Soarer / C |",
         "|---|---|---:|---:|---:|---:|",
     ]
     details = []
@@ -88,9 +88,9 @@ def main():
                 return "n/a"
             return "failed" if v[0] is None else f"{v[0]:.3f} s"
         ratio = ""
-        if res["mica"][0] and res["c"][0]:
-            ratio = f"{res['mica'][0] / res['c'][0]:.2f}x"
-        lines.append(f"| {b} | {NOTES.get(b, '')} | {cell('mica')} | {cell('c')} | {cell('python')} | {ratio} |")
+        if res["soarer"][0] and res["c"][0]:
+            ratio = f"{res['soarer'][0] / res['c'][0]:.2f}x"
+        lines.append(f"| {b} | {NOTES.get(b, '')} | {cell('soarer')} | {cell('c')} | {cell('python')} | {ratio} |")
         outs = {k: (v[1] or "").strip() for k, v in res.items() if v and v[0] is not None}
         details.append(f"### {b}\n")
         for k, o in outs.items():

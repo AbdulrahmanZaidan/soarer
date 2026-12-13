@@ -1,4 +1,0 @@
-#!/bin/sh
-# Mica language server (stdio).
-HERE="$(cd "$(dirname "$0")/.." && pwd)"
-PYTHONPATH="$HERE/compiler${PYTHONPATH:+:$PYTHONPATH}" exec "${MICA_PYTHON:-python3}" -m mica.lsp "$@"

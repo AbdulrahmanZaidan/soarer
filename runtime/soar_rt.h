@@ -51,6 +51,9 @@ typedef struct SoarClosure {
 void *soar_alloc(int64_t size, soar_drop_fn drop);
 void soar_retain(void *p);
 void soar_release(void *p);
+void *soar_weak_make(void *obj);
+void *soar_weak_get(void *w);
+bool soar_weak_alive(void *w);
 void *soar_raw_alloc(int64_t size);
 void soar_raw_free(void *p);
 

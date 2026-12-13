@@ -20,7 +20,7 @@ from .layout import Layout
 from .symbols import FnInst, Var
 from .typesys import (
     BOOL, CHAR, CSTR, F32, FLOAT, I8, I16, I32, INT, NEVER, STR, U8, U16, U32, U64, VOID,
-    ArrayT, ChannelT, FuncT, FutureT, GenT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT, StrT,
+    ArrayT, ChannelT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT, StrT,
     TupleT, UnionT, ViewT, is_enum, is_object, is_shape, resolve, zonk,
 )
 
@@ -3843,6 +3843,9 @@ class CodeGen:
         raise CodegenError(f"internal: cast {k}")
 
     def g_Convert(self, e):
+        if e.kind == "weak":
+            o = self.gen_borrow(e.expr)
+            return self.rt("soar_weak_make", "ptr", ["ptr"], [o])
         v = self.gen_expr(e.expr)
         return self.apply_conversion(e.kind, v, self.ty(e.expr), self.ty(e))
 
@@ -4169,7 +4172,7 @@ class CodeGen:
                 self.append_value(sb, t.elem, self.extract(lt, v, 1))
             elif isinstance(t, FuncT):
                 self.sbc(sb, "<task>")
-            elif isinstance(t, (FutureT, ChannelT, GenT)):
+            elif isinstance(t, (FutureT, ChannelT, GenT, WeakT)):
                 self.sbc(sb, f"<{t}>")
             elif isinstance(t, UnionT):
                 p = self.spill(t, v)
@@ -4604,6 +4607,18 @@ class CodeGen:
             if name == "clear":
                 self.rt("soar_map_clear", "void", ["ptr"], [m])
                 return None
+        if kind == "weak":
+            w = self.gen_borrow(recv_e)
+            if name == "alive":
+                return self.rt("soar_weak_alive", "i1", ["ptr"], [w])
+            if name == "get":
+                o = self.rt("soar_weak_get", "ptr", ["ptr"], [w])   # retained, or null
+                ot = OptT(zonk(rt_.inner))
+                olt = self.lt(ot)
+                has = self.tmp()
+                self.emit(f"{has} = icmp ne ptr {o}, null")
+                a = self.insert(olt, "undef", "i1", has, 0)
+                return self.insert(olt, a, "ptr", o, 1)
         if kind == "future":
             f = self.gen_borrow(recv_e)
             if name == "done":

@@ -16,7 +16,7 @@ from .diagnostics import CompileError, Reporter, Span, did_you_mean
 from .symbols import AliasInfo, FnInst, ModuleInfo, ModuleRef, OverloadSet, Scope, Var
 from .typesys import (
     BOOL, CHAR, CSTR, ERR, F32, FLOAT, I8, I16, I32, INT, NEVER, PRIM_NAMES, STR, U8, U16, U32, U64, VOID,
-    ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT,
+    ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT,
     StrT, TupleT, TypeInfo, TypeVar, UnionT, ViewT, has_tvars, int_range, is_enum, is_float, is_int,
     is_numeric, is_object, is_shape, is_trait, resolve, zonk,
 )
@@ -146,7 +146,7 @@ class Checker:
             return True
         if isinstance(a, (ListT, SetT, RangeT, ViewT)):
             return self.unify(a.elem, b.elem)
-        if isinstance(a, (OptT, FutureT, ChannelT, GenT)):
+        if isinstance(a, (OptT, FutureT, ChannelT, GenT, WeakT)):
             return self.unify(a.inner, b.inner)
         if isinstance(a, PtrT):
             return self.unify(a.pointee, b.pointee)
@@ -215,6 +215,14 @@ class Checker:
             if src.info.kind == "object" and dst.info.kind == "trait" and self.implements(src, dst):
                 self.record_trait_impl(src, dst)
                 return [("trait", dst)]
+        if isinstance(dst, WeakT) and isinstance(src, NominalT) and src.info.kind == "object":
+            di = resolve(dst.inner)
+            if self.try_unify(src, di):
+                return [("weak", dst)]
+            if isinstance(di, NominalT) and di.info.kind == "object":
+                self.ensure_fields(src)
+                if src.is_subclass_of(di):
+                    return [("weak", dst)]
         if isinstance(src, StrT) and dst is CSTR:
             return [("cstr", dst)]
         if isinstance(src, ListT) and isinstance(dst, ViewT) and self.try_unify(src.elem, dst.elem):
@@ -427,12 +435,22 @@ class Checker:
                     return PRIM_NAMES[te.name]
                 if te.name == "str":
                     return STR
-                builtin_generic = {"view": ViewT, "Future": FutureT, "Channel": ChannelT, "Generator": GenT}
+                builtin_generic = {"view": ViewT, "Future": FutureT, "Channel": ChannelT, "Generator": GenT,
+                                   "Weak": WeakT}
                 if te.name in builtin_generic:
                     if len(te.args) != 1:
                         self.error(f"`{te.name}` takes one type argument, e.g. `{te.name}<int>`", te.span)
                         return ERR
-                    return builtin_generic[te.name](self.resolve_type(te.args[0], subst, module))
+                    inner = self.resolve_type(te.args[0], subst, module)
+                    if te.name == "Weak":
+                        ri = resolve(inner)
+                        if not (isinstance(ri, NominalT) and ri.info.kind == "object") and \
+                                not isinstance(ri, (ErrorT, TypeVar)):
+                            self.error(f"`Weak` refers to objects; `{ri}` is not an object type", te.args[0].span,
+                                       help="shapes, numbers and other values are copied, so they need no weak "
+                                            "reference")
+                            return ERR
+                    return builtin_generic[te.name](inner)
                 if te.name == "rawptr":
                     return PtrT(VOID)
                 sym = self.lookup_symbol(te.name, module)
@@ -937,6 +955,7 @@ class Checker:
                         for d in ds:
                             if not d.type_params and all(p.type is not None for p in d.params):
                                 self.instantiate(d, dict(nt.subst), nt)
+        self.lint_cycles(order)
         # vtables: make sure every class has implementations for virtual slots
         self.finish_vtables()
         self.compute_may_fail()
@@ -1092,6 +1111,72 @@ class Checker:
         fi.checked = True
         if fi.is_generator:
             fi.ret = GenT(fi.yield_type or VOID)
+
+    BACK_REF_NAMES = ("parent", "owner", "prev", "previous", "back", "container", "outer")
+
+    def lint_cycles(self, order):
+        """Warn about back-reference fields (`parent`, `owner`, `prev`, ...) that hold an
+        object strongly while that object can hold this one: such pairs form reference
+        cycles that reference counting never frees."""
+        def strong_objects(t, seen):
+            t = resolve(t)
+            out = set()
+            if isinstance(t, NominalT) and t.info.kind == "object":
+                return {t.info}
+            if isinstance(t, (ListT, SetT, ArrayT)):
+                return strong_objects(t.elem, seen)
+            if isinstance(t, MapT):
+                return strong_objects(t.k, seen) | strong_objects(t.v, seen)
+            if isinstance(t, OptT):
+                return strong_objects(t.inner, seen)
+            if isinstance(t, TupleT):
+                for x in t.elems:
+                    out |= strong_objects(x, seen)
+            if isinstance(t, NominalT) and t.info.kind == "shape" and t.info not in seen:
+                seen.add(t.info)
+                self.ensure_fields(t)
+                for f in t.fields:
+                    out |= strong_objects(f[1], seen)
+            return out
+
+        def reach(info, nt):
+            """object types reachable from `info` through strong fields"""
+            found, todo = set(), [nt]
+            while todo:
+                cur = todo.pop()
+                self.ensure_fields(cur)
+                for f in cur.fields:
+                    for o in strong_objects(f[1], set()):
+                        if o not in found:
+                            found.add(o)
+                            if not o.type_params:
+                                todo.append(self.nominal(o, []))
+            return found
+
+        for m in order:
+            if m.name in self.STD_MODULES_NO_LINT:
+                continue
+            for sym in list(m.symbols.values()):
+                if not (isinstance(sym, TypeInfo) and sym.module is m and sym.kind == "object" and not sym.type_params):
+                    continue
+                nt = self.nominal(sym, [])
+                self.ensure_fields(nt)
+                for fname, ftype, *_ in nt.fields:
+                    if fname not in self.BACK_REF_NAMES:
+                        continue
+                    targets = strong_objects(ftype, set())
+                    for o in targets:
+                        if o.type_params:
+                            continue
+                        if sym in reach(o, self.nominal(o, [])) or o is sym:
+                            decl = next((fd for fd in sym.decl.fields if fd.name == fname), None)
+                            span = decl.span if decl is not None else sym.decl.name_span
+                            self.warn(f"`{sym.name}.{fname}` and the objects it refers to can refer back to this "
+                                      f"`{sym.name}`: that reference cycle is never freed", span,
+                                      help=f"make it a weak reference: `{fname}: Weak<{o.name}>`", code="cycle")
+                            break
+
+    STD_MODULES_NO_LINT = ()
 
     def lint_unused(self, fi):
         for v in fi.locals:
@@ -3517,7 +3602,7 @@ class Checker:
             ms = self.find_method(r, name)
             if ms:
                 return self.method_call(e, obj, r, name, ms, exp)
-        if isinstance(r, (ListT, StrT, MapT, SetT, ArrayT, ViewT, FutureT, ChannelT, OptT, RangeT)) or \
+        if isinstance(r, (ListT, StrT, MapT, SetT, ArrayT, ViewT, FutureT, ChannelT, OptT, RangeT, WeakT)) or \
                 isinstance(r, NominalT) and r.info.kind == "builtin":
             res = self.builtin_method(e, obj, r, name, exp)
             if res is not None:
@@ -4048,6 +4133,8 @@ class Checker:
             vals[idx] = self.coerce(a.value, ft, f"value for field `{fields[idx][0]}`")
         for i, f in enumerate(fields):
             if vals[i] is None and f[2] is None:
+                if isinstance(resolve(f[1]), (WeakT, OptT)):
+                    continue  # starts out empty (zero-filled)
                 if info.kind == "object" or True:
                     self.error(f"missing value for field `{f[0]}` when creating `{nt}`", e.span,
                                help=f"pass it as `{info.name}({f[0]}: ...)` or give the field a default value")
@@ -4491,6 +4578,16 @@ class Checker:
                 self.note_unknown_call()
                 return done("future.wait", [], r.inner)
             return None
+        if isinstance(r, WeakT):
+            if name == "get":
+                if not arity(0):
+                    return OptT(r.inner)
+                return done("weak.get", [], OptT(r.inner))
+            if name == "alive":
+                if not arity(0):
+                    return BOOL
+                return done("weak.alive", [], BOOL)
+            return None
         if isinstance(r, ChannelT):
             if name == "send":
                 if not arity(1):
@@ -4530,6 +4627,7 @@ BUILTIN_METHOD_NAMES = {
     "MapT": ["get", "has", "remove", "keys", "values", "clear", "len", "isEmpty", "set"],
     "SetT": ["add", "has", "remove", "items", "clear", "len", "isEmpty"],
     "ChannelT": ["send", "receive", "close"],
+    "WeakT": ["get", "alive"],
 }
 ALIASES_FOR_METHODS = {"recv": "receive", "length": "len", "size": "len", "append": "push", "add": "push",
                        "includes": "contains", "has": "contains", "toUpper": "upper", "toLower": "lower",

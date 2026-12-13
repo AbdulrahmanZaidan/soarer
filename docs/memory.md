@@ -37,9 +37,60 @@ load_level()
 show "after level"
 ```
 
-**Cycles.** Reference counting does not reclaim cycles (A refers to B and B refers to A).
-Break them explicitly (set a field to `empty`) or use indices/handles into a list, which is
-the usual pattern in games (see `ecs.soar`'s generational `Entity` handles).
+## Reference cycles and `Weak<T>`
+
+Reference counting does not reclaim cycles (A refers to B and B refers to A), and Soarer
+has no tracing collector that could, because a collector means pauses. Cycles are avoided
+instead, with three tools:
+
+1. **`Weak<T>`**: a reference to an object that does not keep it alive. Store an object
+   into a `Weak<T>` variable or field and read it back with `get()`, which gives `T?`
+   (`empty` once the object has been freed). `alive()` checks without taking a reference.
+   A `Weak<T>` field starts out empty.
+
+   ```soarer
+   object Node
+       name: str
+       parent: Weak<Node>               -- back reference: does not keep the parent alive
+       children: [Node] = []            -- forward references own their children
+
+       task add(child: Node)
+           child.parent = me
+           children.push(child)
+       end
+   end
+
+   task demo()
+       root = Node("root")
+       leaf = Node("leaf")
+       root.add(leaf)
+       p = leaf.parent.get()
+       when p is not empty => show "parent of leaf: ${p.name}"
+       root = Node("other")             -- the old root is freed right here
+       show leaf.parent.alive()         -- false
+   end
+   demo()
+   ```
+
+2. **Handles instead of references**: indices into a list or generational `Entity` handles
+   (see `ecs.soar`). This is the usual pattern for game objects and is the fastest option.
+3. **Clearing a reference** (`node.parent = empty`) before dropping a structure.
+
+The compiler helps find cycles: a field named like a back reference (`parent`, `owner`,
+`prev`, `back`, ...) that strongly holds an object which can hold this one gets a
+`warning[cycle]` with the `Weak<T>` fix. At run time, `SOARER_LEAKCHECK=1` lists the
+objects still alive at exit by type:
+
+```text
+soarer leakcheck: 4 reference-counted object(s) still alive at exit
+       2  list
+       2  Node
+```
+
+**Cost.** An object pays nothing for weak references until one is created: no extra
+header field, one flag bit checked only when the object is freed. Creating the first weak
+reference to an object allocates a 32-byte block shared by all weak references to it;
+`get()` takes a short lock (one of 16, chosen by address) and is safe from any thread.
 
 ## Safety checks
 

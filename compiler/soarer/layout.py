@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .typesys import (
-    BOOL, CHAR, CSTR, NEVER, VOID, ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, ListT, MapT, NominalT,
+    BOOL, CHAR, CSTR, NEVER, VOID, ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT,
     OptT, Prim, PtrT, RangeT, SetT, StrT, TupleT, TypeVar, UnionT, ViewT, resolve, zonk,
 )
 
@@ -33,7 +33,7 @@ class Layout:
             if t is BOOL:
                 return "i1"
             return f"i{t.bits}"
-        if isinstance(t, (StrT, ListT, MapT, SetT, FutureT, ChannelT, GenT, PtrT)):
+        if isinstance(t, (StrT, ListT, MapT, SetT, FutureT, ChannelT, GenT, WeakT, PtrT)):
             return "ptr"
         if isinstance(t, FuncT):
             return "{ ptr, ptr }"

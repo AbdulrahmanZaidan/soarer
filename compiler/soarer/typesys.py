@@ -335,6 +335,23 @@ class GenT(Type):
         return [self.inner]
 
 
+class WeakT(Type):
+    """A weak reference to an object: does not keep it alive; `get()` gives `T?`."""
+    managed = True
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def key(self):
+        return ("weak", _k(self.inner))
+
+    def __str__(self):
+        return f"Weak<{self.inner}>"
+
+    def children(self):
+        return [self.inner]
+
+
 class UnionT(Type):
     def __init__(self, options):
         self.options = list(options)
@@ -533,6 +550,8 @@ def zonk(t):
         return ChannelT(zonk(t.inner))
     if isinstance(t, GenT):
         return GenT(zonk(t.inner))
+    if isinstance(t, WeakT):
+        return WeakT(zonk(t.inner))
     if isinstance(t, UnionT):
         return UnionT([zonk(o) for o in t.options])
     return t

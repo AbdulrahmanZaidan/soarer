@@ -124,7 +124,10 @@ task first_three(g: Generator<int>) -> int
     end
     give sum
 end
-gsq = squares()
-a = wait spawn(task() => first_three(gsq))
-b = first_three(gsq)
-show a, b
+task handoff()
+    gsq = squares()
+    a = wait spawn(task() => first_three(gsq))
+    b = first_three(gsq)
+    show a, b
+end
+handoff()

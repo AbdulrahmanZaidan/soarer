@@ -64,6 +64,20 @@ if "$SOARER" build --freestanding -q "$TMP/top.soar" -o "$TMP/top.o" 2> "$TMP/to
 grep -q "top-level statements never run" "$TMP/top.txt"
 pass "freestanding"
 
+# memory: programs whose work happens inside tasks end with no live objects, in debug and
+# release builds; a cycle is reported by type; the compiler warns about back references
+for t in generators_more weak_refs; do
+  for mode in "" --release; do
+    SOARER_LEAKCHECK=1 "$SOARER" run $mode "$ROOT/tests/run/$t.soar" 2> "$TMP/leak.txt" >/dev/null
+    grep -q "leakcheck: 0 reference-counted" "$TMP/leak.txt" || { cat "$TMP/leak.txt"; exit 1; }
+  done
+done
+printf 'object Node\n    name: str\n    parent: Node?\n    children: [Node] = []\nend\ntask make()\n    r = Node("r")\n    r.children.push(Node("k", parent: r))\nend\nmake()\n' > "$TMP/cycle.soar"
+SOARER_LEAKCHECK=1 "$SOARER" run "$TMP/cycle.soar" > "$TMP/cycle.txt" 2>&1
+grep -q "warning\[cycle\]" "$TMP/cycle.txt"
+grep -q "2  Node" "$TMP/cycle.txt"
+pass "memory (leak check, cycles)"
+
 # headless demos (SDL dummy video driver + software renderer)
 export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
 for demo in window_input comet_garden render3d ecs_swarm; do

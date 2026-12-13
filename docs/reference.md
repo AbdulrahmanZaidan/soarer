@@ -65,6 +65,8 @@ String interpolation inserts `$name` or `${expression}` and converts the value w
 | `task(A, B) -> R` | function value |
 | `*T` | pointer (taking one is safe; using raw ones needs `unsafe`) |
 | `Future<T>`, `Channel<T>` | concurrency handles |
+| `Generator<T>` | lazy sequence produced by a task that uses `yield` |
+| `Weak<T>` | reference to an object that does not keep it alive (`get()` gives `T?`) |
 | `rawptr`, `cstr` | C interop types (only meaningful in `unsafe`/`foreign` code) |
 
 Numeric limits are written `int.max`, `u8.min`, `float.epsilon`, and so on.
@@ -335,7 +337,8 @@ show h.shout()
 - `object` types are reference types: assignment shares the same object, and it is freed
   when the last reference goes away. `shape` types are value types stored inline.
 - Construct with the type name: positional arguments fill fields without defaults in
-  order, or write a custom `task init(...)`.
+  order, or write a custom `task init(...)`. Optional (`T?`) and `Weak<T>` fields that
+  are not given start out `empty`.
 - `task drop()` runs when an object is freed (deterministically).
 - `object A from B` inherits fields and tasks from object `B`; tasks can be overridden and
   calls are dynamically dispatched. Listed traits must be implemented.

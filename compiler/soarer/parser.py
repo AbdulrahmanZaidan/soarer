@@ -70,6 +70,17 @@ class Parser:
         t = self.tok
         return t.text == text and t.kind in ("kw", "op")
 
+    def split_angle(self):
+        """In a type, `>>` (and `>=`, `>>=`) closing nested generics is really `>` followed
+        by the rest: split the token so `List<Weak<A>>` parses."""
+        t = self.tok
+        if t.kind == "op" and t.text in (">>", ">=", ">>=") :
+            import dataclasses
+            first = dataclasses.replace(t, text=">", span=Span(t.span.file, t.span.start, t.span.start + 1))
+            rest = dataclasses.replace(t, text=t.text[1:], span=Span(t.span.file, t.span.start + 1, t.span.end),
+                                       space_before=False)
+            self.toks[self.p:self.p + 1] = [first, rest]
+
     def at_kind(self, kind: str) -> bool:
         return self.tok.kind == kind
 
@@ -1005,8 +1016,10 @@ class Parser:
                 self.advance()
                 while not self.at(">"):
                     args.append(self.parse_type())
+                    self.split_angle()
                     if not self.accept(","):
                         break
+                self.split_angle()
                 self.expect(">")
             return A.TName(st.to(self.toks[self.p - 1].span), name, args, module)
         self.error(f"expected a type but found {self.describe(self.tok)}",
@@ -1135,8 +1148,10 @@ class Parser:
             args = []
             while not self.at(">"):
                 args.append(self.parse_type())
+                self.split_angle()
                 if not self.accept(","):
                     break
+            self.split_angle()
             self.expect(">")
             if self.at("(") and not self.tok.space_before:
                 return args

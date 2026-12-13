@@ -26,19 +26,112 @@ static char **g_argv;
 /* ------------------------------------------------------------------ memory */
 /* SOARER_LEAKCHECK=1 counts live reference-counted objects and reports them at exit */
 static int g_leakcheck;
-static int64_t g_live;
 
+/* ------------------------------------------------------------------ reference counting
+ * Every heap object starts with SoarHdr { rc, drop }. A negative rc marks an immortal
+ * object (string literals). Bit 62 of rc is set once the object has been referred to
+ * by a Weak<T>; only then does freeing it look in the weak table, so objects that are
+ * never weakly referenced pay nothing. */
+#define RC_WEAK (1LL << 62)
+#define RC_COUNT(x) ((x) & ~RC_WEAK)
+static void weak_object_dying(void *obj);
+
+/* leak check (SOARER_LEAKCHECK=1): count live objects and, at exit, list them by type */
+static pthread_mutex_t leak_mu = PTHREAD_MUTEX_INITIALIZER;
+static void **leak_set;
+static int64_t leak_cap, leak_used;
+#define LEAK_TOMB ((void *)1)
+static uint64_t ptr_hash(const void *p) {
+    uint64_t x = (uint64_t)(uintptr_t)p;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return x;
+}
+static void leak_add(void *p) {
+    pthread_mutex_lock(&leak_mu);
+    if ((leak_used + 1) * 2 > leak_cap) {
+        int64_t oc = leak_cap;
+        void **old = leak_set;
+        leak_cap = oc ? oc * 2 : 1024;
+        leak_set = (void **)calloc((size_t)leak_cap, sizeof(void *));
+        leak_used = 0;
+        for (int64_t i = 0; i < oc; i++)
+            if (old[i] && old[i] != LEAK_TOMB) {
+                int64_t j = (int64_t)(ptr_hash(old[i]) & (uint64_t)(leak_cap - 1));
+                while (leak_set[j]) j = (j + 1) & (leak_cap - 1);
+                leak_set[j] = old[i];
+                leak_used++;
+            }
+        free(old);
+    }
+    int64_t j = (int64_t)(ptr_hash(p) & (uint64_t)(leak_cap - 1));
+    while (leak_set[j] && leak_set[j] != LEAK_TOMB) j = (j + 1) & (leak_cap - 1);
+    if (!leak_set[j]) leak_used++;
+    leak_set[j] = p;
+    pthread_mutex_unlock(&leak_mu);
+}
+static void leak_remove(void *p) {
+    pthread_mutex_lock(&leak_mu);
+    if (leak_cap) {
+        int64_t j = (int64_t)(ptr_hash(p) & (uint64_t)(leak_cap - 1));
+        while (leak_set[j]) {
+            if (leak_set[j] == p) { leak_set[j] = LEAK_TOMB; break; }
+            j = (j + 1) & (leak_cap - 1);
+        }
+    }
+    pthread_mutex_unlock(&leak_mu);
+}
+static void leak_type_name(soar_drop_fn d, char *out, size_t n) {
+    Dl_info info;
+    const char *s = NULL;
+    if (d && dladdr((void *)d, &info) && info.dli_sname) s = info.dli_sname;
+    if (!s) { snprintf(out, n, "%s", d ? "object" : "value (string, list or map buffer)"); return; }
+    if (strncmp(s, "objdrop.", 8) == 0) s += 8;
+    else if (strncmp(s, "soar_", 5) == 0) s += 5;
+    else if (strncmp(s, "drop.", 5) == 0) s += 5;
+    snprintf(out, n, "%s", s);
+    char *h = strchr(out, '#');
+    if (h) *h = 0;
+    if (strcmp(out, "weak_block_drop") == 0) { snprintf(out, n, "Weak reference"); return; }
+    if (strcmp(out, "soar.gen.drop") == 0 || strcmp(out, "gen.drop") == 0) { snprintf(out, n, "Generator"); return; }
+    size_t L = strlen(out);
+    if (L > 5 && strcmp(out + L - 5, "_drop") == 0) out[L - 5] = 0;
+}
 static void leak_report(void) {
     fflush(stdout);
-    fprintf(stderr, "soarer leakcheck: %lld reference-counted object(s) still alive at exit\n", (long long)g_live);
+    int64_t live = 0;
+    for (int64_t i = 0; i < leak_cap; i++) if (leak_set[i] && leak_set[i] != LEAK_TOMB) live++;
+    fprintf(stderr, "soarer leakcheck: %lld reference-counted object(s) still alive at exit\n", (long long)live);
+    if (!live) return;
+    /* tally by drop function (one per type) */
+    enum { MAXT = 64 };
+    soar_drop_fn kinds[MAXT];
+    int64_t counts[MAXT];
+    int nk = 0;
+    for (int64_t i = 0; i < leak_cap; i++) {
+        void *p = leak_set[i];
+        if (!p || p == LEAK_TOMB) continue;
+        soar_drop_fn d = ((SoarHdr *)p)->drop;
+        int k = 0;
+        while (k < nk && kinds[k] != d) k++;
+        if (k == nk && nk < MAXT) { kinds[nk] = d; counts[nk++] = 0; }
+        if (k < MAXT) counts[k]++;
+    }
+    for (int k = 0; k < nk; k++) {
+        char name[128];
+        leak_type_name(kinds[k], name, sizeof name);
+        fprintf(stderr, "  %6lld  %s\n", (long long)counts[k], name);
+    }
+    fprintf(stderr, "  (values held by top-level variables are still alive at exit; other objects that\n"
+                    "   outlive the program are usually in a reference cycle: make the back reference a\n"
+                    "   `Weak<T>`, or clear it before dropping)\n");
 }
 
 void *soar_alloc(int64_t size, soar_drop_fn drop) {
     SoarHdr *h = (SoarHdr *)calloc(1, (size_t)size);
     if (!h) soar_panic("out of memory", NULL);
-    if (g_leakcheck) __atomic_fetch_add(&g_live, 1, __ATOMIC_RELAXED);
     h->rc = 1;
     h->drop = drop;
+    if (g_leakcheck) leak_add(h);
     return h;
 }
 
@@ -52,12 +145,150 @@ void soar_retain(void *p) {
 void soar_release(void *p) {
     if (!p) return;
     SoarHdr *h = (SoarHdr *)p;
-    if (h->rc < 0) return;
-    if (__atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL) == 1) {
+    int64_t old = __atomic_load_n(&h->rc, __ATOMIC_RELAXED);
+    if (old < 0) return;
+    old = __atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL);
+    if (RC_COUNT(old) == 1) {
+        if (old & RC_WEAK) weak_object_dying(p);
         if (h->drop) h->drop(p);
-        if (g_leakcheck) __atomic_fetch_sub(&g_live, 1, __ATOMIC_RELAXED);
+        if (g_leakcheck) leak_remove(p);
         free(p);
     }
+}
+
+/* ------------------------------------------------------------------ weak references
+ * A Weak<T> value is a small reference-counted block { header, target, shard }. One
+ * block is shared by all weak references to the same object; a table (sharded, one
+ * lock per shard) maps objects to their block. When the object dies its block's
+ * target is cleared; get() then gives `empty`. */
+typedef struct SoarWeak {
+    SoarHdr h;
+    void *target;
+    int64_t shard;
+} SoarWeak;
+
+#define WEAK_SHARDS 16
+typedef struct WeakShard {
+    pthread_mutex_t mu;
+    void **keys;    /* objects */
+    SoarWeak **vals;
+    int64_t cap, used;
+} WeakShard;
+static WeakShard weak_tab[WEAK_SHARDS] = {
+#define WS { PTHREAD_MUTEX_INITIALIZER, NULL, NULL, 0, 0 }
+    WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS
+#undef WS
+};
+static WeakShard *weak_shard_of(void *obj) { return &weak_tab[ptr_hash(obj) >> 60]; }
+
+static int64_t ws_find(WeakShard *w, void *obj) {
+    if (!w->cap) return -1;
+    int64_t j = (int64_t)(ptr_hash(obj) & (uint64_t)(w->cap - 1));
+    while (w->keys[j]) {
+        if (w->keys[j] == obj) return j;
+        j = (j + 1) & (w->cap - 1);
+    }
+    return -1;
+}
+static void ws_put(WeakShard *w, void *obj, SoarWeak *blk);
+static void ws_grow(WeakShard *w) {
+    int64_t oc = w->cap;
+    void **ok = w->keys;
+    SoarWeak **ov = w->vals;
+    w->cap = oc ? oc * 2 : 64;
+    w->keys = (void **)calloc((size_t)w->cap, sizeof(void *));
+    w->vals = (SoarWeak **)calloc((size_t)w->cap, sizeof(SoarWeak *));
+    w->used = 0;
+    for (int64_t i = 0; i < oc; i++)
+        if (ok[i] && ok[i] != LEAK_TOMB) ws_put(w, ok[i], ov[i]);
+    free(ok);
+    free(ov);
+}
+static void ws_put(WeakShard *w, void *obj, SoarWeak *blk) {
+    if ((w->used + 1) * 2 > w->cap) ws_grow(w);
+    int64_t j = (int64_t)(ptr_hash(obj) & (uint64_t)(w->cap - 1));
+    while (w->keys[j] && w->keys[j] != LEAK_TOMB) j = (j + 1) & (w->cap - 1);
+    if (!w->keys[j]) w->used++;
+    w->keys[j] = obj;
+    w->vals[j] = blk;
+}
+static void ws_del(WeakShard *w, int64_t j) {
+    w->keys[j] = LEAK_TOMB;
+    w->vals[j] = NULL;
+}
+
+static void weak_block_drop(void *p) {
+    SoarWeak *b = (SoarWeak *)p;
+    WeakShard *w = &weak_tab[b->shard];
+    pthread_mutex_lock(&w->mu);
+    if (b->target) {
+        int64_t j = ws_find(w, b->target);
+        if (j >= 0 && w->vals[j] == b) ws_del(w, j);
+    }
+    pthread_mutex_unlock(&w->mu);
+}
+
+static void weak_object_dying(void *obj) {
+    WeakShard *w = weak_shard_of(obj);
+    pthread_mutex_lock(&w->mu);
+    int64_t j = ws_find(w, obj);
+    if (j >= 0) {
+        w->vals[j]->target = NULL;
+        ws_del(w, j);
+    }
+    pthread_mutex_unlock(&w->mu);
+}
+
+/* a weak reference to obj (+1 on the block); null for null or immortal objects */
+void *soar_weak_make(void *obj) {
+    if (!obj) return NULL;
+    SoarHdr *h = (SoarHdr *)obj;
+    if (h->rc < 0) return NULL;
+    WeakShard *w = weak_shard_of(obj);
+    pthread_mutex_lock(&w->mu);
+    int64_t j = ws_find(w, obj);
+    SoarWeak *b;
+    if (j >= 0) {
+        b = w->vals[j];
+        soar_retain(b);
+    } else {
+        b = (SoarWeak *)soar_alloc(sizeof(SoarWeak), weak_block_drop);
+        b->target = obj;
+        b->shard = w - weak_tab;
+        ws_put(w, obj, b);
+        __atomic_fetch_or(&h->rc, RC_WEAK, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&w->mu);
+    return b;
+}
+
+/* the object, retained, or null if it has been freed */
+void *soar_weak_get(void *wp) {
+    SoarWeak *b = (SoarWeak *)wp;
+    if (!b) return NULL;
+    WeakShard *w = &weak_tab[b->shard];
+    pthread_mutex_lock(&w->mu);
+    void *t = b->target;
+    if (t) {
+        SoarHdr *h = (SoarHdr *)t;
+        int64_t c = __atomic_load_n(&h->rc, __ATOMIC_RELAXED);
+        for (;;) {
+            if (RC_COUNT(c) == 0) { t = NULL; break; } /* dying right now */
+            if (__atomic_compare_exchange_n(&h->rc, &c, c + 1, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
+        }
+    }
+    pthread_mutex_unlock(&w->mu);
+    return t;
+}
+
+bool soar_weak_alive(void *wp) {
+    SoarWeak *b = (SoarWeak *)wp;
+    if (!b) return false;
+    WeakShard *w = &weak_tab[b->shard];
+    pthread_mutex_lock(&w->mu);
+    bool r = b->target != NULL;
+    pthread_mutex_unlock(&w->mu);
+    return r;
 }
 
 void soar_drop_ptr_elem(void *slot) { soar_release(*(void **)slot); }

@@ -10,6 +10,12 @@
   2.3 µs (a thread hand-off), with no generator code left in the runtime. Generators work
   in object, shape and `choices` tasks and in block lambdas; an error inside a generator
   can be caught at the consuming loop; generators may move between threads between values.
+- `Weak<T>` references, a `warning[cycle]` for strong back-reference fields, and a leak
+  report that lists live objects by type (`SOARER_LEAKCHECK=1`). Optional and weak fields
+  start out `empty` when a constructor does not set them.
+- A line ending in `>` no longer continues onto the next line (fields typed `Future<int>`
+  swallowed the next field); `>>` closing nested generic types (`[Weak<Node>]` inside
+  `Future<...>`) now parses.
 - Stack overflows and invalid memory accesses report a panic with a stack trace instead of
   a bare "Segmentation fault" (handler on an alternate signal stack, one per thread).
 

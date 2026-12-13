@@ -1,0 +1,61 @@
+object Node
+    name: str
+    parent: Weak<Node>
+    children: [Node] = []
+
+    task add(child: Node)
+        child.parent = me
+        children.push(child)
+    end
+
+    task path() -> str
+        p = parent.get()
+        when p is empty => give name
+        give p.path() + "/" + name
+    end
+end
+
+task build() -> Node
+    root = Node("root")
+    a = Node("a")
+    root.add(a)
+    b = Node("b")
+    a.add(b)
+    show b.path()
+    give b
+end
+
+task keep_leaf()
+    leaf = build()        -- the root and `a` are gone: only `b` is kept
+    show leaf.parent.alive(), leaf.parent.get() is empty
+end
+keep_leaf()
+
+task cache_demo()
+    hero = Node("hero")
+    w: Weak<Node> = hero
+    h1 = w.get()
+    show when h1 is not empty => h1.name otherwise "gone"
+    h1 = empty
+    hero = Node("other")
+    h2 = w.get()
+    show when h2 is not empty => h2.name otherwise "gone"
+end
+cache_demo()
+
+-- many weak references to one object share one block; clearing works across lists
+task shared()
+    boss = Node("boss")
+    refs: [Weak<Node>] = []
+    loop i from 1 to 100
+        refs.push(boss)
+    end
+    show refs[0].alive(), refs[99].alive()
+    boss = Node("new boss")
+    alive = 0
+    each r in refs
+        when r.alive() => alive += 1
+    end
+    show alive
+end
+shared()

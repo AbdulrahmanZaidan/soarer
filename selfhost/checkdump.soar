@@ -1,0 +1,159 @@
+-- Loads each program named on the command line, runs the parts of the type checker that
+-- are written in Soarer so far, and prints what they found, in the format
+-- tests/selfhost/check_checker.py compares with the Python checker.
+--
+--     checkdump <stdlib folder> <target os> <file>...
+use parser
+use types
+use loader
+use checker
+
+task quote(s: str) -> str
+    give "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+        .replace("\r", "\\r").replace("\0", "\\0") + "\""
+end
+
+task loc_text(prog: Program, l: Loc) -> str
+    when not has_loc(l) => give "-"
+    give "${prog.paths[l.file]}:${l.a}-${l.b}"
+end
+
+-- a substitution that maps each type parameter to a fresh type variable
+task fresh_subst(base: {str: Ty}, params: [CNode]) -> {str: Ty}
+    s: {str: Ty} = {}
+    each k in base.keys()
+        s[k] = base[k]
+    end
+    each tp in params
+        s[tp.text] = new_tvar("", NO_LOC)
+    end
+    give s
+end
+
+task type_text(ch: Checker, te: CNode, subst: {str: Ty}, mod: ModuleInfo) -> str
+    when is_no(te) => give "_"
+    give tstr(ch.resolve_in(te, subst, mod))
+end
+
+-- `(name: type, ...) -> type` for a task declaration
+task signature(ch: Checker, d: CNode, base: {str: Ty}) -> str
+    s = fresh_subst(base, d.kids[0].kids)
+    mod = d.module ?? NO_MODULE
+    parts: [str] = []
+    each p in d.kids[1].kids
+        pre = when p.flag => "ref " otherwise ""
+        post = when p.flag2 => "..." otherwise ""
+        parts.push("$pre${p.text}: ${type_text(ch, p.kids[0], s, mod)}$post")
+    end
+    give "(" + join(parts, ", ") + ") -> " + type_text(ch, d.kids[2], s, mod)
+end
+
+task dump_module(ch: Checker, m: ModuleInfo, out: [str])
+    ch.module = m
+    out.push("module ${m.name}")
+    each name in m.names
+        sym = m.symbols[name]
+        match sym.kind
+            "module" => out.push("  use $name = ${(sym.target ?? NO_MODULE).name}")
+            "tasks" =>
+                each d in sym.decls
+                    out.push("  task $name" + signature(ch, d, {}))
+                end
+            end
+            "alias" =>
+                d = sym.alias_decl
+                s = fresh_subst({}, d.kids[0].kids)
+                out.push("  alias $name = " + type_text(ch, d.kids[1], s, sym.alias_module ?? m))
+            end
+            default =>
+                info = sym.info
+                when info is empty => skip
+                head = "  ${info.kind} $name"
+                when info.type_params.len > 0 => head += "<" + join(info.type_params, ", ") + ">"
+                b = info.base_info
+                when b != empty => head += " from ${b.name}"
+                out.push(head)
+                decl = info.decl
+                subst: {str: Ty} = {}
+                when info.kind == "enum"
+                    nt = ch.nominal(info, [])
+                    ch.ensure_fields(nt)
+                    out.push("    base ${tstr(info.base_int)}")
+                    each v in info.variants
+                        line = "    ${v.name} = " + (when v.wide => "wide" otherwise "${v.val}")
+                        when v.has_fields
+                            fs: [str] = []
+                            each f in v.fields
+                                fs.push("${f.name}: ${tstr(f.ty)}")
+                            end
+                            line += "(" + join(fs, ", ") + ")"
+                        end
+                        out.push(line)
+                    end
+                otherwise
+                    subst = fresh_subst({}, decl.kids[0].kids)
+                    each base in decl.kids[1].kids
+                        out.push("    from " + type_text(ch, base, subst, info.module))
+                    end
+                    each f in decl.kids[2].kids
+                        out.push("    field ${f.text}: " + type_text(ch, f.kids[0], subst, info.module))
+                    end
+                end
+                each md in decl.kids[3].kids
+                    out.push("    task ${md.text}" + signature(ch, md, subst))
+                end
+            end
+        end
+    end
+end
+
+task dump(stdlib: str, target_os: str, idx: {str: str}, path: str) -> str
+    prog = Program(stdlib)
+    order = prog.load(path)
+    out: [str] = ["file\t$path"]
+    when prog.rep.error_count() > 0
+        out.push("stopped")
+    otherwise
+        ch = Checker(prog.rep, target_os: target_os, std_index: idx)
+        attempt
+            each m in order
+                ch.modules[m.name] = m
+                ch.module_order.push(m)
+                m.scope = Scope(kind: "module", module: m)
+            end
+            each m in order
+                ch.collect(m)
+            end
+            ch.link_classes()
+            prelude = ch.modules.get("prelude")
+            when prelude != empty
+                es = prelude.symbols.get("Error")
+                when es != empty
+                    ei = es.info
+                    when ei != empty => ch.error_type = ch.nominal(ei, [])
+                end
+            end
+            each m in order
+                dump_module(ch, m, out)
+            end
+        recover err
+            when err.message != CHECK_TOO_MANY => fail err.message
+            out.push("aborted")
+        end
+    end
+    each d in prog.rep.diags
+        line = "${d.level}\t${loc_text(prog, d.span)}\t${quote(d.message)}\t${quote(d.help)}" +
+            "\t${quote(d.code)}"
+        each nt in d.notes
+            line += "\tnote ${loc_text(prog, nt.span)} ${quote(nt.message)}"
+        end
+        out.push(line)
+    end
+    give join(out, "\n")
+end
+
+files = args()
+idx = std_index(files[1])
+loop k from 3 until files.len
+    show dump(files[1], files[2], idx, files[k])
+end

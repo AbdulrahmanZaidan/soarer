@@ -9,6 +9,7 @@ argument types and each instance gets its own deep copy of the body.
 from __future__ import annotations
 
 import copy
+import math
 from contextlib import contextmanager
 
 from . import syntax as A
@@ -31,6 +32,56 @@ MUTATING_METHODS = {"push", "pop", "insert", "remove", "clear", "extend", "rever
 
 def _decl_key(decl):
     return id(decl)
+
+
+# Constant folding works on what the runtime computes: 64-bit integers and IEEE doubles.
+# An integer result that does not fit in an i64 is not a constant (the generated code then
+# computes it, with the usual overflow check), and neither is anything the runtime would
+# compute differently, such as a shift by 64 or more.  Integer literals up to the u64 maximum
+# are still constants as they are written.
+I64_MIN, I64_MAX = -(1 << 63), (1 << 63) - 1
+
+
+def _fits_i64(v):
+    return v if I64_MIN <= v <= I64_MAX else None
+
+
+def _const_int_binary(op, a, b):
+    if op in ("==", "!=", "<", ">", "<=", ">="):
+        return {"==": a == b, "!=": a != b, "<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+    if _fits_i64(a) is None or _fits_i64(b) is None:
+        return None
+    if op in ("/", "%"):
+        if b == 0:
+            return None
+        q = abs(a) // abs(b)
+        if (a < 0) != (b < 0):
+            q = -q
+        return _fits_i64(q if op == "/" else a - b * q)  # truncating, like the generated code
+    if op in ("<<", ">>"):
+        if not 0 <= b < 64:
+            return None
+        return _fits_i64(a << b) if op == "<<" else a >> b
+    if op == "**":
+        if b < 0 or b > 64 and a not in (-1, 0, 1):
+            return None
+        return _fits_i64(a ** b)
+    f = {"+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
+         "&": lambda: a & b, "|": lambda: a | b, "^": lambda: a ^ b}.get(op)
+    return _fits_i64(f()) if f else None
+
+
+def _const_float_binary(op, a, b):
+    if op in ("==", "!=", "<", ">", "<=", ">="):
+        return {"==": a == b, "!=": a != b, "<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+    if op in ("/", "%") and b == 0:
+        return None
+    if op == "**":
+        r = a ** b
+        return r if isinstance(r, float) else None  # a negative base with a fractional power
+    f = {"+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b, "/": lambda: a / b,
+         "%": lambda: math.fmod(a, b)}.get(op)
+    return f() if f else None
 
 
 class Checker:
@@ -504,7 +555,7 @@ class Checker:
             return ListT(self.resolve_type(te.elem, subst, module))
         if isinstance(te, A.TArray):
             n = self.const_eval(te.size)
-            if not isinstance(n, int) or n < 0:
+            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= I64_MAX:
                 self.error("array size must be a non-negative constant integer", te.size.span)
                 n = 0
             return ArrayT(self.resolve_type(te.elem, subst, module), n)
@@ -659,10 +710,14 @@ class Checker:
             val = nxt
             if v.value is not None:
                 c = self.const_eval(v.value)
-                if not isinstance(c, int):
+                if not isinstance(c, int) or isinstance(c, bool):
                     self.error("choice values must be constant integers", v.value.span)
                 else:
                     val = c
+            lo, hi = int_range(info.base_int)
+            if not lo <= val <= hi:
+                self.error(f"choice `{v.name}` has the value {val}, which does not fit in `{info.base_int}` "
+                           f"(range {lo} to {hi})", v.value.span if v.value is not None else v.span)
             seen[v.name] = val
             nxt = val + 1
             fields = None
@@ -841,7 +896,7 @@ class Checker:
     # ================================================================ const eval
     def const_eval(self, e):
         if isinstance(e, A.IntLit):
-            return e.value
+            return e.value if I64_MIN <= e.value < (1 << 64) else None
         if isinstance(e, A.FloatLit):
             return e.value
         if isinstance(e, A.BoolLit):
@@ -861,12 +916,14 @@ class Checker:
             v = self.const_eval(e.operand)
             if v is None:
                 return None
-            if e.op == "-" and isinstance(v, (int, float)) and not isinstance(v, bool):
+            if e.op == "-" and isinstance(v, int) and not isinstance(v, bool):
+                return _fits_i64(-v)
+            if e.op == "-" and isinstance(v, float):
                 return -v
             if e.op == "not" and isinstance(v, bool):
                 return not v
-            if e.op == "~" and isinstance(v, int):
-                return ~v
+            if e.op == "~" and isinstance(v, int) and not isinstance(v, bool):
+                return _fits_i64(~v)
             return None
         if isinstance(e, A.Binary):
             a = self.const_eval(e.left)
@@ -894,24 +951,10 @@ class Checker:
                     return None
                 if isinstance(a, str) or isinstance(b, str):
                     return None
-                both_int = isinstance(a, int) and isinstance(b, int)
-                ops = {
-                    "+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
-                    "/": lambda: (int(a / b) if both_int else a / b),
-                    "%": lambda: (a - b * int(a / b) if both_int else a % b),
-                    "**": lambda: a ** b,
-                    "<<": lambda: a << b, ">>": lambda: a >> b, "&": lambda: a & b, "|": lambda: a | b,
-                    "^": lambda: a ^ b,
-                    "==": lambda: a == b, "!=": lambda: a != b, "<": lambda: a < b, ">": lambda: a > b,
-                    "<=": lambda: a <= b, ">=": lambda: a >= b,
-                }
-                f = ops.get(e.op)
-                if f is None:
-                    return None
-                if e.op in ("/", "%") and b == 0:
-                    return None
-                return f()
-            except Exception:
+                if isinstance(a, int) and isinstance(b, int):
+                    return _const_int_binary(e.op, a, b)
+                return _const_float_binary(e.op, float(a), float(b))
+            except (ArithmeticError, ValueError):
                 return None
         return None
 
@@ -1581,7 +1624,10 @@ class Checker:
             target_ty = v.ty if v.kind != "narrow" else v.root().ty
             self.check_expr(s.value, target_ty)
             if v.kind == "narrow":
-                if not self.can_coerce(s.value.ty, v.ty):
+                if self.can_coerce(s.value.ty, v.ty):
+                    # the code generator wraps the value back into the variable's own type
+                    s.value = self.coerce(s.value, v.ty)
+                else:
                     if getattr(v, "soft", None) is self.scope:
                         # narrowed by an earlier early exit in this same block: it may be
                         # empty again from here on
@@ -1592,7 +1638,7 @@ class Checker:
                     else:
                         self.error(f"`{t.name}` is known to be `{v.ty}` here; this value may be `empty`",
                                    s.value.span)
-                s.value = self.coerce(s.value, target_ty)
+                    s.value = self.coerce(s.value, target_ty)
             else:
                 s.value = self.coerce(s.value, target_ty)
             if isinstance(resolve(target_ty), PtrT):

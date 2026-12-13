@@ -26,7 +26,7 @@ object Node
     text: str = ""          -- the first text field (a name, an operator, a string's text)
     text2: str = ""         -- the second one (TypeDecl: the name)
     num: int = 0            -- IntLit: the value
-    big: int = 0            -- IntLit beyond 64 bits: 1 when the value is 2^63, 2 when larger
+    big: int = 0            -- IntLit of 2^63 or more: 1 for 2^63, else 2 (`text` holds it)
     real: float = 0.0       -- FloatLit: the value
     flag: bool = false      -- the first bool field
     flag2: bool = false     -- the second one
@@ -315,7 +315,8 @@ end
 task int_lit(span: Span, t: Token) -> Node
     n = Node("IntLit", span)
     when t.too_big
-        n.big = when int_literal_text(t) == "9223372036854775808" => 1 otherwise 2
+        n.text = int_literal_text(t)
+        n.big = when n.text == "9223372036854775808" => 1 otherwise 2
     otherwise
         n.num = t.number
     end
@@ -328,8 +329,10 @@ task negate_int(span: Span, e: Node) -> Node
         n.num = -9223372036854775807 - 1
     otherwise when e.big == 2
         n.big = 2
+        n.text = "-" + e.text
     otherwise when e.num == -9223372036854775807 - 1
         n.big = 1
+        n.text = "9223372036854775808"
     otherwise
         n.num = -e.num
     end

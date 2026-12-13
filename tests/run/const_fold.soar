@@ -1,0 +1,26 @@
+-- Constants folded by the compiler must equal what the same arithmetic gives at runtime.
+fixed SHIFT = 1 << 70
+fixed FMOD = -7.5 % 2.0
+fixed BIG_DIV = 9007199254740993 / 2
+fixed BIG_MOD = -9007199254740993 % 4
+fixed NEG_DIV = (-7) / 2
+fixed NEG_MOD = (-7) % 2
+fixed POW = 2 ** 62
+fixed ODD_ROOT = (-8.0) ** 0.5
+fixed SIZE = 9007199254740993 / 1 - 9007199254740990
+
+s = 70
+x = -7.5
+a = 9007199254740993
+b = -9007199254740993
+c = -7
+f = -8.0
+show SHIFT, 1 << s
+show FMOD, x % 2.0
+show BIG_DIV, a / 2
+show BIG_MOD, b % 4
+show NEG_DIV, c / 2
+show NEG_MOD, c % 2
+show POW, ODD_ROOT, f ** 0.5
+arr: [SIZE]int = [1, 2, 3]
+show arr

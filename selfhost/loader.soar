@@ -1,0 +1,275 @@
+-- Finds, reads and parses the modules a program uses, in Soarer: the `Program` of
+-- compiler/soarer/driver.py. Paths given to it are absolute.
+use fs
+use lexer
+use parser
+use types
+
+-- ------------------------------------------------------------------ paths
+
+task is_file(path: str) -> bool => exists(path) and not is_dir(path)
+
+-- the folder part of a path: "/a/b/c.soar" -> "/a/b"
+task dir_name(path: str) -> str
+    k = path.len - 1
+    loop while k >= 0 and path[k] != '/' as u8
+        k -= 1
+    end
+    when k < 0 => give ""
+    when k == 0 => give "/"
+    give path[0..<k]
+end
+
+task last_part(path: str) -> str
+    k = path.len - 1
+    loop while k >= 0 and path[k] != '/' as u8
+        k -= 1
+    end
+    give path[k + 1..<path.len]
+end
+
+-- a file name without its extension, as Python's os.path.splitext gives it
+task stem(name: str) -> str
+    first = 0
+    loop while first < name.len and name[first] == '.' as u8
+        first += 1
+    end
+    k = name.len - 1
+    loop while k > first and name[k] != '.' as u8
+        k -= 1
+    end
+    when k <= first => give name
+    give name[0..<k]
+end
+
+task path_join(a: str, b: str) -> str
+    when b.startsWith("/") or a == "" => give b
+    when a.endsWith("/") => give a + b
+    give a + "/" + b
+end
+
+-- an absolute path with `.`, `..` and repeated slashes taken out (os.path.normpath)
+task norm_path(path: str) -> str
+    parts: [str] = []
+    each p in path.split("/")
+        when p == "" or p == "." => skip
+        when p == ".."
+            when parts.len > 0 => parts.pop()
+            skip
+        end
+        parts.push(p)
+    end
+    give "/" + join(parts, "/")
+end
+
+-- ------------------------------------------------------------------ the standard library index
+
+-- Whether `c` may continue a name (Python's \w, for the ASCII the library is written in).
+task word_char(c: int) -> bool
+    give (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c >= 128
+end
+
+task space_char(c: int) -> bool => c == 32 or c == 9 or c == 13 or c == 12 or c == 11
+
+fixed DECL_WORDS = ["task", "object", "shape", "choices", "trait", "fixed", "alias"]
+
+-- The name a line of the library declares, or "": the line is spaces, then attributes
+-- (`@word` or `@word(...)`), then a declaring keyword and a name.
+task declared_name(line: str) -> str
+    k = 0
+    loop while k < line.len and space_char(line[k] as int)
+        k += 1
+    end
+    loop while k < line.len and line[k] == '@' as u8
+        j = k + 1
+        loop while j < line.len and word_char(line[j] as int)
+            j += 1
+        end
+        when j == k + 1 => give ""
+        when j < line.len and line[j] == '(' as u8
+            close = j
+            loop while close < line.len and line[close] != ')' as u8
+                close += 1
+            end
+            when close >= line.len => give ""
+            j = close + 1
+        end
+        when j >= line.len or not space_char(line[j] as int) => give ""
+        k = j
+        loop while k < line.len and space_char(line[k] as int)
+            k += 1
+        end
+    end
+    each w in DECL_WORDS
+        e = k + w.len
+        when e < line.len and line[k..<e] == w and space_char(line[e] as int)
+            n = e
+            loop while n < line.len and space_char(line[n] as int)
+                n += 1
+            end
+            c = line[n] as int
+            when n >= line.len or not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122)) => give ""
+            m = n + 1
+            loop while m < line.len and word_char(line[m] as int)
+                m += 1
+            end
+            give line[n..<m]
+        end
+    end
+    give ""
+end
+
+-- the public names standard-library modules define, mapped to their module
+task std_index(stdlib: str) -> {str: str}
+    idx: {str: str} = {}
+    files = list_dir(stdlib)
+    files.sort()
+    each f in files
+        when not f.endsWith(".soar") or f == "prelude.soar" => skip
+        mod = f[0..<f.len - 5]
+        each line in read_source(path_join(stdlib, f)).split("\n")
+            name = declared_name(line)
+            when name != "" and not idx.has(name) => idx[name] = mod
+        end
+    end
+    give idx
+end
+
+-- ------------------------------------------------------------------ loading
+
+object Program
+    stdlib: str
+    rep: CReporter = CReporter()
+    modules: {str: ModuleInfo} = {}
+    deps: {str: [str]} = {}
+    order: [ModuleInfo] = []
+    paths: [str] = []           -- the path of each source file, by file index
+    texts: [str] = []
+
+    -- Loads the prelude, the main file and everything they use, and gives the modules with
+    -- dependencies first. Stops at the 40th error.
+    task load(main_path: str, prelude: bool = true) -> [ModuleInfo]
+        attempt
+            when prelude => load_one("prelude", path_join(stdlib, "prelude.soar"), false)
+            load_one("main", main_path, true)
+        recover err
+            when err.message != CHECK_TOO_MANY => fail err.message
+            give []
+        end
+        seen: {str: bool} = {}
+        when prelude => visit("prelude", seen, [])
+        visit("main", seen, [])
+        give order
+    end
+
+    task visit(n: str, seen: {str: bool}, stack: [str])
+        when seen.has(n) or stack.contains(n) => give
+        inner = stack.copy()
+        inner.push(n)
+        each d in deps.get(n) ?? []
+            visit(d, seen, inner)
+        end
+        seen[n] = true
+        m = modules.get(n)
+        when m != empty => order.push(m)
+    end
+
+    task parse_file(path: str) -> [CNode]
+        text = read_source(path)
+        file = paths.len
+        paths.push(path)
+        texts.push(text)
+        res = parse_text(text)
+        each d in res.rep.diags
+            notes: [CNote] = []
+            each nt in d.notes
+                notes.push(CNote(nt.message, Loc(file, nt.span.a, nt.span.b)))
+            end
+            rep.add(CDiag(d.level, d.message, Loc(file, d.span.a, d.span.b), d.help, d.code, notes))
+        end
+        when res.aborted => fail CHECK_TOO_MANY
+        body: [CNode] = []
+        each s in res.body
+            body.push(from_node(s, file))
+        end
+        give body
+    end
+
+    -- where `use` finds a module: its name, and its path ("" when there is none)
+    task resolve_use(u: CNode, from_path: str) -> (str, str)
+        base = dir_name(from_path)
+        cand: [str] = []
+        name = ""
+        file = u.kids[2]
+        when not is_no(file)
+            cand.push(path_join(base, file.text))
+            name = stem(last_part(file.text))
+        otherwise
+            parts: [str] = []
+            each p in u.kids[0].kids
+                parts.push(p.text)
+            end
+            rel = join(parts, "/") + ".soar"
+            cand.push(path_join(base, rel))
+            cand.push(path_join(stdlib, rel))
+            cand.push(path_join(path_join(stdlib, join(parts, "/")), "main.soar"))
+            name = join(parts, ".")
+        end
+        each c in cand
+            when is_file(c) => give (name, norm_path(c))
+        end
+        give (name, "")
+    end
+
+    task load_one(name: str, path: str, is_main: bool) -> ModuleInfo?
+        old = modules.get(name)
+        when old != empty => give old
+        body = parse_file(path)
+        mi = ModuleInfo(name, body, is_main: is_main, path: path, file: paths.len - 1)
+        modules[name] = mi
+        deps[name] = []
+        prelude = modules.get("prelude")
+        when name != "prelude" and prelude != empty
+            mi.imports.push(prelude)
+            deps[name].push("prelude")
+        end
+        each s in body
+            when s.kind != "UseDecl" => skip
+            dep_name, dep_path = resolve_use(s, path)
+            parts: [str] = []
+            each p in s.kids[0].kids
+                parts.push(p.text)
+            end
+            when dep_path == ""
+                shown = when not is_no(s.kids[2]) => s.kids[2].text otherwise join(parts, ".")
+                rep.error("cannot find module `$shown`", s.span,
+                          help: "looked next to this file and in the standard library ($stdlib)")
+                skip
+            end
+            when dep_path == norm_path(path)
+                shown = join(parts, ".")
+                when shown == "" and not is_no(s.kids[2]) => shown = s.kids[2].text
+                rep.error("this file imports itself: `use $shown` found the file being compiled", s.span,
+                          help: "rename this file so it does not hide the module of the same name")
+                skip
+            end
+            dep = load_one(dep_name, dep_path, false)
+            when dep is empty => skip
+            when not has_module(mi.imports, dep) => mi.imports.push(dep)
+            deps[name].push(dep_name)
+            alias_name = s.kids[1].text
+            when is_no(s.kids[1])
+                alias_name = when parts.len > 0 => parts[parts.len - 1] otherwise dep_name
+            end
+            mi.set_symbol(alias_name, Sym("module", alias_name, target: dep))
+        end
+        give mi
+    end
+end
+
+task has_module(ms: [ModuleInfo], m: ModuleInfo) -> bool
+    each x in ms
+        when x == m => give true
+    end
+    give false
+end

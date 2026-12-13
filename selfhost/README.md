@@ -8,7 +8,7 @@ exactly the same results as the Python piece before the next one starts.
 |---|---|---|
 | Lexer | [lexer.soar](lexer.soar), [unicode.soar](unicode.soar) | Done: identical to the Python lexer on every `.soar` file in the repository, on edge cases and on random inputs |
 | Parser | [parser.soar](parser.soar) | Done: identical syntax trees and diagnostics to the Python parser on every `.soar` file in the repository, on edge cases and on mutated programs |
-| Type checker | | Next |
+| Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | In progress: loading modules, declarations and type resolution are done and identical to the Python checker; checking statements and expressions is next |
 | LLVM IR generation | | Not started |
 | Driver and CLI | | Not started |
 
@@ -75,6 +75,54 @@ Porting the parser found these problems, now fixed:
 - `t.1e5` crashed the Python parser. It is now an error.
 - The runtime printed `0.00001` as `0.00001` instead of `1e-05`, though its comment said it
   followed Python. Floats now print exactly like Python's `repr`.
+
+## How the type checker is checked
+
+The checker is the largest part (about 5,000 lines of Python), so it is ported in stages,
+and each stage is compared with the Python checker before the next one starts. Done so far:
+
+- [`loader.soar`](loader.soar): finding, reading and parsing every module a program uses
+  (`use` by name or by file, the standard library, the prelude), in dependency order
+- [`types.soar`](types.soar): the semantic types, symbols, scopes, the checker's syntax tree
+  (the parser's tree plus the file it came from and room for what the checker finds) and
+  its diagnostics
+- [`checker.soar`](checker.soar): collecting each module's declarations (with `@on(...)`),
+  linking objects to their base objects, resolving every type expression (generics,
+  aliases, module-qualified names, vectors, `Weak`, unions, fixed arrays), `choices` and
+  their values, constant folding, unification, and the "did you mean" suggestions
+
+[`tests/selfhost/check_checker.py`](../tests/selfhost/check_checker.py) builds
+[`checkdump.soar`](checkdump.soar), which loads each program and resolves the type of every
+field, parameter, result, base, alias and `choices` value, and compares that and every
+diagnostic with the Python checker on every `.soar` file in the repository and the cases in
+[`tests/selfhost/check_cases/`](../tests/selfhost/check_cases).
+[`tests/fuzz/fuzz_selfhost_checker.py`](../tests/fuzz/fuzz_selfhost_checker.py) does the
+same on real programs whose names and numbers are replaced (mostly in declarations).
+
+```bash
+python3 tests/selfhost/check_checker.py
+```
+
+```bash
+python3 tests/fuzz/fuzz_selfhost_checker.py 600 1
+```
+
+Soarer's maps do not keep the order keys were added in, and Python's dicts do; where that
+order shows (the order of diagnostics, of "did you mean" candidates), the Soarer side keeps
+a list of the keys next to the map. "Did you mean" lowercases ASCII letters only, so its
+suggestions can differ from Python's for names with other uppercase letters.
+
+Porting the checker so far found these problems, now fixed:
+
+- Constant folding and the generated code disagreed: `fixed A = 1 << 70` folded to `0` but
+  the same shift at runtime gives `64`; `-7.5 % 2.0` folded to `0.5` (Python's `%`) instead of
+  `-1.5` (C's `fmod`); large integer division went through floats and lost digits, which
+  could give a fixed array the wrong size. Folding now computes exactly what the generated
+  code computes, and leaves anything that would overflow to the generated code.
+- Assigning to a narrowed variable (`when x != empty` then `x = 5`, or `x += 5`) made
+  invalid LLVM IR or an internal compiler error.
+- A `choices` value that does not fit its underlying type (`B = 256` in `choices Small: u8`)
+  was silently truncated. It is now an error.
 
 ## Speed
 

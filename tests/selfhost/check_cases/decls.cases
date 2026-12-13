@@ -1,0 +1,249 @@
+-- unknown types, with suggestions and hints
+object Player
+    hp: int
+    name: Strng
+    pos: Vec3
+    tags: {Plaer: int}
+    x: Int
+    y: string
+    z: boolean
+    w: Number
+end
+-- case
+shape P
+    a: f32x8
+    b: f64x2
+    c: i8x16
+    d: u8x32
+    e: Weak<int>
+    f: Weak<P>
+    g: Future
+    h: view<int, int>
+    i: rawptr
+    j: Generator<str>
+    k: Channel<[int]>
+end
+-- case
+object Box<T>
+    v: T
+end
+shape S
+    a: Box
+    b: Box<int, str>
+    c: Box<Box<int>>
+    d: [Box<str>]
+    e: (int, str, Box<float>)
+    f: int??
+    g: int | str | int
+    h: int | int
+    i: task(int, str) -> bool
+    j: task()
+    k: *int
+end
+-- case
+alias Pair<A, B> = (A, B)
+alias Ints = [int]
+alias Bad = Missing
+shape Q
+    p: Pair<int, str>
+    q: Ints
+    r: Pair<int>
+    s: Bad
+end
+-- case
+choices Color
+    Red
+    Green = 10
+    Blue
+    Red
+    Gray = 1 << 70
+    White = 2 ** 3 + 1
+    Black = "no"
+    Mix(a: int, b)
+    Last = -5
+    Next
+end
+-- case
+choices Small: u8
+    A = 255
+    B
+end
+choices BadBase: float
+    A
+end
+choices Big: u64
+    Z = 18446744073709551614
+    Y
+    A = 18446744073709551615
+    AA
+    AB
+    B = 9223372036854775807
+    C
+    D = 99999999999999999999999
+    E = -9223372036854775808
+end
+-- case
+fixed N = 4
+shape Arr
+    a: [3]int
+    b: [N]int
+    c: [0]int
+    d: [9223372036854775807]u8
+    e: [9223372036854775808]u8
+    f: [99999999999999999999999]int
+    g: [M]int
+    h: [0x10]int
+end
+-- case
+shape Keys
+    a: {int: str}
+    b: {[int]: str}
+    c: {(int, int): str}
+    d: {str}
+    e: {{int}}
+    f: {float: int}
+end
+-- case
+object Animal
+    name: str
+end
+object Dog from Animal
+    task bark() -> str => "woof"
+end
+object Puppy from Dog
+end
+shape NotObj from Animal
+end
+object Loop from Loop
+end
+-- case
+task Player() => 1
+object Player
+    hp: int
+end
+task f(a: int, b) -> Strin => b
+task f(x: [Missing]) => 0
+task g<T>(x: T, ys: T...) -> [T] => ys
+task h(ref n: int)
+    n = 1
+end
+-- case
+use nosuch
+use math as m
+use "missing.soar"
+shape V
+    a: m.Vec3
+    b: m.Nope
+    c: zz.Vec3
+    d: Vec2
+    e: Window
+end
+-- case
+@on("linux")
+shape OnlyLinux
+    a: int
+end
+@on("macos")
+shape OnlyMac
+    a: int
+end
+@on("windows", "macos")
+task only() => 1
+-- case
+trait Shape
+    task area() -> float
+end
+object Circle from Shape
+    r: float
+    task area() -> float => 3.14 * r * r
+end
+choices Op
+    Add
+    Sub
+    task sign() -> int => 1
+end
+-- case
+shape Grüße
+    größe: int
+end
+shape T
+    a: Grüsse
+    b: grüße
+end
+-- case
+foreign "m"
+    task sqrt(x: float) -> float
+    task cosf(x: f32) -> f32
+end
+foreign
+    task puts(s: cstr) -> i32
+end
+-- case
+shape Self
+    a: Self
+    b: [Self]
+end
+object Many
+    a: Missing1
+    b: Missing2
+    c: Missing3
+    d: Missing4
+    e: Missing5
+    f: Missing6
+    g: Missing7
+    h: Missing8
+    i: Missing9
+    j: Missing10
+    k: Missing11
+    l: Missing12
+    m: Missing13
+    n: Missing14
+    o: Missing15
+    p: Missing16
+    q: Missing17
+    r: Missing18
+    s: Missing19
+    t: Missing20
+    u: Missing21
+    v: Missing22
+    w: Missing23
+    x: Missing24
+    y: Missing25
+    z: Missing26
+    a2: Missing27
+    b2: Missing28
+    c2: Missing29
+    d2: Missing30
+    e2: Missing31
+    f2: Missing32
+    g2: Missing33
+    h2: Missing34
+    i2: Missing35
+    j2: Missing36
+    k2: Missing37
+    l2: Missing38
+    m2: Missing39
+    n2: Missing40
+    o2: Missing41
+end
+-- case
+choices Ranges: i8
+    A = -128
+    B = 127
+    C
+    D = -129
+end
+choices Bytes: byte
+    A = 255
+    B = 0
+    C = -1
+end
+choices Wide: i64
+    A = 9223372036854775807
+    B
+    C = 9223372036854775808
+end
+choices U32: u32
+    A = 4294967295
+    B
+end

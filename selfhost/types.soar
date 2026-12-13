@@ -1,0 +1,727 @@
+-- The data the type checker works on, written in Soarer: the semantic types of
+-- compiler/soarer/typesys.py, the symbols and scopes of compiler/soarer/symbols.py, the
+-- syntax tree the checker annotates, and its diagnostics.
+--
+-- Every type is a `Ty`; its `tag` says which class of typesys.py it stands for. The element
+-- types of a type are its `kids`, in the order typesys.py names them (a map's key then its
+-- value, a task's parameters then its result). These modules refer to each other, so they
+-- are all kept in this one file.
+use parser
+
+-- ------------------------------------------------------------------ places in the source
+
+-- a range of byte offsets in the source file with index `file` in the program
+shape Loc
+    file: int
+    a: int
+    b: int
+
+    -- from the start of this place to the end of `o` (never shrinking)
+    task to(o: Loc) -> Loc => Loc(file, a, max(b, o.b))
+end
+
+NO_LOC: Loc = Loc(-1, 0, 0)
+
+task has_loc(l: Loc) -> bool => l.file >= 0
+
+-- ------------------------------------------------------------------ types
+
+choices TK
+    Prim
+    Vec
+    Str
+    List
+    Map
+    Set
+    Array
+    Tuple
+    Opt
+    Ptr
+    Ref
+    Func
+    Range
+    View
+    Future
+    Chan
+    Gen
+    Weak
+    Union
+    Nominal
+    TVar
+    Error
+end
+
+-- a field of a nominal type, or of a payload variant (with no default)
+object Field
+    name: str
+    ty: Ty
+    dflt: CNode
+    is_fixed: bool = false
+end
+
+object Ty
+    tag: TK
+    name: str = ""          -- Prim: its name
+    pkind: str = ""         -- Prim: int uint float bool char void never cstr
+    bits: int = 0           -- Prim: its size
+    n: int = 0              -- Array: the length; Vec: the lanes; Func: the parameter count
+    kids: [Ty] = []         -- element types; Nominal: the type arguments
+    info: TypeInfo? = empty -- Nominal: the declaration
+    -- Nominal: what ensure_fields fills in
+    fields: [Field] = []
+    has_fields: bool = false        -- fields is no longer None
+    base: Ty? = empty
+    traits: [Ty] = []
+    subst: {str: Ty} = {}
+    subst_names: [str] = []          -- subst's keys in order
+    resolved: bool = false
+    resolving: bool = false
+    subclasses: [Ty] = []
+    variant_fields: [[Field]] = []
+    variant_has_fields: [bool] = []
+    new_fn: FnInst? = empty
+    -- TVar
+    id: int = 0
+    tvkind: str = ""                 -- "" | int (an integer literal) | float (a float literal)
+    link: Ty? = empty
+    origin: Loc = NO_LOC
+end
+
+object Counters
+    tvars: int = 0
+    infos: int = 0
+    vars: int = 0
+    insts: int = 0
+end
+
+COUNT: Counters = Counters()
+
+task prim(name: str, kind: str, bits: int) -> Ty => Ty(TK.Prim, name: name, pkind: kind, bits: bits)
+
+ERR: Ty = Ty(TK.Error)
+STR: Ty = Ty(TK.Str)
+I8: Ty = prim("i8", "int", 8)
+I16: Ty = prim("i16", "int", 16)
+I32: Ty = prim("i32", "int", 32)
+INT: Ty = prim("int", "int", 64)
+U8: Ty = prim("u8", "uint", 8)
+U16: Ty = prim("u16", "uint", 16)
+U32: Ty = prim("u32", "uint", 32)
+U64: Ty = prim("u64", "uint", 64)
+F32: Ty = prim("f32", "float", 32)
+FLOAT: Ty = prim("float", "float", 64)
+BOOL: Ty = prim("bool", "bool", 1)
+CHAR: Ty = prim("char", "char", 32)
+VOID: Ty = prim("void", "void", 0)
+NEVER: Ty = prim("never", "never", 0)
+CSTR: Ty = prim("cstr", "cstr", 64)
+
+PRIM_NAMES: {str: Ty} = {
+    "i8": I8, "i16": I16, "i32": I32, "i64": INT, "int": INT,
+    "u8": U8, "byte": U8, "u16": U16, "u32": U32, "u64": U64, "uint": U64,
+    "f32": F32, "f64": FLOAT, "float": FLOAT,
+    "bool": BOOL, "char": CHAR, "void": VOID, "cstr": CSTR
+}
+-- PRIM_NAMES's keys in the order typesys.py lists them
+PRIM_ORDER: [str] = ["i8", "i16", "i32", "i64", "int", "u8", "byte", "u16", "u32", "u64", "uint",
+                     "f32", "f64", "float", "bool", "char", "void", "cstr"]
+
+task one(tag: TK, t: Ty) -> Ty => Ty(tag, kids: [t])
+
+task list_of(t: Ty) -> Ty => one(TK.List, t)
+task opt_of(t: Ty) -> Ty => one(TK.Opt, t)
+task ptr_of(t: Ty) -> Ty => one(TK.Ptr, t)
+task map_of(k: Ty, v: Ty) -> Ty => Ty(TK.Map, kids: [k, v])
+task array_of(t: Ty, n: int) -> Ty => Ty(TK.Array, n: n, kids: [t])
+task tuple_of(ts: [Ty]) -> Ty => Ty(TK.Tuple, kids: ts)
+task union_of(ts: [Ty]) -> Ty => Ty(TK.Union, kids: ts)
+
+task func_of(params: [Ty], ret: Ty) -> Ty
+    ks = params.copy()
+    ks.push(ret)
+    give Ty(TK.Func, n: params.len, kids: ks)
+end
+
+task new_tvar(kind: str, origin: Loc) -> Ty
+    COUNT.tvars += 1
+    give Ty(TK.TVar, id: COUNT.tvars, tvkind: kind, origin: origin)
+end
+
+task elem(t: Ty) -> Ty => t.kids[0]
+
+-- a task type's parameters and result
+task fn_params(t: Ty) -> [Ty] => t.kids[0..<t.n]
+task fn_ret(t: Ty) -> Ty => t.kids[t.n]
+
+task resolve(t: Ty) -> Ty
+    x = t
+    loop while x.tag == TK.TVar
+        r = x.link
+        when r is empty => stop
+        x = r
+    end
+    give x
+end
+
+task info_of(t: Ty) -> TypeInfo
+    i = t.info
+    when i is empty => fail "internal: not a nominal type"
+    give i
+end
+
+-- the types inside a type, as typesys.py's `children` lists them
+task children(t: Ty) -> [Ty]
+    give match t.tag
+        TK.Prim, TK.Vec, TK.Str, TK.Ref, TK.Range, TK.TVar, TK.Error => []
+        default => t.kids
+    end
+end
+
+task vec_elem_name(name: str) -> str
+    give match name
+        "int" => "i64"
+        "float" => "f64"
+        default => name
+    end
+end
+
+task join_types(ts: [Ty], sep: str) -> str
+    parts: [str] = []
+    each t in ts
+        parts.push(tstr(t))
+    end
+    give join(parts, sep)
+end
+
+-- how a type is written in messages (typesys.py's __str__)
+task tstr(t: Ty) -> str
+    give match t.tag
+        TK.Prim => t.name
+        TK.Vec => "${vec_elem_name(elem(t).name)}x${t.n}"
+        TK.Str => "str"
+        TK.List => "[${tstr(elem(t))}]"
+        TK.Map => "{${tstr(t.kids[0])}: ${tstr(t.kids[1])}}"
+        TK.Set => "{${tstr(elem(t))}}"
+        TK.Array => "[${t.n}]${tstr(elem(t))}"
+        TK.Tuple => "(" + join_types(t.kids, ", ") + ")"
+        TK.Opt => opt_str(t)
+        TK.Ptr => "*" + tstr(elem(t))
+        TK.Ref => "ref " + tstr(elem(t))
+        TK.Func => func_str(t)
+        TK.Range => "range<${tstr(elem(t))}>"
+        TK.View => "view<${tstr(elem(t))}>"
+        TK.Future => "Future<${tstr(elem(t))}>"
+        TK.Chan => "Channel<${tstr(elem(t))}>"
+        TK.Gen => "Generator<${tstr(elem(t))}>"
+        TK.Weak => "Weak<${tstr(elem(t))}>"
+        TK.Union => join_types(t.kids, " | ")
+        TK.Nominal => nominal_str(t)
+        TK.TVar => tvar_str(t)
+        TK.Error => "<error>"
+    end
+end
+
+task opt_str(t: Ty) -> str
+    s = tstr(elem(t))
+    r = resolve(elem(t))
+    when r.tag == TK.Func or r.tag == TK.Union => s = "($s)"
+    give s + "?"
+end
+
+task func_str(t: Ty) -> str
+    s = "task(" + join_types(fn_params(t), ", ") + ")"
+    when resolve(fn_ret(t)) != VOID => s += " -> " + tstr(fn_ret(t))
+    give s
+end
+
+task nominal_str(t: Ty) -> str
+    name = info_of(t).name
+    when t.kids.len > 0 => give name + "<" + join_types(t.kids, ", ") + ">"
+    give name
+end
+
+task tvar_str(t: Ty) -> str
+    r = resolve(t)
+    when r != t => give tstr(r)
+    when t.tvkind == "int" => give "{integer}"
+    when t.tvkind == "float" => give "{float}"
+    give "?"
+end
+
+-- typesys.py's key(), as text: equal keys mean equal types
+task key_of(t: Ty) -> str
+    r = resolve(t)
+    give match r.tag
+        TK.Prim => "p:" + r.name
+        TK.Vec => "vec:${elem(r).name}x${r.n}"
+        TK.Str => "str"
+        TK.Array => "array(${key_of(elem(r))},${r.n})"
+        TK.Union => union_key(r)
+        TK.Nominal => "nom${info_of(r).id}" + kids_key(r.kids)
+        TK.TVar => "tv${r.id}"
+        TK.Error => "error"
+        TK.Func => "fn" + kids_key(fn_params(r)) + "->" + key_of(fn_ret(r))
+        default => "${r.tag}" + kids_key(r.kids)
+    end
+end
+
+task kids_key(ts: [Ty]) -> str
+    parts: [str] = []
+    each t in ts
+        parts.push(key_of(t))
+    end
+    give "(" + join(parts, ",") + ")"
+end
+
+task union_key(t: Ty) -> str
+    parts: [str] = []
+    each o in t.kids
+        parts.push(key_of(o))
+    end
+    parts.sort()
+    give "union(" + join(parts, ",") + ")"
+end
+
+-- typesys.py's `==`: an unbound type variable is equal only to itself
+task same(a: Ty, b: Ty) -> bool
+    x = resolve(a)
+    y = resolve(b)
+    when x.tag == TK.TVar or y.tag == TK.TVar => give x == y
+    give key_of(x) == key_of(y)
+end
+
+task contains_type(ts: [Ty], t: Ty) -> bool
+    each x in ts
+        when same(x, t) => give true
+    end
+    give false
+end
+
+-- fully resolves the type variables inside a type
+task zonk(t: Ty) -> Ty
+    r = resolve(t)
+    give match r.tag
+        TK.List, TK.Map, TK.Set, TK.Array, TK.Tuple, TK.Opt, TK.Ptr, TK.Func, TK.Range, TK.View,
+            TK.Future, TK.Chan, TK.Gen, TK.Weak, TK.Union => rebuild(r)
+        default => r
+    end
+end
+
+task rebuild(r: Ty) -> Ty
+    ks: [Ty] = []
+    each k in r.kids
+        ks.push(zonk(k))
+    end
+    give Ty(r.tag, n: r.n, kids: ks)
+end
+
+task has_tvars(t: Ty) -> bool
+    r = resolve(t)
+    when r.tag == TK.TVar => give true
+    each c in children(r)
+        when has_tvars(c) => give true
+    end
+    give false
+end
+
+task is_prim(t: Ty) -> bool => t.tag == TK.Prim
+
+task prim_is_int(t: Ty) -> bool => t.tag == TK.Prim and (t.pkind == "int" or t.pkind == "uint")
+
+task prim_is_float(t: Ty) -> bool => t.tag == TK.Prim and t.pkind == "float"
+
+task prim_is_numeric(t: Ty) -> bool => prim_is_int(t) or prim_is_float(t)
+
+task is_int(t: Ty) -> bool
+    r = resolve(t)
+    give prim_is_int(r) or (r.tag == TK.TVar and r.tvkind == "int")
+end
+
+task is_float(t: Ty) -> bool
+    r = resolve(t)
+    give prim_is_float(r) or (r.tag == TK.TVar and r.tvkind == "float")
+end
+
+task is_numeric(t: Ty) -> bool
+    r = resolve(t)
+    give prim_is_numeric(r) or (r.tag == TK.TVar and (r.tvkind == "int" or r.tvkind == "float"))
+end
+
+task is_signed(t: Ty) -> bool
+    r = resolve(t)
+    give r.tag == TK.Prim and r.pkind == "int"
+end
+
+task nominal_kind(t: Ty) -> str
+    r = resolve(t)
+    when r.tag != TK.Nominal => give ""
+    give info_of(r).kind
+end
+
+task is_enum(t: Ty) -> bool => nominal_kind(t) == "enum"
+task is_object(t: Ty) -> bool => nominal_kind(t) == "object"
+task is_shape(t: Ty) -> bool => nominal_kind(t) == "shape"
+task is_trait(t: Ty) -> bool => nominal_kind(t) == "trait"
+
+-- the smallest and largest value of an integer type, as text when they do not fit in an int
+task int_range_text(t: Ty) -> (str, str)
+    when t.pkind == "int"
+        lo = when t.bits == 64 => "-9223372036854775808" otherwise "${-(1 << (t.bits - 1))}"
+        hi = when t.bits == 64 => "9223372036854775807" otherwise "${(1 << (t.bits - 1)) - 1}"
+        give (lo, hi)
+    end
+    hi = when t.bits == 64 => "18446744073709551615" otherwise "${(1 << t.bits) - 1}"
+    give ("0", hi)
+end
+
+-- the field called `name`, or -1
+task field_index(t: Ty, name: str) -> int
+    loop k from 0 until t.fields.len
+        when t.fields[k].name == name => give k
+    end
+    give -1
+end
+
+task is_subclass_of(t: Ty, other: Ty) -> bool
+    c: Ty? = t
+    loop while true
+        when c is empty => give false
+        when same(c, other) => give true
+        c = c.base
+    end
+    give false
+end
+
+-- the vector type called `name` (f32x4, i32x4, u8x16 ...), or empty
+task vec_type(name: str) -> Ty?
+    lanes = vec_lanes(name)
+    when lanes == 0 => give empty
+    el = PRIM_NAMES[vec_elem_of(name)]
+    when el.bits * lanes > 128 => give empty
+    give Ty(TK.Vec, n: lanes, kids: [el])
+end
+
+task vec_name_too_wide(name: str) -> bool
+    lanes = vec_lanes(name)
+    give lanes > 0 and PRIM_NAMES[vec_elem_of(name)].bits * lanes > 128
+end
+
+VEC_ELEMS: [str] = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"]
+
+task vec_elem_of(name: str) -> str => name[0..<name.find("x")]
+
+-- the lane count of a name that looks like a vector type, else 0
+task vec_lanes(name: str) -> int
+    x = name.find("x")
+    when x < 0 or not VEC_ELEMS.contains(name[0..<x]) => give 0
+    give match name[x + 1..<name.len]
+        "2" => 2
+        "4" => 4
+        "8" => 8
+        "16" => 16
+        default => 0
+    end
+end
+
+-- ------------------------------------------------------------------ declarations
+
+shape VariantInfo
+    name: str
+    val: int
+    has_fields: bool
+    fields: [Field]
+    wide: bool = false      -- val is 2^63 or more (it holds the 64 bits)
+    text: str = ""          -- when wide: the value in decimal
+end
+
+-- what a nominal type's declaration says (an object, shape, trait or choices)
+object TypeInfo
+    kind: str
+    name: str
+    decl: CNode
+    module: ModuleInfo
+    id: int = 0
+    type_params: [str] = []
+    instances: {str: Ty} = {}
+    variants: [VariantInfo] = []
+    has_payload: bool = false
+    base_int: Ty = INT
+    methods: {str: [CNode]} = {}
+    method_names: [str] = []
+    extern: bool = false
+    subs: [TypeInfo] = []
+    base_info: TypeInfo? = empty
+    attrs: {str: CNode} = {}
+    enum_done: bool = false
+    variant_fields: [[Field]] = []
+    variant_has_fields: [bool] = []
+
+    task add_method(m: CNode)
+        when not methods.has(m.text)
+            methods[m.text] = []
+            method_names.push(m.text)
+        end
+        methods[m.text].push(m)
+    end
+end
+
+task new_info(kind: str, name: str, decl: CNode, module: ModuleInfo) -> TypeInfo
+    COUNT.infos += 1
+    give TypeInfo(kind, name, decl, module, id: COUNT.infos)
+end
+
+-- a variable: a local, a parameter, a global, `me`, or a narrowed view of another one
+object Var
+    name: str
+    ty: Ty
+    kind: str = "local"     -- local | param | global | me | narrow
+    mutable: bool = true
+    span: Loc = NO_LOC
+    fn: FnInst? = empty
+    id: int = 0
+    captured: bool = false
+    used: bool = false
+    assigned_after_decl: bool = false
+    is_ref: bool = false
+    const_value: Const = NO_CONST
+    safe_ptr: bool = false
+    base: Var? = empty
+    narrow: str = ""
+    module: ModuleInfo? = empty
+    is_fixed: bool = false
+    outside_use: bool = false
+    addressed: bool = false
+end
+
+task new_var(name: str, ty: Ty, kind: str, mutable: bool, span: Loc, fn: FnInst?) -> Var
+    COUNT.vars += 1
+    give Var(name, ty, kind: kind, mutable: mutable, span: span, fn: fn, id: COUNT.vars)
+end
+
+-- a compile-time constant: what const_eval gives
+shape Const
+    kind: str           -- none | int | float | bool | str
+    i: int = 0          -- int: the value (the bits, when `wide`); bool: 0 or 1
+    wide: bool = false  -- an integer literal of 2^63 or more (`i` holds its 64 bits)
+    text: str = ""      -- when wide: the value in decimal
+    f: float = 0.0
+    s: str = ""
+end
+
+NO_CONST: Const = Const("none")
+
+task int_const(v: int) -> Const => Const("int", i: v)
+task bool_const(b: bool) -> Const => Const("bool", i: when b => 1 otherwise 0)
+
+-- what a name in a module stands for: a type, a set of tasks, an alias or another module
+object Sym
+    kind: str               -- type | tasks | alias | module
+    name: str
+    info: TypeInfo? = empty
+    decls: [CNode] = []
+    alias_decl: CNode = NO_NODE
+    alias_module: ModuleInfo? = empty
+    target: ModuleInfo? = empty
+end
+
+object Scope
+    up: Scope? = empty
+    kind: str = "block"     -- module | fn | block | loop | unsafe | attempt
+    vars: {str: Var} = {}
+    fn: FnInst? = empty
+    module: ModuleInfo? = empty
+
+    task lookup(name: str) -> Var?
+        s: Scope? = me
+        loop while true
+            when s is empty => give empty
+            v = s.vars.get(name)
+            when v != empty => give v
+            s = s.up
+        end
+        give empty
+    end
+
+    task in_kind(k: str, stop_at_fn: bool = true) -> bool
+        s: Scope? = me
+        loop while true
+            when s is empty => give false
+            when s.kind == k => give true
+            when stop_at_fn and s.kind == "fn" => give false
+            s = s.up
+        end
+        give false
+    end
+end
+
+task new_scope(parent: Scope?, kind: str, fn: FnInst?) -> Scope
+    s = Scope(up: parent, kind: kind, fn: fn)
+    when fn is empty and parent != empty
+        s.fn = parent.fn
+    end
+    give s
+end
+
+object ModuleInfo
+    name: str
+    body: [CNode]
+    is_main: bool = false
+    path: str = ""
+    file: int = -1
+    symbols: {str: Sym} = {}
+    names: [str] = []           -- symbols' keys in the order they were added
+    imports: [ModuleInfo] = []
+    scope: Scope? = empty
+    init_fn: FnInst? = empty
+    top: [CNode] = []
+
+    task set_symbol(name: str, s: Sym)
+        when not symbols.has(name) => names.push(name)
+        symbols[name] = s
+    end
+end
+
+-- one instance of a task: a task with its generic parameters filled in
+object FnInst
+    decl: CNode
+    name: str
+    module: ModuleInfo
+    id: int = 0
+    params: [Var] = []
+    ret: Ty = ERR
+    has_ret: bool = false
+    body: [CNode] = []
+    locals: [Var] = []
+    captures: [Var] = []
+    is_lambda: bool = false
+    enclosing: FnInst? = empty
+    of_type: Ty? = empty
+    me_var: Var? = empty
+    is_static: bool = false
+    subst: {str: Ty} = {}
+    subst_names: [str] = []
+    may_fail: bool = false
+    fails_directly: bool = false
+    callees: [FnInst] = []
+    calls_unknown: bool = false
+    is_foreign: bool = false
+    cname: str = ""
+    c_variadic: bool = false
+    is_main: bool = false
+    is_init: bool = false
+    checked: bool = false
+    in_progress: bool = false
+    loop_depth: int = 0
+    attempt_depth: int = 0
+    is_unsafe: bool = false
+    is_generator: bool = false
+    yield_type: Ty? = empty
+    exported: bool = false
+    inline: int = -1            -- -1 unset, 0 noinline, 1 inline
+    is_drop: bool = false
+    kind: str = "fn"            -- fn | lambda | new | main | init
+end
+
+task new_fn(decl: CNode, name: str, module: ModuleInfo) -> FnInst
+    COUNT.insts += 1
+    give FnInst(decl, name, module, id: COUNT.insts)
+end
+
+-- ------------------------------------------------------------------ the checker's tree
+
+-- A syntax tree node as the checker sees it: the parser's `Node` with the source file it
+-- came from, and room for what the checker works out about it.
+object CNode
+    kind: str
+    span: Loc
+    text: str = ""
+    text2: str = ""
+    num: int = 0
+    big: int = 0
+    real: float = 0.0
+    flag: bool = false
+    flag2: bool = false
+    span2: Loc = NO_LOC
+    kids: [CNode] = []
+    extra: [CNode] = []
+    has_extra: bool = false
+    -- declarations
+    module: ModuleInfo? = empty
+    owner_decl: CNode? = empty
+end
+
+NO_NODE: CNode = CNode("none", NO_LOC)
+
+task is_no(n: CNode) -> bool => n.kind == "none"
+
+-- the checker's copy of a parsed node from file `file`
+task from_node(n: Node, file: int) -> CNode
+    c = CNode(n.kind, Loc(file, n.span.a, n.span.b), text: n.text, text2: n.text2, num: n.num, big: n.big,
+              real: n.real, flag: n.flag, flag2: n.flag2, span2: Loc(file, n.span2.a, n.span2.b),
+              has_extra: n.has_extra)
+    each k in n.kids
+        c.kids.push(when k.kind == "none" => NO_NODE otherwise from_node(k, file))
+    end
+    each k in n.extra
+        c.extra.push(from_node(k, file))
+    end
+    give c
+end
+
+-- the attributes of a declaration (and of fields and assignments, which keep them aside)
+task attrs_of(n: CNode) -> [CNode]
+    slot = attrs_slot(n.kind)
+    when slot >= 0 => give n.kids[slot].kids
+    give n.extra
+end
+
+-- the text of a kid that holds an optional string, "" when it is missing
+task kid_text(n: CNode, k: int) -> str => n.kids[k].text
+
+-- ------------------------------------------------------------------ diagnostics
+
+shape CNote
+    message: str
+    span: Loc
+end
+
+shape CDiag
+    level: str
+    message: str
+    span: Loc
+    help: str
+    code: str
+    notes: [CNote]
+end
+
+fixed CHECK_TOO_MANY = "too many errors"
+
+-- Collects diagnostics like compiler/soarer/diagnostics.py: the same message at the same
+-- place is kept once, and the 40th error stops the compilation.
+object CReporter
+    diags: [CDiag] = []
+
+    task add(d: CDiag)
+        each o in diags
+            when o.message == d.message and o.span == d.span and o.level == d.level => give
+        end
+        diags.push(d)
+        when error_count() >= MAX_ERRORS => fail CHECK_TOO_MANY
+    end
+
+    task error(message: str, span: Loc, help: str = "", notes: [CNote] = [])
+        add(CDiag("error", message, span, help, "", notes))
+    end
+
+    task warning(message: str, span: Loc, help: str = "", code: str = "")
+        add(CDiag("warning", message, span, help, code, []))
+    end
+
+    task error_count() -> int
+        k = 0
+        each d in diags
+            when d.level == "error" => k += 1
+        end
+        give k
+    end
+end

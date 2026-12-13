@@ -1,0 +1,7 @@
+-- expect-error: does not fit in `u8`
+choices Level: u8
+    Low = 250
+    Mid
+    High = 300
+end
+show Level.High as int

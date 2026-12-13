@@ -19,5 +19,6 @@ python3 "$HERE/fuzz_strings.py" --programs $((4 * SCALE)) --ops 100 --seed "$SEE
 python3 "$HERE/fuzz_json.py" --docs $((300 * SCALE)) --seed "$SEED" || status=1
 python3 "$HERE/fuzz_selfhost_lexer.py" $((300 * SCALE)) "$SEED" || status=1
 python3 "$HERE/fuzz_selfhost_parser.py" $((300 * SCALE)) "$SEED" || status=1
+python3 "$HERE/fuzz_selfhost_checker.py" $((300 * SCALE)) "$SEED" || status=1
 python3 "$HERE/stress.py" --scale "$SCALE" || status=1
 exit $status

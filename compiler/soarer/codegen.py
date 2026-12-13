@@ -1443,6 +1443,8 @@ class CodeGen:
             return self.insert(lt, a, self.lt(ot.inner), val, 1)
         if isinstance(ot, NominalT) and ot.info.kind == "trait":
             return self.to_trait(val, resolve(inner_t), ot)
+        if isinstance(ot, UnionT) and resolve(inner_t) != ot:
+            return self.apply_conversion("union", val, inner_t, ot)
         return val
 
     # ================================================================ scopes & cleanup
@@ -1806,10 +1808,12 @@ class CodeGen:
             self.release(ty, cur)
             self.store_lvalue(t, new)
             return
+        elif self.is_narrowed(t):
+            p = None  # a narrowed variable has no address of its own: read it, store it back
         else:
             p = self.gen_addr(t)
         lt = self.lt(ty)
-        cur = self.load(lt, p)
+        cur = self.gen_expr(t) if p is None else self.load(lt, p)
         lt_l = zonk(b.left.ty)
         left = cur
         if lt_l != ty:
@@ -1825,11 +1829,19 @@ class CodeGen:
             new = self.binop_values(b, left, right, lt_l, self.ty(b.right))
         if rt != ty:
             new = self.convert_value(new, rt, ty, cast=True)
-        if self.needs_drop(ty):
+        if p is None:
+            self.store_lvalue(t, new)
+            self.release(ty, cur)
+        elif self.needs_drop(ty):
             self.store(lt, new, p)
             self.release(ty, cur)
         else:
             self.store(lt, new, p)
+
+    @staticmethod
+    def is_narrowed(t):
+        r = getattr(t, "ref", None) if isinstance(t, A.Name) else None
+        return r is not None and r[0] == "var" and r[1].kind == "narrow"
 
     def null_panic(self, p, fn, span):
         c = self.tmp()

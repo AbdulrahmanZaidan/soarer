@@ -106,6 +106,22 @@
   demo's scalar path computes `GRAVITY * dt` once, like its SIMD path, so both round
   the same way.
 
+- Self-hosting: the type checker's first stage is written in Soarer (`selfhost/types.soar`,
+  `selfhost/loader.soar`, `selfhost/checker.soar`): loading a program's modules, collecting
+  declarations, linking objects to their bases, resolving every type a declaration names,
+  `choices` values, constant folding and unification. It finds the same types and reports
+  the same diagnostics as the Python checker on every `.soar` file in the repository, on
+  edge cases and on 3,000 mutated programs (`tests/selfhost/check_checker.py`,
+  `tests/fuzz/fuzz_selfhost_checker.py`). Checking statements and expressions is next.
+- Constant folding now gives exactly what the generated code computes: `fixed A = 1 << 70`
+  folded to `0` (the program computes `64`), `-7.5 % 2.0` folded to `0.5` (the program computes
+  `-1.5`), and dividing large integers went through floats and lost digits, which could give
+  a fixed array the wrong size. Results that would overflow are left to the generated code.
+- Assigning to a variable a condition narrowed (`when x != empty` then `x = 5` or `x += 5`)
+  produced invalid LLVM IR or an internal compiler error; it works now.
+- A `choices` value that does not fit the underlying type (`B = 256` in `choices Small: u8`,
+  or `-1` in an unsigned one) was silently truncated; it is a compile error now.
+
 - Self-hosting: the parser is written in Soarer too (`selfhost/parser.soar`). It builds the
   same syntax tree and reports the same errors, warnings, help texts and notes as the
   Python parser on every `.soar` file in the repository, on edge cases covering every

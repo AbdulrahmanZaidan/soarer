@@ -1,0 +1,72 @@
+-- Assigning to a variable whose type a condition narrowed (an optional known to hold a value,
+-- a union known to hold one of its types) stores back into the variable's own type.
+s: str? = "a"
+when s != empty
+    s += "b"
+    s = s + "c"
+    show s.len
+end
+show s ?? "-"
+u: str | int = "x"
+when u is str
+    u += "y"
+    u = "z" + u
+end
+show u
+p: int? = 1
+q: int? = 2
+when p != empty and q != empty
+    p, q = q, p
+    show p + q
+end
+show p ?? 0, q ?? 0
+names: [str] = []
+loop i from 1 to 1000
+    t: str? = "n"
+    when t != empty
+        t += "$i"
+        t = t + "!"
+        names.push(t)
+    end
+end
+show names.len, names[999]
+
+object Box
+    n: int
+end
+
+task pick_box(xs: [Box]) -> Box?
+    found: Box? = empty
+    each x in xs
+        when found is empty
+            found = x
+            skip
+        end
+        found = Box(found.n + x.n)
+    end
+    give found
+end
+
+r = pick_box([Box(1), Box(2), Box(3)])
+when r != empty => show r.n
+
+task pick_int(xs: [int]) -> int?
+    found: int? = empty
+    each x in xs
+        when found is empty
+            found = x
+            skip
+        end
+        found = found + x
+    end
+    give found
+end
+
+show pick_int([1, 2, 3]) ?? -1
+
+y: int? = 3
+when y != empty
+    y += 5
+    show y
+end
+show y ?? 0

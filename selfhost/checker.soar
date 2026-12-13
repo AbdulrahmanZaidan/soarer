@@ -1,0 +1,1021 @@
+-- The type checker, written in Soarer: the third part of the self-hosted compiler, ported
+-- from compiler/soarer/checker.py one stage at a time.
+--
+-- Done so far: collecting each module's declarations, linking objects to their bases,
+-- resolving type expressions, `choices` declarations, constant folding, and unification.
+-- tests/selfhost/check_checker.py compares what it finds with the Python checker.
+use parser
+use types
+
+fixed BUILTIN_TRAITS = ["Number", "Integer", "Float", "Comparable", "Hashable", "Printable", "Copy", "Any"]
+fixed BUILTIN_FUNCS = ["len", "str", "int", "float", "char", "typeof", "spawn", "panic", "assert", "exit",
+                       "channel", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "byte",
+                       "unreachable", "mutex", "atomic", "wait_all"]
+
+fixed I64_MIN = -9223372036854775807 - 1
+fixed I64_MAX = 9223372036854775807
+
+NO_MODULE: ModuleInfo = ModuleInfo("", [])
+
+-- one change unification made, so that it can be undone
+shape Trail
+    is_kind: bool       -- the type variable's kind changed (else its link)
+    tv: Ty
+    old_link: Ty?
+    old_kind: str
+end
+
+-- ------------------------------------------------------------------ suggestions
+
+-- the code points of UTF-8 text
+task code_points(s: str) -> [int]
+    out: [int] = []
+    k = 0
+    loop while k < s.len
+        c = s[k] as int
+        w = when c >= 240 => 4 otherwise when c >= 224 => 3 otherwise when c >= 192 => 2 otherwise 1
+        cp = when w == 4 => c & 7 otherwise when w == 3 => c & 15 otherwise when w == 2 => c & 31 otherwise c
+        loop j from 1 until w
+            when k + j < s.len => cp = (cp << 6) | ((s[k + j] as int) & 63)
+        end
+        out.push(cp)
+        k += w
+    end
+    give out
+end
+
+-- lower-case code points (ASCII letters only)
+task lower_points(s: str) -> [int]
+    cps = code_points(s)
+    loop k from 0 until cps.len
+        when cps[k] >= 65 and cps[k] <= 90 => cps[k] += 32
+    end
+    give cps
+end
+
+-- edit distance where swapping two adjacent letters counts as one edit (diagnostics.py's _lev)
+task lev(a: [int], b: [int], cap: int) -> int
+    when abs(a.len - b.len) >= cap => give cap
+    pp: [int] = []
+    prev: [int] = []
+    loop j from 0 to b.len
+        prev.push(j)
+    end
+    loop i from 1 to a.len
+        ca = a[i - 1]
+        cur: [int] = [i]
+        loop j from 1 to b.len
+            cb = b[j - 1]
+            d = min(min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + (when ca != cb => 1 otherwise 0))
+            when i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb
+                d = min(d, pp[j - 2] + 1)
+            end
+            cur.push(d)
+        end
+        pp = prev
+        prev = cur
+    end
+    give prev[prev.len - 1]
+end
+
+-- the candidate closest to `name`, or "" (diagnostics.py's did_you_mean)
+task did_you_mean(name: str, candidates: [str]) -> str
+    best = ""
+    best_d = 99
+    a = lower_points(name)
+    each c in candidates
+        when c == "" or c == name => skip
+        d = lev(a, lower_points(c), best_d)
+        when d < best_d
+            best = c
+            best_d = d
+        end
+    end
+    when best != "" and best_d <= max(1, code_points(name).len / 3) => give best
+    give ""
+end
+
+task type_hint(name: str) -> str
+    give match name
+        "string", "String" => "str"
+        "boolean", "Bool" => "bool"
+        "Int", "integer", "long" => "int"
+        "double", "Float", "number" => "float"
+        default => ""
+    end
+end
+
+-- ------------------------------------------------------------------ constants
+
+-- the decimal text of a non-negative number minus 2^63, for numbers of at least 2^63
+task minus_2_63(text: str) -> int
+    sub = "9223372036854775808"
+    digits = code_points(text)
+    borrow = 0
+    out: [int] = []
+    loop k from 0 until digits.len
+        a = digits[digits.len - 1 - k] - 48
+        b = when k < sub.len => (sub[sub.len - 1 - k] as int) - 48 otherwise 0
+        d = a - b - borrow
+        borrow = 0
+        when d < 0
+            d += 10
+            borrow = 1
+        end
+        out.push(d)
+    end
+    v = 0
+    k = out.len - 1
+    loop while k >= 0
+        v = v * 10 + out[k]
+        k -= 1
+    end
+    give v
+end
+
+-- An integer literal as a constant: up to the u64 maximum; larger ones are not constants.
+task int_literal_const(e: CNode) -> Const
+    when e.big == 0 => give int_const(e.num)
+    when e.text.startsWith("-") => give NO_CONST
+    when e.text.len > 20 or (e.text.len == 20 and e.text > "18446744073709551615") => give NO_CONST
+    give Const("int", i: minus_2_63(e.text) + I64_MIN, wide: true, text: e.text)
+end
+
+-- a decimal number plus one
+task dec_inc(text: str) -> str
+    ds = code_points(text)
+    k = ds.len - 1
+    loop while k >= 0 and ds[k] == 57
+        ds[k] = 48
+        k -= 1
+    end
+    out = when k < 0 => "1" otherwise ""
+    loop j from 0 until ds.len
+        out += str((when j == k => ds[j] + 1 otherwise ds[j]) as char)
+    end
+    give out
+end
+
+task fits_u64_text(text: str) -> bool
+    give text.len < 20 or (text.len == 20 and text <= "18446744073709551615")
+end
+
+-- whether an integer value (`wide`: 2^63 or more, written in `text`) fits in integer type t
+task int_fits(val: int, wide: bool, text: str, t: Ty) -> bool
+    when wide => give t.pkind == "uint" and t.bits == 64 and fits_u64_text(text)
+    when t.bits == 64 => give t.pkind == "int" or val >= 0
+    when t.pkind == "int" => give val >= -(1 << (t.bits - 1)) and val <= (1 << (t.bits - 1)) - 1
+    give val >= 0 and val <= (1 << t.bits) - 1
+end
+
+task is_int_const(c: Const) -> bool => c.kind == "int"
+
+task is_num_const(c: Const) -> bool => c.kind == "int" or c.kind == "float"
+
+-- a number constant as a float (Python's float() of it)
+task const_float(c: Const) -> float
+    when c.kind == "float" => give c.f
+    when c.wide => give (c.i as float) + 18446744073709551616.0
+    give c.i as float
+end
+
+-- Python's truth value of a constant
+task const_truthy(c: Const) -> bool
+    give match c.kind
+        "str" => c.s != ""
+        "float" => c.f != 0.0
+        default => c.i != 0 or c.wide
+    end
+end
+
+-- Python's `==` between two constants: numbers and bools compare by value
+task const_equal(a: Const, b: Const) -> bool
+    when a.kind == "str" or b.kind == "str" => give a.kind == b.kind and a.s == b.s
+    when a.kind == "float" or b.kind == "float" => give const_float(a) == const_float(b)
+    give a.i == b.i and a.wide == b.wide
+end
+
+-- Python's `<` between two integer constants (`wide` ones are 2^63 or more)
+task int_less(a: Const, b: Const) -> bool
+    when a.wide != b.wide => give b.wide
+    when a.wide => give (a.i ^ I64_MIN) < (b.i ^ I64_MIN)
+    give a.i < b.i
+end
+
+task compare_const(op: str, lt: bool, gt: bool, eq: bool) -> Const
+    r = match op
+        "==" => eq
+        "!=" => not eq
+        "<" => lt
+        ">" => gt
+        "<=" => lt or eq
+        default => gt or eq
+    end
+    give bool_const(r)
+end
+
+task is_compare(op: str) -> bool
+    give op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">="
+end
+
+task add_fits(a: int, b: int) -> bool => (b <= 0 or a <= I64_MAX - b) and (b >= 0 or a >= I64_MIN - b)
+
+task sub_fits(a: int, b: int) -> bool => (b >= 0 or a <= I64_MAX + b) and (b <= 0 or a >= I64_MIN + b)
+
+task mul_fits(a: int, b: int) -> bool
+    when a == 0 or b == 0 => give true
+    when a > 0 and b > 0 => give a <= I64_MAX / b
+    when a > 0 => give b >= I64_MIN / a
+    when b > 0 => give a >= I64_MIN / b
+    give a != I64_MIN and b != I64_MIN and -a <= I64_MAX / -b
+end
+
+-- checker.py's _const_int_binary: what the generated code computes, when that fits in an int
+task const_int_binary(op: str, a: Const, b: Const) -> Const
+    when is_compare(op)
+        eq = a.i == b.i and a.wide == b.wide
+        give compare_const(op, int_less(a, b), int_less(b, a), eq)
+    end
+    when a.wide or b.wide => give NO_CONST
+    x = a.i
+    y = b.i
+    when op == "/" or op == "%"
+        when y == 0 => give NO_CONST
+        when x == I64_MIN and y == -1
+            give when op == "/" => NO_CONST otherwise int_const(0)
+        end
+        give int_const(when op == "/" => x / y otherwise x % y)
+    end
+    when op == "<<" or op == ">>"
+        when y < 0 or y >= 64 => give NO_CONST
+        when op == ">>" => give int_const(x >> y)
+        when x > (I64_MAX >> y) or x < (I64_MIN >> y) => give NO_CONST
+        give int_const(x << y)
+    end
+    when op == "**"
+        when y < 0 => give NO_CONST
+        when x == 0 or x == 1 => give int_const(when y == 0 => 1 otherwise x)
+        when x == -1 => give int_const(when y % 2 == 0 => 1 otherwise -1)
+        when y > 64 => give NO_CONST
+        r = 1
+        loop y times
+            when not mul_fits(r, x) => give NO_CONST
+            r *= x
+        end
+        give int_const(r)
+    end
+    give match op
+        "+" => when add_fits(x, y) => int_const(x + y) otherwise NO_CONST
+        "-" => when sub_fits(x, y) => int_const(x - y) otherwise NO_CONST
+        "*" => when mul_fits(x, y) => int_const(x * y) otherwise NO_CONST
+        "&" => int_const(x & y)
+        "|" => int_const(x | y)
+        "^" => int_const(x ^ y)
+        default => NO_CONST
+    end
+end
+
+task finite(x: float) -> bool => x == x and x - x == 0.0
+
+-- whether a finite float is a whole number
+task whole(x: float) -> bool
+    when x > 9007199254740992.0 or x < -9007199254740992.0 => give true
+    give (x as int) as float == x
+end
+
+task fmod(a: float, b: float) -> float => a % b
+
+-- checker.py's _const_float_binary, with Python's float errors giving no constant
+task const_float_binary(op: str, a: float, b: float) -> Const
+    when is_compare(op) => give compare_const(op, a < b, a > b, a == b)
+    when (op == "/" or op == "%") and b == 0.0 => give NO_CONST
+    when op == "**"
+        when a == 0.0 and b < 0.0 and finite(b) => give NO_CONST
+        when finite(a) and a < 0.0 and finite(b) and not whole(b) => give NO_CONST
+        r = a ** b
+        when finite(a) and finite(b) and not finite(r) and r == r => give NO_CONST
+        give Const("float", f: r)
+    end
+    when op == "%" and not finite(a) and a == a => give NO_CONST
+    give match op
+        "+" => Const("float", f: a + b)
+        "-" => Const("float", f: a - b)
+        "*" => Const("float", f: a * b)
+        "/" => Const("float", f: a / b)
+        "%" => Const("float", f: fmod(a, b))
+        default => NO_CONST
+    end
+end
+
+-- ------------------------------------------------------------------ the checker
+
+object Checker
+    r: CReporter
+    modules: {str: ModuleInfo} = {}
+    module_order: [ModuleInfo] = []
+    lit_tvars: [Ty] = []
+    trail: [Trail] = []
+    fn: FnInst? = empty
+    scope: Scope? = empty
+    module: ModuleInfo = NO_MODULE
+    error_type: Ty? = empty
+    nominals: [Ty] = []
+    target_os: str = "macos"
+    debug: bool = true
+    foreign_libs: [str] = []
+    std_index: {str: str} = {}
+    generic_depth: int = 0
+
+    -- ============================================================ helpers
+    task error(msg: str, span: Loc, help: str = "", notes: [CNote] = [])
+        r.error(msg, span, help: help, notes: notes)
+    end
+
+    task warn(msg: str, span: Loc, help: str = "", code: str = "")
+        r.warning(msg, span, help: help, code: code)
+    end
+
+    task lit_tv(kind: str, span: Loc) -> Ty
+        tv = new_tvar(kind, span)
+        lit_tvars.push(tv)
+        give tv
+    end
+
+    task default_lits()
+        each tv in lit_tvars
+            x = resolve(tv)
+            when x.tag == TK.TVar and x.tvkind != ""
+                x.link = when x.tvkind == "int" => INT otherwise FLOAT
+            end
+        end
+        lit_tvars = []
+    end
+
+    -- defaults the literal type variables inside t (when binding variables)
+    task default_type(t: Ty)
+        x = resolve(t)
+        when x.tag == TK.TVar
+            when x.tvkind != "" => x.link = when x.tvkind == "int" => INT otherwise FLOAT
+            give
+        end
+        each c in children(x)
+            default_type(c)
+        end
+    end
+
+    -- ============================================================ unification
+    task bind(tv: Ty, t: Ty) -> bool
+        when t.tag == TK.TVar
+            when tv.tvkind != "" or t.tvkind != ""
+                newk = when tv.tvkind == "float" or t.tvkind == "float" => "float" otherwise "int"
+                trail.push(Trail(true, t, t.link, t.tvkind))
+                t.tvkind = newk
+            end
+            trail.push(Trail(false, tv, tv.link, tv.tvkind))
+            tv.link = t
+            give true
+        end
+        when tv.tvkind == "int" and not prim_is_numeric(t) => give false
+        when tv.tvkind == "float" and not prim_is_float(t) => give false
+        when occurs(tv, t) => give false
+        trail.push(Trail(false, tv, tv.link, tv.tvkind))
+        tv.link = t
+        give true
+    end
+
+    task occurs(tv: Ty, t: Ty) -> bool
+        x = resolve(t)
+        when x == tv => give true
+        each c in children(x)
+            when occurs(tv, c) => give true
+        end
+        give false
+    end
+
+    task unify_all(xs: [Ty], ys: [Ty]) -> bool
+        loop k from 0 until xs.len
+            when not unify(xs[k], ys[k]) => give false
+        end
+        give true
+    end
+
+    task unify(ta: Ty, tb: Ty) -> bool
+        a = resolve(ta)
+        b = resolve(tb)
+        when a == b => give true
+        when a.tag == TK.Error or b.tag == TK.Error => give true
+        when a.tag == TK.TVar => give bind(a, b)
+        when b.tag == TK.TVar => give bind(b, a)
+        when a.tag != b.tag => give false
+        match a.tag
+            TK.Prim => give a.name == b.name
+            TK.Str => give true
+            TK.Map => give unify(a.kids[0], b.kids[0]) and unify(a.kids[1], b.kids[1])
+            TK.Array => give a.n == b.n and unify(elem(a), elem(b))
+            TK.Vec, TK.Union => give key_of(a) == key_of(b)
+            TK.Tuple => give a.kids.len == b.kids.len and unify_all(a.kids, b.kids)
+            TK.Func => give a.n == b.n and unify_all(fn_params(a), fn_params(b)) and
+                unify(fn_ret(a), fn_ret(b))
+            TK.Nominal => give info_of(a) == info_of(b) and a.kids.len == b.kids.len and
+                unify_all(a.kids, b.kids)
+            TK.List, TK.Set, TK.Range, TK.View, TK.Opt, TK.Future, TK.Chan, TK.Gen, TK.Weak, TK.Ptr =>
+                give unify(elem(a), elem(b))
+            end
+            default => give false
+        end
+        give false
+    end
+
+    task undo_to(mark: int)
+        loop while trail.len > mark
+            t = trail.pop()
+            when t.is_kind
+                t.tv.tvkind = t.old_kind
+            otherwise
+                t.tv.link = t.old_link
+            end
+        end
+    end
+
+    task try_unify(a: Ty, b: Ty) -> bool
+        mark = trail.len
+        when unify(a, b) => give true
+        undo_to(mark)
+        give false
+    end
+
+    task widens(s: Ty, d: Ty) -> bool
+        when s.pkind == "int" and d.pkind == "int" => give d.bits >= s.bits
+        when s.pkind == "uint" and d.pkind == "uint" => give d.bits >= s.bits
+        when s.pkind == "uint" and d.pkind == "int" => give d.bits > s.bits
+        when (s.pkind == "int" or s.pkind == "uint") and d.pkind == "float" => give true
+        when s.pkind == "float" and d.pkind == "float" => give d.bits >= s.bits
+        give false
+    end
+
+    -- ============================================================ modules
+    task lookup_symbol(name: str, mod: ModuleInfo) -> Sym?
+        own = mod.symbols.get(name)
+        when own != empty => give own
+        found: Sym? = empty
+        each m in mod.imports
+            s = m.symbols.get(name)
+            when s is empty or name.startsWith("_") or s.kind == "module" => skip
+            when found is empty
+                found = s
+                skip
+            end
+            f = found
+            when f != s and f.kind == "tasks" and s.kind == "tasks"
+                merged = Sym("tasks", name)
+                merged.decls = f.decls.copy()
+                each d in s.decls
+                    when not has_node(f.decls, d) => merged.decls.push(d)
+                end
+                found = merged
+            end
+        end
+        give found
+    end
+
+    task collect(mod: ModuleInfo)
+        module = mod
+        mod.top = []
+        each s in mod.body
+            collect_stmt(mod, s)
+        end
+    end
+
+    task define(mod: ModuleInfo, name: str, sym: Sym, span: Loc)
+        old = mod.symbols.get(name)
+        when old != empty
+            when old.kind == "tasks" and sym.kind == "tasks" => give
+            error("`$name` is already defined in this module", span)
+            give
+        end
+        mod.set_symbol(name, sym)
+    end
+
+    task collect_stmt(mod: ModuleInfo, s: CNode)
+        match s.kind
+            "FuncDecl" =>
+                s.module = mod
+                when skip_by_attr(attrs_of(s)) => give
+                os = mod.symbols.get(s.text)
+                when os is empty or os.kind != "tasks"
+                    fresh = Sym("tasks", s.text)
+                    define(mod, s.text, fresh, s.span2)
+                    fresh.decls.push(s)
+                    give
+                end
+                os.decls.push(s)
+            end
+            "ForeignBlock" =>
+                when skip_by_attr(attrs_of(s)) => give
+                lib = s.kids[0].text
+                when lib != "" and not foreign_libs.contains(lib) => foreign_libs.push(lib)
+                each f in s.kids[1].kids
+                    f.kids[5] = CNode("text", NO_LOC, text: lib)
+                    collect_stmt(mod, f)
+                end
+            end
+            "TypeDecl", "EnumDecl" =>
+                s.module = mod
+                when skip_by_attr(attrs_of(s)) => give
+                is_type = s.kind == "TypeDecl"
+                name = when is_type => s.text2 otherwise s.text
+                info = new_info(when is_type => s.text otherwise "enum", name, s, mod)
+                each m in s.kids[3].kids
+                    m.module = mod
+                    m.owner_decl = s
+                    info.add_method(m)
+                end
+                when is_type
+                    each tp in s.kids[0].kids
+                        info.type_params.push(tp.text)
+                    end
+                    each a in attrs_of(s)
+                        info.attrs[a.text] = a
+                    end
+                end
+                define(mod, name, Sym("type", name, info: info), s.span2)
+            end
+            "AliasDecl" =>
+                s.module = mod
+                define(mod, s.text, Sym("alias", s.text, alias_decl: s, alias_module: mod), s.span)
+            end
+            "UseDecl" => give
+            default => mod.top.push(s)
+        end
+    end
+
+    task skip_by_attr(attrs: [CNode]) -> bool
+        each a in attrs
+            when a.text != "on" => skip
+            found = false
+            each x in a.kids[0].kids
+                when x.kind == "StrLit" and x.text == target_os => found = true
+            end
+            when not found => give true
+        end
+        give false
+    end
+
+    task link_classes()
+        each mod in module_order
+            each name in mod.names
+                sym = mod.symbols[name]
+                info = sym.info
+                when info is empty or info.kind != "object" or info.module != mod => skip
+                bases = info.decl.kids[1].kids
+                when bases.len == 0 or bases[0].kind != "TName" => skip
+                b = bases[0]
+                bm = mod
+                when not is_no(b.kids[1]) => bm = modules.get(b.kids[1].text) ?? mod
+                bs = lookup_symbol(b.text, bm)
+                when bs is empty => skip
+                bi = bs.info
+                when bi != empty and bi.kind == "object"
+                    info.base_info = bi
+                    bi.subs.push(info)
+                end
+            end
+        end
+    end
+
+    -- ============================================================ type resolution
+    -- if `name` is in a standard-library module that is not imported, say so
+    task std_hint(name: str) -> str
+        mod = std_index.get(name)
+        when mod is empty or mod == module.name => give ""
+        each m in module.imports
+            when m.name == mod => give ""
+        end
+        give "`$name` is in the `$mod` module; add `use $mod` at the top of the file"
+    end
+
+    -- the type parameters visible in the task being checked (lambdas see their parents')
+    task cur_subst() -> {str: Ty}
+        out: {str: Ty} = {}
+        chain: [FnInst] = []
+        f = fn
+        loop while true
+            when f is empty => stop
+            chain.push(f)
+            f = f.enclosing
+        end
+        k = chain.len - 1
+        loop while k >= 0
+            c = chain[k]
+            o = c.of_type
+            when o != empty
+                each name in o.subst_names
+                    out[name] = o.subst[name]
+                end
+            end
+            each name in c.subst_names
+                when not name.startsWith("$") => out[name] = c.subst[name]
+            end
+            k -= 1
+        end
+        give out
+    end
+
+    task resolve_type(te: CNode) -> Ty => resolve_in(te, {}, NO_MODULE)
+
+    task resolve_in(te: CNode, subst0: {str: Ty}, mod0: ModuleInfo) -> Ty
+        mod = when mod0 == NO_MODULE => module otherwise mod0
+        subst = subst0
+        when subst.len == 0
+            subst = when fn != empty => cur_subst() otherwise {}
+        end
+        when is_no(te) => give ERR
+        match te.kind
+            "TName" => give resolve_name(te, subst, mod)
+            "TList" => give list_of(resolve_in(te.kids[0], subst, mod))
+            "TArray" =>
+                n = const_eval(te.kids[1])
+                size = 0
+                when n.kind == "int" and not n.wide and n.i >= 0
+                    size = n.i
+                otherwise
+                    error("array size must be a non-negative constant integer", te.kids[1].span)
+                end
+                give array_of(resolve_in(te.kids[0], subst, mod), size)
+            end
+            "TMap" =>
+                k = resolve_in(te.kids[0], subst, mod)
+                check_hashable(k, te.kids[0].span)
+                give map_of(k, resolve_in(te.kids[1], subst, mod))
+            end
+            "TSet" =>
+                k = resolve_in(te.kids[0], subst, mod)
+                check_hashable(k, te.kids[0].span)
+                give one(TK.Set, k)
+            end
+            "TTuple" =>
+                ts: [Ty] = []
+                each x in te.kids[0].kids
+                    ts.push(resolve_in(x, subst, mod))
+                end
+                give tuple_of(ts)
+            end
+            "TOptional" =>
+                inner = resolve_in(te.kids[0], subst, mod)
+                when resolve(inner).tag == TK.Opt => give inner
+                give opt_of(inner)
+            end
+            "TPtr" => give ptr_of(resolve_in(te.kids[0], subst, mod))
+            "TFunc" =>
+                ps: [Ty] = []
+                each x in te.kids[0].kids
+                    ps.push(resolve_in(x, subst, mod))
+                end
+                ret = VOID
+                when not is_no(te.kids[1]) => ret = resolve_in(te.kids[1], subst, mod)
+                give func_of(ps, ret)
+            end
+            "TUnion" =>
+                opts: [Ty] = []
+                each x in te.kids[0].kids
+                    t = resolve_in(x, subst, mod)
+                    when not contains_type(opts, t) => opts.push(t)
+                end
+                when opts.len == 1 => give opts[0]
+                give union_of(opts)
+            end
+            default =>
+                error("unsupported type syntax", te.span)
+                give ERR
+            end
+        end
+    end
+
+    task resolve_name(te: CNode, subst: {str: Ty}, mod: ModuleInfo) -> Ty
+        name = te.text
+        args = te.kids[0].kids
+        sym: Sym? = empty
+        when is_no(te.kids[1])
+            when args.len == 0
+                s = subst.get(name)
+                when s != empty => give s
+                p = PRIM_NAMES.get(name)
+                when p != empty => give p
+                vt = vec_type(name)
+                when vt != empty => give vt
+            end
+            when vec_name_too_wide(name)
+                error("`$name` is wider than 128 bits, the widest vector Soarer has", te.span,
+                      help: "vectors are at most 128 bits (f32x4, f64x2, i32x4, u8x16 ...); " +
+                            "use two of them for wider data")
+                give ERR
+            end
+            when name == "str" => give STR
+            tag = match name
+                "view" => TK.View
+                "Future" => TK.Future
+                "Channel" => TK.Chan
+                "Generator" => TK.Gen
+                "Weak" => TK.Weak
+                default => TK.Error
+            end
+            when tag != TK.Error
+                when args.len != 1
+                    error("`$name` takes one type argument, e.g. `$name<int>`", te.span)
+                    give ERR
+                end
+                inner = resolve_in(args[0], subst, mod)
+                when tag == TK.Weak
+                    ri = resolve(inner)
+                    when not is_object(ri) and ri.tag != TK.Error and ri.tag != TK.TVar
+                        error("`Weak` refers to objects; `${tstr(ri)}` is not an object type", args[0].span,
+                              help: "shapes, numbers and other values are copied, " +
+                                    "so they need no weak reference")
+                        give ERR
+                    end
+                end
+                give one(tag, inner)
+            end
+            when name == "rawptr" => give ptr_of(VOID)
+            sym = lookup_symbol(name, mod)
+        otherwise
+            mname = te.kids[1].text
+            m = lookup_symbol(mname, mod)
+            when m is empty or m.kind != "module"
+                error("unknown module `$mname`", te.span)
+                give ERR
+            end
+            target = m.target
+            when target != empty => sym = target.symbols.get(name)
+        end
+        when sym != empty
+            info = sym.info
+            when info != empty
+                targs: [Ty] = []
+                each a in args
+                    targs.push(resolve_in(a, subst, mod))
+                end
+                when targs.len != info.type_params.len
+                    when info.type_params.len > 0 and targs.len == 0
+                        tps = join(info.type_params, ", ")
+                        error("`${info.name}` needs type arguments: `${info.name}<$tps>`",
+                              te.span)
+                    otherwise
+                        error("`${info.name}` takes ${info.type_params.len} type argument(s) " +
+                              "but ${targs.len} were given",
+                              te.span)
+                    end
+                    give ERR
+                end
+                give nominal(info, targs)
+            end
+            when sym.kind == "alias"
+                d = sym.alias_decl
+                targs: [Ty] = []
+                each a in args
+                    targs.push(resolve_in(a, subst, mod))
+                end
+                sub2: {str: Ty} = {}
+                tps = d.kids[0].kids
+                loop k from 0 until min(tps.len, targs.len)
+                    sub2[tps[k].text] = targs[k]
+                end
+                give resolve_in(d.kids[1], sub2, sym.alias_module ?? mod)
+            end
+        end
+        when BUILTIN_TRAITS.contains(name)
+            error("`$name` is a constraint and can only be used to bound type parameters", te.span,
+                  help: "write `task f<T: $name>(x: T)`")
+            give ERR
+        end
+        cands = PRIM_ORDER.copy()
+        cands.push("str")
+        add_type_names(mod, cands)
+        each m in mod.imports
+            add_type_names(m, cands)
+        end
+        sugg = did_you_mean(name, cands)
+        hint = type_hint(name)
+        when hint == "" => hint = sugg
+        help = when hint != "" => "did you mean `$hint`?" otherwise ""
+        std = std_hint(name)
+        when std != "" => help = std
+        error("unknown type `$name`", te.span, help: help)
+        give ERR
+    end
+
+    task add_type_names(m: ModuleInfo, out: [str])
+        each k in m.names
+            s = m.symbols[k]
+            when s.kind == "type" or s.kind == "alias" => out.push(k)
+        end
+    end
+
+    task check_hashable(t0: Ty, span: Loc)
+        t = resolve(t0)
+        when (t.tag == TK.Prim and t != VOID) or t.tag == TK.Str => give
+        when is_enum(t) and not info_of(t).has_payload => give
+        when t.tag == TK.TVar or t.tag == TK.Error => give
+        error("`${tstr(t)}` cannot be used as a map key or set element", span,
+              help: "keys must be integers, floats, chars, bools, strings or plain enumerations")
+    end
+
+    task nominal(info: TypeInfo, args: [Ty]) -> Ty
+        generic = false
+        each a in args
+            when has_tvars(a) => generic = true
+        end
+        key = ""
+        when not generic
+            key = kids_key(args)
+            old = info.instances.get(key)
+            when old != empty => give old
+        end
+        nt = Ty(TK.Nominal, kids: args, info: info)
+        when not generic
+            info.instances[key] = nt
+            nominals.push(nt)
+        end
+        give nt
+    end
+
+    -- Fills in what a nominal type's declaration says. Only `choices` so far.
+    task ensure_fields(nt: Ty)
+        when nt.resolved => give
+        nt.resolved = true
+        info = info_of(nt)
+        loop k from 0 until min(info.type_params.len, nt.kids.len)
+            name = info.type_params[k]
+            when not nt.subst.has(name) => nt.subst_names.push(name)
+            nt.subst[name] = nt.kids[k]
+        end
+        nt.fields = []
+        nt.has_fields = true
+        when info.kind == "enum"
+            ensure_enum(nt)
+            give
+        end
+        fail "internal: fields of `${info.name}` are not supported yet"
+    end
+
+    task inherits_info(a0: TypeInfo, b: TypeInfo) -> bool
+        a: TypeInfo? = a0
+        loop while true
+            when a is empty => give false
+            when a == b => give true
+            a = a.base_info
+        end
+        give false
+    end
+
+    task ensure_enum(nt: Ty)
+        info = info_of(nt)
+        decl = info.decl
+        when info.enum_done
+            nt.variant_fields = info.variant_fields
+            nt.variant_has_fields = info.variant_has_fields
+            give
+        end
+        info.enum_done = true
+        base = decl.kids[1]
+        when not is_no(base)
+            bt = resolve_in(base, {}, info.module)
+            when prim_is_int(bt)
+                info.base_int = bt
+            otherwise
+                error("the underlying type of a `choices` must be an integer type", base.span)
+            end
+        end
+        nxt = 0
+        nxt_wide = false
+        nxt_text = ""
+        seen: {str: bool} = {}
+        info.variants = []
+        info.variant_fields = []
+        info.variant_has_fields = []
+        each v in decl.kids[0].kids
+            when seen.has(v.text) => error("choice `${v.text}` is defined twice", v.span)
+            val = nxt
+            wide = nxt_wide
+            text = nxt_text
+            when not is_no(v.kids[0])
+                c = const_eval(v.kids[0])
+                when c.kind == "int"
+                    val = c.i
+                    wide = c.wide
+                    text = c.text
+                otherwise
+                    error("choice values must be constant integers", v.kids[0].span)
+                end
+            end
+            when not int_fits(val, wide, text, info.base_int)
+                lo, hi = int_range_text(info.base_int)
+                shown = when wide => text otherwise "$val"
+                at = when is_no(v.kids[0]) => v.span otherwise v.kids[0].span
+                base_name = tstr(info.base_int)
+                error("choice `${v.text}` has the value $shown, which does not fit in `$base_name` " +
+                      "(range $lo to $hi)", at)
+            end
+            seen[v.text] = true
+            when wide
+                nxt_text = dec_inc(text)
+                nxt = when fits_u64_text(nxt_text) => minus_2_63(nxt_text) + I64_MIN otherwise 0
+                nxt_wide = true
+            otherwise when val == I64_MAX
+                nxt = I64_MIN
+                nxt_wide = true
+                nxt_text = "9223372036854775808"
+            otherwise
+                nxt = val + 1
+                nxt_wide = false
+                nxt_text = ""
+            end
+            fields: [Field] = []
+            has = not is_no(v.kids[1])
+            when has
+                info.has_payload = true
+                each p in v.kids[1].kids
+                    when is_no(p.kids[0])
+                        error("payload field `${p.text}` needs a type", p.span)
+                        fields.push(Field(p.text, ERR, NO_NODE))
+                    otherwise
+                        fields.push(Field(p.text, resolve_in(p.kids[0], {}, info.module), NO_NODE))
+                    end
+                end
+            end
+            info.variants.push(VariantInfo(v.text, val, has, fields, wide: wide, text: text))
+            info.variant_fields.push(fields)
+            info.variant_has_fields.push(has)
+        end
+        nt.variant_fields = info.variant_fields
+        nt.variant_has_fields = info.variant_has_fields
+    end
+
+    -- ============================================================ constants
+    task const_eval(e: CNode) -> Const
+        match e.kind
+            "IntLit" => give int_literal_const(e)
+            "FloatLit" => give Const("float", f: e.real)
+            "BoolLit" => give bool_const(e.flag)
+            "StrLit", "CharLit" => give Const("str", s: e.text)
+            "Name" =>
+                sc = scope
+                when sc != empty
+                    v = sc.lookup(e.text)
+                    when v != empty and v.const_value.kind != "none" => give v.const_value
+                end
+                give NO_CONST
+            end
+            "Unary" => give const_unary(e.text, const_eval(e.kids[0]))
+            "Binary" =>
+                a = const_eval(e.kids[0])
+                b = const_eval(e.kids[1])
+                when a.kind == "none" or b.kind == "none" => give NO_CONST
+                give const_binary(e.text, a, b)
+            end
+            default => give NO_CONST
+        end
+    end
+
+    task const_unary(op: str, v: Const) -> Const
+        when op == "-" and v.kind == "int"
+            when v.wide => give when v.i == I64_MIN => int_const(I64_MIN) otherwise NO_CONST
+            when v.i == I64_MIN => give NO_CONST
+            give int_const(-v.i)
+        end
+        when op == "-" and v.kind == "float" => give Const("float", f: -v.f)
+        when op == "not" and v.kind == "bool" => give bool_const(v.i == 0)
+        when op == "~" and v.kind == "int" and not v.wide => give int_const(~v.i)
+        give NO_CONST
+    end
+
+    task const_binary(op: str, a: Const, b: Const) -> Const
+        when a.kind == "bool" or b.kind == "bool"
+            give match op
+                "and" => when const_truthy(a) => b otherwise a
+                "or" => when const_truthy(a) => a otherwise b
+                "==" => bool_const(const_equal(a, b))
+                "!=" => bool_const(not const_equal(a, b))
+                default => NO_CONST
+            end
+        end
+        when a.kind == "str" and b.kind == "str"
+            give match op
+                "+" => Const("str", s: a.s + b.s)
+                "==" => bool_const(a.s == b.s)
+                "!=" => bool_const(a.s != b.s)
+                default => NO_CONST
+            end
+        end
+        when a.kind == "str" or b.kind == "str" => give NO_CONST
+        when a.kind == "int" and b.kind == "int" => give const_int_binary(op, a, b)
+        give const_float_binary(op, const_float(a), const_float(b))
+    end
+end
+
+task has_node(ns: [CNode], n: CNode) -> bool
+    each x in ns
+        when x == n => give true
+    end
+    give false
+end

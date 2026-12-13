@@ -58,23 +58,29 @@ end
 object Store<T>
     items: [T] = []
     ids: [int] = []       -- entity index for each item
+    gens: [int] = []      -- entity generation for each item: stale handles never match
     _sparse: [int] = []   -- entity index -> position in items, or -1
 
     task has(e: Entity) -> bool
-        give e.index < _sparse.len and _sparse[e.index] >= 0
+        give e.index < _sparse.len and _sparse[e.index] >= 0 and gens[_sparse[e.index]] == e.gen
     end
 
     task add(e: Entity, item: T)
         loop while _sparse.len <= e.index
             _sparse.push(-1)
         end
-        when _sparse[e.index] >= 0
-            items[_sparse[e.index]] = item
+        i = _sparse[e.index]
+        when i >= 0
+            -- same entity: replace; a component left behind by a despawned entity with
+            -- this index is taken over by the new one
+            items[i] = item
+            gens[i] = e.gen
             give
         end
         _sparse[e.index] = items.len
         items.push(item)
         ids.push(e.index)
+        gens.push(e.gen)
     end
 
     task get(e: Entity) -> T?
@@ -101,10 +107,12 @@ object Store<T>
         when i != last
             items[i] = items[last]
             ids[i] = ids[last]
+            gens[i] = gens[last]
             _sparse[ids[i]] = i
         end
         items.pop()
         ids.pop()
+        gens.pop()
         _sparse[e.index] = -1
     end
 

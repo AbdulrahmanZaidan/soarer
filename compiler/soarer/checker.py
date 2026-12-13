@@ -956,6 +956,7 @@ class Checker:
                             if not d.type_params and all(p.type is not None for p in d.params):
                                 self.instantiate(d, dict(nt.subst), nt)
         self.lint_cycles(order)
+        self.check_default_recursion(order)
         # vtables: make sure every class has implementations for virtual slots
         self.finish_vtables()
         self.compute_may_fail()
@@ -1178,6 +1179,63 @@ class Checker:
 
     STD_MODULES_NO_LINT = ()
 
+    def check_default_recursion(self, order):
+        """A field default that builds its own type (directly or through other defaults)
+        would build objects endlessly: `object Node ... boss = Node("x")`."""
+        def ctor_calls(node, out):
+            if isinstance(node, list):
+                for x in node:
+                    ctor_calls(x, out)
+                return out
+            if not hasattr(node, "__dataclass_fields__"):
+                return out
+            if isinstance(node, A.Lambda):
+                return out  # runs later, if at all
+            if isinstance(node, A.Call) and getattr(node, "ckind", None) == "ctor":
+                out.append(node)
+            for name in node.__dataclass_fields__:
+                if name != "span":
+                    v = getattr(node, name, None)
+                    if isinstance(v, (list, tuple)) or hasattr(v, "__dataclass_fields__"):
+                        ctor_calls(list(v) if isinstance(v, tuple) else v, out)
+            return out
+
+        def given(call):
+            if getattr(call, "init", None) is not None:
+                return set()
+            return {i for i, v in enumerate(getattr(call, "field_vals", None) or []) if v is not None}
+
+        def visit(nt, gv, stack, depth):
+            if depth > 50:
+                return None
+            self.ensure_fields(nt)
+            for i, f in enumerate(nt.fields):
+                if i in gv or f[2] is None:
+                    continue
+                for c in ctor_calls(f[2], []):
+                    ct = resolve(getattr(c, "ty", None))
+                    if not isinstance(ct, NominalT) or ct.info.kind not in ("object", "shape"):
+                        continue
+                    if ct.info in stack:
+                        return f, c
+                    r = visit(ct, given(c), stack | {ct.info}, depth + 1)
+                    if r:
+                        return r
+            return None
+
+        for m in order:
+            for sym in list(m.symbols.values()):
+                if not (isinstance(sym, TypeInfo) and sym.module is m and sym.kind in ("object", "shape")
+                        and not sym.type_params):
+                    continue
+                r = visit(self.nominal(sym, []), set(), {sym}, 0)
+                if r:
+                    f, c = r
+                    self.error(f"the default value of field `{f[0]}` builds another `{resolve(c.ty)}`, whose "
+                               f"defaults build another, endlessly", c.span,
+                               help="give the field no default and set it after construction, or make it "
+                                    f"optional (`{f[0]}: {resolve(f[1])}? = empty`)")
+
     def lint_unused(self, fi):
         for v in fi.locals:
             if not v.used and not v.name.startswith("_") and v.kind == "local" and v.span is not None:
@@ -1331,6 +1389,15 @@ class Checker:
         e = s.expr
         if isinstance(e, A.Lambda):
             self.warn("this lambda is never used", e.span, code="unused")
+        if isinstance(e, (A.EmptyLit, A.ListLit, A.MapLit)) or (
+                isinstance(e, A.Binary) and e.op == "??"):
+            self.check_expr(e)
+            self.default_type(e.ty)
+            if has_tvars(e.ty):
+                self.error("this expression has no effect and its type cannot be inferred", e.span)
+                return
+            self.warn("the result of this expression is not used", e.span, code="unused")
+            return
         self.check_expr(e)
         if isinstance(e, (A.Binary, A.Name, A.IntLit, A.StrLit, A.FloatLit, A.Member)) and \
                 not isinstance(resolve(e.ty), ErrorT):
@@ -1516,6 +1583,12 @@ class Checker:
             s.var = v
             return
         # member / index / deref targets
+        if s.value is None or s.annot is not None:
+            self.error("only a new variable can have a type annotation", t.span,
+                       help="write `name: Type = value`, or assign without the type")
+            if s.value is not None:
+                self.check_expr(s.value)
+            return
         ty = self.check_lvalue(t)
         self.check_expr(s.value, ty)
         s.value = self.coerce(s.value, ty)
@@ -1547,7 +1620,8 @@ class Checker:
         t = s.target
         ty = self.check_lvalue(t)
         if isinstance(t, A.Name):
-            v = t.ref[1] if t.ref[0] == "var" else None
+            ref = getattr(t, "ref", None)
+            v = ref[1] if ref is not None and ref[0] == "var" else None
             if v is not None:
                 if not v.mutable:
                     self.error(f"cannot modify `{t.name}` because it is `fixed`", t.span)

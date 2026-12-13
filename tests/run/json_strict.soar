@@ -1,0 +1,26 @@
+-- JSON edge cases found by tests/fuzz/fuzz_json.py
+use json
+
+task check(text: str)
+    attempt
+        show to_json(parse_json(text))
+    recover e
+        show "error: ${e.message}"
+    end
+end
+
+check("\"\\ud83d\\ude00 \\u00e9\"")          -- surrogate pair -> one character
+check("\"\\ud800\"")                         -- lone surrogate
+check("\"a\\u0001b\\u001f\"")                -- control characters are escaped on output
+check("\"tab\\tff\\fbs\\b\"")
+check("\"\\0\"")                             -- invalid escape
+check("\"raw" + str(1 as char) + "\"")       -- raw control character
+check("01")
+check("1.")
+check("-")
+check("1e5")
+check("-0")
+check("[9007199254740992, 0.5, -2.25e-3]")
+check("1e400")                               -- no JSON form for infinity: null
+check("[1,]")
+check("[".repeat(600))

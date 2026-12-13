@@ -114,11 +114,21 @@ static void leak_type_name(soar_drop_fn d, char *out, size_t n) {
     size_t L = strlen(out);
     if (L > 5 && strcmp(out + L - 5, "_drop") == 0) out[L - 5] = 0;
 }
+static void (*g_globals_drop)(void);
+void soar_set_globals_drop(void (*fn)(void)) { g_globals_drop = fn; }
+
 static void leak_report(void) {
     fflush(stdout);
+    /* release top-level variables first, so only real leaks remain */
+    if (g_globals_drop) {
+        void (*f)(void) = g_globals_drop;
+        g_globals_drop = NULL;
+        f();
+        fflush(stdout);
+    }
     int64_t live = 0;
     for (int64_t i = 0; i < leak_cap; i++) if (leak_set[i] && leak_set[i] != LEAK_TOMB) live++;
-    fprintf(stderr, "soarer leakcheck: %lld reference-counted object(s) still alive at exit\n", (long long)live);
+    fprintf(stderr, "soarer leakcheck: %lld reference-counted object(s) still alive at exit (top-level variables released first)\n", (long long)live);
     if (!live) return;
     /* tally by drop function (one per type) */
     enum { MAXT = 64 };
@@ -139,9 +149,9 @@ static void leak_report(void) {
         leak_type_name(kinds[k], name, sizeof name);
         fprintf(stderr, "  %6lld  %s\n", (long long)counts[k], name);
     }
-    fprintf(stderr, "  (values held by top-level variables are still alive at exit; other objects that\n"
-                    "   outlive the program are usually in a reference cycle: make the back reference a\n"
-                    "   `Weak<T>`, or clear it before dropping)\n");
+    fprintf(stderr, "  (objects that outlive the program are usually in a reference cycle: make the back\n"
+                    "   reference a `Weak<T>`, or clear it before dropping. Objects still used by a\n"
+                    "   running thread are counted too.)\n");
 }
 
 void *soar_alloc(int64_t size, soar_drop_fn drop) {
@@ -712,16 +722,40 @@ SoarStr *soar_str_repeat(SoarStr *s, int64_t n) {
     return r;
 }
 
+/* length in bytes of the UTF-8 sequence starting with byte c (1 for stray continuation bytes) */
+static inline int utf8_seq_len(unsigned char c) {
+    if (c < 0x80) return 1;
+    if ((c >> 5) == 6) return 2;
+    if ((c >> 4) == 14) return 3;
+    if ((c >> 3) == 30) return 4;
+    return 1;
+}
+
+static int64_t utf8_count(const char *d, int64_t n) {
+    int64_t count = 0;
+    for (int64_t i = 0; i < n; i++) count += ((unsigned char)d[i] & 0xC0) != 0x80;
+    return count;
+}
+
+/* reverses characters (code points), so UTF-8 text stays valid */
 SoarStr *soar_str_reverse(SoarStr *s) {
     SoarStr *r = str_alloc(s->len);
-    for (int64_t i = 0; i < s->len; i++) r->data[i] = s->data[s->len - 1 - i];
+    int64_t i = 0;
+    while (i < s->len) {
+        int n = utf8_seq_len((unsigned char)s->data[i]);
+        if (i + n > s->len) n = (int)(s->len - i);
+        memcpy(r->data + s->len - i - n, s->data + i, (size_t)n);
+        i += n;
+    }
     return r;
 }
 
+/* pads to a width counted in characters (code points) */
 static SoarStr *pad_impl(SoarStr *s, int64_t w, int left) {
-    if (s->len >= w) return soar_str_new(s->data, s->len);
-    SoarStr *r = str_alloc(w);
-    int64_t pad = w - s->len;
+    int64_t chars = utf8_count(s->data, s->len);
+    if (chars >= w) return soar_str_new(s->data, s->len);
+    int64_t pad = w - chars;
+    SoarStr *r = str_alloc(s->len + pad);
     if (left) { memset(r->data, ' ', (size_t)pad); memcpy(r->data + pad, s->data, (size_t)s->len); }
     else { memcpy(r->data, s->data, (size_t)s->len); memset(r->data + s->len, ' ', (size_t)pad); }
     return r;

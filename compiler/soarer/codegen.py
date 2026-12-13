@@ -92,6 +92,7 @@ class CodeGen:
         self.di_files = {}
         self.di_locs = {}
         self.di_types = {}
+        self.global_vars = {}
         self.di_cu = None
         self.di_sub_type = None
         self.globals = []
@@ -765,6 +766,7 @@ class CodeGen:
         if n is None:
             n = "@" + qname(f"g.{v.module.name}.{v.name}#{v.id}")
             self.global_names[v.id] = n
+            self.global_vars[v.id] = v
             lt = self.lt(v.ty)
             dbg = ""
             if self.opts.get("dwarf") and v.span is not None:
@@ -832,6 +834,8 @@ class CodeGen:
         self.gen_itables()
         if self.opts.get("freestanding"):
             self.gen_freestanding_panics()
+        else:
+            self.gen_globals_drop()
         ch.compute_may_fail()
         target = self.opts.get("triple")
         head = ["; Soarer generated module", f'source_filename = "{self.opts.get("source", "main.soar")}"']
@@ -871,12 +875,30 @@ class CodeGen:
             self.ret(f"ret ptr {v}")
             self.finish_helper("define ptr @soar_error_text(ptr %e)")
 
+    def gen_globals_drop(self):
+        """@soar.globals.drop releases every top-level variable. The runtime calls it only
+        under SOARER_LEAKCHECK, just before the leak report, so values held by top-level
+        variables are not reported as leaks (normal exits skip this work)."""
+        with self.new_fn(None, "void"):
+            for vid in reversed(list(self.global_names)):
+                v = self.global_vars.get(vid)
+                if v is None or not self.needs_drop(v.ty):
+                    continue
+                n = self.global_names[vid]
+                lt = self.lt(v.ty)
+                old = self.load(lt, n)
+                self.store(lt, self.zero(v.ty), n)
+                self.release(v.ty, old)
+            self.ret("ret void")
+            self.finish_helper("define void @soar.globals.drop()")
+
     def gen_main(self):
         ch = self.checker
         with self.new_fn(ch.main_fn, "i32"):
             f = self.f
             f.fi = ch.main_fn
             self.rt("soar_init", "void", ["i32", "ptr"], ["%argc", "%argv"])
+            self.rt("soar_set_globals_drop", "void", ["ptr"], ["@soar.globals.drop"])
             for ifn in ch.init_fns:
                 self.call("void", self.init_name(ifn), [])
                 self.err_check(force=True)
@@ -1401,7 +1423,10 @@ class CodeGen:
             self.cleanup_scope(sc, preserve_error)
 
     # ================================================================ errors
-    def err_check(self, force=False):
+    def err_check(self, force=False, drop=None):
+        """Branch to the error path when the last call failed. `drop` = (type, value): a
+        result the failed call still returned (runtime functions return a placeholder),
+        released on the error path."""
         f = self.f
         if f.no_err_checks and not force:
             return
@@ -1412,6 +1437,8 @@ class CodeGen:
         self.emit(f"br i1 {c}, label %{bad}, label %{ok}, !prof !{self.weights()}")
         f.term = True
         self.block(bad)
+        if drop is not None and drop[1] is not None:
+            self.release(drop[0], drop[1])
         self.error_exit()
         self.block(ok)
 
@@ -3435,7 +3462,7 @@ class CodeGen:
                 r = self.tmp()
                 self.emit(f"{r} = call {ret_lt} {callee}({a})")
             if self.may_fail(fi):
-                self.err_check()
+                self.err_check(drop=(fi.ret, r) if r is not None and self.needs_drop(fi.ret) else None)
             return r
         args = []
         offset = 0
@@ -4183,6 +4210,11 @@ class CodeGen:
             return self.insert(lt, a, self.lt(d.inner), v, 1)
         if kind in ("upcast", "ptrcast"):
             return v
+        if kind == "weak":
+            # v is owned: make the weak reference, then give up the strong one
+            w = self.rt("soar_weak_make", "ptr", ["ptr"], [v])
+            self.release(s, v)
+            return w
         if kind == "trait":
             return self.to_trait(v, s, d)
         if kind == "cstr":

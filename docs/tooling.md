@@ -59,6 +59,28 @@ exits with status 0, unless it says otherwise:
 
 Use `assert(condition, "message")` inside tests.
 
+### Fuzzing and stress tests
+
+`tests/fuzz/run_fuzz.sh` runs every fuzzer for about a minute; add `--long` for ten times
+more, or `--seed N` for different inputs. The tool tests run a short pass. The fuzzers:
+
+| Fuzzer | What it checks |
+|---|---|
+| `fuzz_frontend.py` | Mutated programs (tokens and lines changed) must compile or give ordinary errors: no compiler crash, no hang, and clang accepts the generated IR |
+| `fuzz_arith.py` | Random integer and float expressions, debug and release builds, against a Python model of Soarer's arithmetic |
+| `fuzz_strings.py` | String methods on random ASCII and UTF-8 text, against a Python model |
+| `fuzz_json.py` | Random and mutated JSON documents against Python's `json` module: valid input round-trips, invalid input is rejected |
+| `stress.py` | ECS churn against a Python model; object trees with weak back references; threads, channels, atomics and locks; pool and arena allocators; nested generators. Exact results in debug and release, no leaks at exit |
+
+Bugs these found, all fixed with regression tests:
+- compiler crashes on some invalid programs
+- a field default that built its own type endlessly
+- explicit `as Weak<T>` casts
+- invalid JSON output and over-permissive JSON parsing
+- byte-wise `reverse` and padding of UTF-8 text
+- stale ECS handles reading other entities' components
+- a string leaked when a runtime call failed
+
 ## Formatting and linting
 
 - `soarer format [paths]` re-indents with 4 spaces per block, normalises blank lines and

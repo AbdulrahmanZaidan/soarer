@@ -1,0 +1,9 @@
+-- character-aware string operations (found by tests/fuzz/fuzz_strings.py)
+s = "héllo, wörld 😀"
+show s.len, s.charCount()
+show s.reverse()
+show "[" + "é".padLeft(3) + "]", "[" + "€".padRight(3) + "]", "[" + "abc".padLeft(2) + "]"
+show "😀a".reverse().bytes().len, "😀a".reverse() == "a😀"
+-- edge cases with defined results
+show "aaa".replace("", "-"), "abc".split(""), "".split(","), "abc".find(""), "x".repeat(0) == ""
+show "ÉÀ abc".upper(), "ÉÀ ABC".lower()

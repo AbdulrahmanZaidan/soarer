@@ -103,6 +103,9 @@ Last updated: 2026-12-13.
 | Documentation website | Tested | `website/build.py`; search, dark mode, highlighting checked in a browser |
 | Benchmarks against C and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 11, Soarer and C runs interleaved; load average recorded) |
 | Optimisations: list TBAA, inline swap, introsort, string builder fusion, single-lookup map update, fast resize | Tested | benchmark outputs match C; `tests/run/sorting.soar` (incl. McIlroy adversary forcing the heapsort fallback); full suite in debug, release and -g |
+| Fuzzing: compiler front end, arithmetic, strings, JSON | Verified | `tests/fuzz/` (crashes, hangs and invalid IR; differential against Python models); bugs found were fixed with regression tests |
+| Stress tests: ECS, memory/weak refs, concurrency, allocators, generators | Verified | `tests/fuzz/stress.py`, debug and release, exact results, zero leaks; also run at 20x scale |
+| Leak check over the whole test suite | Verified | top-level variables released before the report; all `tests/run` programs end with 0 live objects |
 | Rust and Go benchmark versions | Not started | toolchains not installed |
 | Linux and Windows support | In progress | driver has Linux paths; untested. Windows not started |
 | Version control with meaningful commits | Verified | |

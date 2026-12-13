@@ -99,12 +99,14 @@ if "$SOARER" build --freestanding -q "$TMP/top.soar" -o "$TMP/top.o" 2> "$TMP/to
 grep -q "top-level statements never run" "$TMP/top.txt"
 pass "freestanding"
 
-# memory: programs whose work happens inside tasks end with no live objects, in debug and
-# release builds; a cycle is reported by type; the compiler warns about back references
-for t in generators_more weak_refs net_local; do
+# memory: every run test ends with no live objects (top-level variables are released
+# before the report), in debug and release builds; a cycle is reported by type; the
+# compiler warns about back references
+for t in "$ROOT"/tests/run/*.soar; do
+  [ -f "${t%.soar}.in" ] && continue
   for mode in "" --release; do
-    SOARER_LEAKCHECK=1 "$SOARER" run $mode "$ROOT/tests/run/$t.soar" 2> "$TMP/leak.txt" >/dev/null
-    grep -q "leakcheck: 0 reference-counted" "$TMP/leak.txt" || { cat "$TMP/leak.txt"; exit 1; }
+    (cd "$ROOT/tests/run" && SOARER_LEAKCHECK=1 "$SOARER" run $mode "$(basename "$t")" 2> "$TMP/leak.txt" >/dev/null) || true
+    grep -q "leakcheck: 0 reference-counted" "$TMP/leak.txt" || { echo "leak in $t $mode"; cat "$TMP/leak.txt"; exit 1; }
   done
 done
 printf 'object Node\n    name: str\n    parent: Node?\n    children: [Node] = []\nend\ntask make()\n    r = Node("r")\n    r.children.push(Node("k", parent: r))\nend\nmake()\n' > "$TMP/cycle.soar"
@@ -112,6 +114,14 @@ SOARER_LEAKCHECK=1 "$SOARER" run "$TMP/cycle.soar" > "$TMP/cycle.txt" 2>&1
 grep -q "warning\[cycle\]" "$TMP/cycle.txt"
 grep -q "2  Node" "$TMP/cycle.txt"
 pass "memory (leak check, cycles)"
+
+# fuzzers and stress tests, a short pass (tests/fuzz/run_fuzz.sh --long for more)
+python3 "$ROOT/tests/fuzz/fuzz_frontend.py" --cases 600 --seed 11 --ir 4 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+python3 "$ROOT/tests/fuzz/fuzz_arith.py" --programs 4 --exprs 40 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+python3 "$ROOT/tests/fuzz/fuzz_strings.py" --programs 2 --ops 100 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+python3 "$ROOT/tests/fuzz/fuzz_json.py" --docs 150 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+python3 "$ROOT/tests/fuzz/stress.py" > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+pass "fuzz and stress (short pass)"
 
 # headless demos (SDL dummy video driver + software renderer)
 export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software

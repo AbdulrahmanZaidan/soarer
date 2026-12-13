@@ -1,0 +1,6 @@
+-- expect-error: only a new variable can have a type annotation
+object P
+    x: int = 0
+end
+p = P()
+p.x: int = 3

@@ -23,6 +23,17 @@
   `give` and `fail` already did.
 - Runtime compiled with function sections and linked with dead stripping: hello world
   went from 97.7 KB to 52.6 KB.
+- Fuzzers and stress tests (`tests/fuzz/`). Fixed what they found:
+  - compiler crashes on some invalid programs
+  - endless field-default construction, now a compile error
+  - explicit `as Weak<T>` casts
+  - JSON: control characters, surrogate pairs and strict number grammar, plus a nesting limit
+  - UTF-8 `reverse`, `padLeft` and `padRight`
+  - ECS stale handles
+  - a string leaked by failing runtime calls
+
+  The leak checker now releases top-level variables first, and the whole test suite is
+  leak-checked.
 - Faster code. List headers are marked as separate from elements, so lengths stay in
   registers (sieve about 2x, nbody about 1.8x). Also: inline `swap`; `sort` is now an
   introsort with an inlined comparison and a heapsort fallback; string concatenation

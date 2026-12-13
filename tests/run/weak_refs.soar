@@ -59,3 +59,14 @@ task shared()
     show alive
 end
 shared()
+
+-- explicit `as Weak<T>` casts (found by tests/fuzz/stress.py)
+task cast_check()
+    owner = Node("owner")
+    maybe: Node? = owner
+    when maybe is not empty
+        w = maybe as Weak<Node>
+        show w.alive(), (owner as Weak<Node>).get() is not empty
+    end
+end
+cast_check()

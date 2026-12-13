@@ -1,0 +1,6 @@
+-- expect-error: builds another `Node`, whose defaults build another, endlessly
+object Node
+    name: str = "n"
+    boss: Node = Node()
+end
+show Node().name

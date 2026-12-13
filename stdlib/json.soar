@@ -102,9 +102,12 @@ task _with(ks: [str], fs: {str: Json}, key: str, val: Json) -> Json
 end
 
 -- ------------------------------------------------------------------ parsing
+fixed MAX_JSON_DEPTH = 512
+
 object _Parser
     src: str
     pos: int = 0
+    depth: int = 0
 
     task peek() -> u8 => when pos < src.len => src[pos] otherwise 0 as u8
 
@@ -133,8 +136,14 @@ object _Parser
     task parse_value() -> Json
         skip_ws()
         c = peek()
-        when c == '{' as u8 => give object_value()
-        when c == '[' as u8 => give array_value()
+        when c == '{' as u8 or c == '[' as u8
+            -- bounded nesting: deep input fails cleanly instead of exhausting the stack
+            when depth >= MAX_JSON_DEPTH => fail_at("nested more than $MAX_JSON_DEPTH levels deep")
+            depth += 1
+            v = when c == '{' as u8 => object_value() otherwise array_value()
+            depth -= 1
+            give v
+        end
         when c == '"' as u8 => give Json.Text(string_value())
         when c == 't' as u8 => give literal("true", Json.Bool(true))
         when c == 'f' as u8 => give literal("false", Json.Bool(false))
@@ -152,17 +161,33 @@ object _Parser
         give result
     end
 
+    task digits() -> int
+        n = 0
+        loop while pos < src.len and src[pos] >= '0' as u8 and src[pos] <= '9' as u8
+            pos += 1
+            n += 1
+        end
+        give n
+    end
+
+    -- JSON number grammar: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
     task number_value() -> Json
         start = pos
         when peek() == '-' as u8 => pos += 1
-        loop while pos < src.len
-            c = src[pos]
-            when (c >= '0' as u8 and c <= '9' as u8) or c == '.' as u8 or c == 'e' as u8 or c == 'E' as u8 or
-                    c == '+' as u8 or c == '-' as u8
-                pos += 1
-            otherwise
-                stop
-            end
+        when peek() == '0' as u8
+            pos += 1
+            when peek() >= '0' as u8 and peek() <= '9' as u8 => fail_at("numbers cannot have leading zeros")
+        otherwise when digits() == 0
+            fail_at("expected a digit")
+        end
+        when peek() == '.' as u8
+            pos += 1
+            when digits() == 0 => fail_at("expected a digit after the decimal point")
+        end
+        when peek() == 'e' as u8 or peek() == 'E' as u8
+            pos += 1
+            when peek() == '+' as u8 or peek() == '-' as u8 => pos += 1
+            when digits() == 0 => fail_at("expected a digit in the exponent")
         end
         text = src[start..pos - 1]
         attempt
@@ -171,6 +196,14 @@ object _Parser
             fail_at("bad number `$text`")
         end
         give Json.Null
+    end
+
+    task hex4() -> int
+        when pos + 4 > src.len => fail_at("bad \\u escape")
+        code = _hex(src[pos..pos + 3])
+        when code < 0 => fail_at("bad \\u escape")
+        pos += 4
+        give code
     end
 
     task string_value() -> str
@@ -185,6 +218,7 @@ object _Parser
                 pos += 1
                 stop
             end
+            when c < 32 as u8 => fail_at("control character in a string (it must be escaped)")
             when c == '\\' as u8
                 when pos > start => parts.push(src[start..pos - 1])
                 pos += 1
@@ -200,14 +234,25 @@ object _Parser
                     parts.push(str(8 as char))
                 otherwise when e == 'f' as u8
                     parts.push(str(12 as char))
-                otherwise when e == 'u' as u8
-                    when pos + 4 > src.len => fail_at("bad \\u escape")
-                    code = _hex(src[pos..pos + 3])
-                    when code < 0 => fail_at("bad \\u escape")
-                    parts.push(str(code as char))
-                    pos += 4
-                otherwise
+                otherwise when e == '"' as u8 or e == '\\' as u8 or e == '/' as u8
                     parts.push(str(e as char))
+                otherwise when e == 'u' as u8
+                    code = hex4()
+                    when code >= 0xDC00 and code <= 0xDFFF => fail_at("unpaired surrogate in \\u escape")
+                    when code >= 0xD800 and code <= 0xDBFF
+                        -- a UTF-16 surrogate pair encodes one character above U+FFFF
+                        when pos + 1 >= src.len or src[pos] != '\\' as u8 or src[pos + 1] != 'u' as u8
+                            fail_at("unpaired surrogate in \\u escape")
+                        end
+                        pos += 2
+                        low = hex4()
+                        when low < 0xDC00 or low > 0xDFFF => fail_at("unpaired surrogate in \\u escape")
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                    end
+                    parts.push(str(code as char))
+                otherwise
+                    pos -= 1
+                    fail_at("invalid escape")
                 end
                 start = pos
                 skip
@@ -302,6 +347,9 @@ task _quote(s: str) -> str
             otherwise when c == '\n' as u8 => "\\n"
             otherwise when c == '\t' as u8 => "\\t"
             otherwise when c == '\r' as u8 => "\\r"
+            otherwise when c == 8 as u8 => "\\b"
+            otherwise when c == 12 as u8 => "\\f"
+            otherwise when c < 32 as u8 => "\\u00" + _HEX[(c >> 4) as int] + _HEX[(c & 15) as int]
             otherwise ""
         when esc != ""
             when i > start => parts.push(s[start..i - 1])
@@ -315,8 +363,16 @@ task _quote(s: str) -> str
     give join(parts, "")
 end
 
+fixed _HEX = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+-- Numbers: integers print without a fraction (exactly, up to 2^53); NaN and infinities
+-- have no JSON form and print as null, as JavaScript does.
 task _num(n: float) -> str
-    when n == (n as int) as float and n < 1.0e15 and n > -1.0e15 => give str(n as int)
+    when n != n or n > 1.7976931348623157e308 or n < -1.7976931348623157e308 => give "null"
+    when n == (n as int) as float and n <= 9007199254740992.0 and n >= -9007199254740992.0
+        when n == 0.0 and 1.0 / n < 0.0 => give "-0"
+        give str(n as int)
+    end
     give str(n)
 end
 

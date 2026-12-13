@@ -1,0 +1,15 @@
+"😀 é"
+error: invalid JSON at position 7: unpaired surrogate in \u escape
+"a\u0001b\u001f"
+"tab\tff\fbs\b"
+error: invalid JSON at position 2: invalid escape
+error: invalid JSON at position 4: control character in a string (it must be escaped)
+error: invalid JSON at position 1: numbers cannot have leading zeros
+error: invalid JSON at position 2: expected a digit after the decimal point
+error: invalid JSON at position 1: expected a digit
+100000
+-0
+[9007199254740992,0.5,-0.00225]
+null
+error: invalid JSON at position 3: unexpected character ']'
+error: invalid JSON at position 512: nested more than 512 levels deep

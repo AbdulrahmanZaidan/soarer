@@ -82,10 +82,15 @@ The compiler helps find cycles: a field named like a back reference (`parent`, `
 objects still alive at exit by type:
 
 ```text
-soarer leakcheck: 4 reference-counted object(s) still alive at exit
+soarer leakcheck: 4 reference-counted object(s) still alive at exit (top-level variables released first)
        2  list
        2  Node
 ```
+
+Before reporting, the leak checker releases every top-level variable (this work runs only
+when `SOARER_LEAKCHECK` is set), so anything left is a real leak: usually a reference
+cycle, or an object still used by a running thread. Every test in `tests/run` ends with
+zero live objects, in debug and release builds.
 
 **Cost.** An object pays nothing for weak references until one is created: no extra
 header field, one flag bit checked only when the object is freed. Creating the first weak

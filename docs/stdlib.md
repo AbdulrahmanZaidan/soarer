@@ -10,7 +10,7 @@
 | time | `use time` | `now`, `local_time`, `utc_time`, `time_of`, `DateTime`, `format_time`, `iso_time`, `format_duration`, `Stopwatch`, `is_leap_year`, `days_in_month` |
 | window | `use window` | SDL2 window, keyboard and mouse input, 2D drawing, text, screenshots |
 | gl | `use gl` | OpenGL window/context and OpenGL functions |
-| ecs | `use ecs` | `World` with generational `Entity` handles, `Store<T>` component storage |
+| ecs | `use ecs` | `World` with generational `Entity` handles, `Store<T>` component storage (a stale handle to a despawned entity never sees another entity's component) |
 | memory | `use memory` | `Arena` and `Pool` allocators |
 
 `soarer docs` generates browsable API pages for all of them from their doc comments.
@@ -56,6 +56,16 @@ recover e
     show e.message                 -- includes the position of the problem
 end
 ```
+
+The parser follows the JSON standard (RFC 8259) strictly:
+- Numbers must match the JSON grammar, so `01`, `1.` and `+1` are rejected.
+- Control characters inside strings must be escaped.
+- Only the standard escapes are accepted. `\uD83D\uDE00` surrogate pairs become one
+  character; a lone surrogate is an error.
+- Nesting deeper than 512 levels is an error, not a stack overflow.
+
+`to_json` escapes every control character. It prints whole numbers up to 2^53 without a
+fraction, and NaN and infinity as `null`, as JavaScript does.
 
 `Json` is a `choices` type (`Null`, `Bool`, `Number`, `Text`, `Array`, `Object`), so it can
 also be taken apart with `match`. Objects keep their members in the order they appeared;

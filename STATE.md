@@ -43,19 +43,27 @@ Expected: 50 passed in both modes; "all tool tests passed"; all doc examples ok.
   codegen (LLVM IR), driver, cli, testrunner, fmt, lsp, repl, docgen, project (packages).
 - `runtime/`: `soar_rt.c/.h` (RC, strings, collections, panics, threads), `soar_sys.c`.
 - `stdlib/`: prelude, math, fs, json, net, time, window, gl, ecs, memory.
+- `tests/`: `run/` (programs with expected output), `fail/` (expected errors), `tools/`
+  (CLI, LSP, debugger, demos, docs), `fuzz/` (fuzzers and stress tests).
+- `editors/vscode/`, `tools/lldb/`, `website/`, `benchmarks/` (Soarer, C, C++, Python).
 
 ## Next actions (in priority order)
 
-1. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name) and run the
-   CI workflow on GitHub; package the VS Code extension.
-2. Generators inside objects and lambdas; optionally lower simple generators to a state
-   machine (today each step is a thread hand-off, about 2 µs).
-3. Networking (TCP sockets) and time/date in the standard library.
-4. DWARF variable info (`DILocalVariable`, type descriptions) so lldb can print Soarer values.
-5. Freestanding: run the thumbv7em object on a real board or QEMU; fixed-capacity
+Done since the last list: VS Code extension packaged (`tools/package_vscode.py`), generators
+as LLVM coroutines (also in objects and lambdas), `net` and `time` modules, DWARF variables
+and types with lldb formatters, fuzzers and stress tests, SIMD vector types.
+
+1. Test on Linux and x86-64 (paths in `driver.LIB_FLAGS`, `dladdr`, the OpenGL library
+   name, SSE2 lowering of vector types) and run the CI workflow on GitHub. Needs a Linux
+   machine or container, which needs the user's approval to download.
+2. Rust and Go benchmark versions (toolchains not installed; installing needs approval).
+3. Try the VS Code extension inside VS Code itself (tested only against a stand-in API).
+4. Wider SIMD: 256-bit types where AVX2 is available, lane masks/select, conversions
+   between vector types (`f32x4` to `i32x4`).
+5. A live lldb session test (needs debugger permission on macOS); list/optional formatters.
+6. Freestanding: run the thumbv7em object on a real board or QEMU; fixed-capacity
    collections that work without a heap.
-6. Start the self-hosted compiler: port the lexer to Soarer first (the `json` module shows the
-   string-processing style that works well today).
+7. Start the self-hosted compiler: port the lexer to Soarer first.
 
 ## Known limitations
 

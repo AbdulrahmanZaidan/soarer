@@ -1,0 +1,37 @@
+:root { --bg:#fbfaf7; --fg:#1f2230; --mut:#646b7d; --acc:#6d3fe0; --line:#e6e3dc; --code:#f2efe8; --side:#f5f3ee;
+  --k:#8a2be2; --s:#1d7f4e; --n:#b25d00; --c:#8b8f9c; --t:#1f6fb2; }
+[data-theme="dark"] { --bg:#15161c; --fg:#e4e5ec; --mut:#9aa0b2; --acc:#a98bff; --line:#2a2c37; --code:#1e2029; --side:#191a21;
+  --k:#c79bff; --s:#7fd3a0; --n:#f0b26b; --c:#6f7486; --t:#7fb8ec; }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif }
+header { position:sticky; top:0; z-index:5; display:flex; gap:14px; align-items:center; padding:10px 20px;
+  background:var(--bg); border-bottom:1px solid var(--line) }
+.brand { font-weight:700; font-size:20px; color:var(--acc); text-decoration:none; letter-spacing:.02em }
+#search { flex:1; max-width:420px; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--code); color:var(--fg); font-size:15px }
+#results { position:absolute; top:52px; left:120px; width:480px; max-height:60vh; overflow:auto; background:var(--bg);
+  border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 30px rgba(0,0,0,.15); display:none }
+#results a { display:block; padding:8px 12px; color:var(--fg); text-decoration:none; border-bottom:1px solid var(--line) }
+#results a:hover, #results a.sel { background:var(--code) }
+#results small { color:var(--mut) }
+#theme { margin-left:auto; border:1px solid var(--line); background:var(--code); color:var(--fg); border-radius:8px; padding:6px 10px; cursor:pointer }
+.layout { display:grid; grid-template-columns:230px minmax(0,1fr) 220px; gap:0 }
+nav.side { position:sticky; top:53px; height:calc(100vh - 53px); overflow:auto; padding:18px 14px; background:var(--side); border-right:1px solid var(--line) }
+nav.side a { display:block; padding:5px 10px; border-radius:6px; color:var(--fg); text-decoration:none; font-size:15px }
+nav.side a.cur { background:var(--acc); color:#fff }
+main { padding:26px 44px 80px; max-width:920px }
+aside.toc { position:sticky; top:53px; height:calc(100vh - 53px); overflow:auto; padding:22px 12px; font-size:13px }
+aside.toc a { display:block; color:var(--mut); text-decoration:none; padding:2px 0 }
+aside.toc a.l3 { padding-left:12px }
+h1 { font-size:34px; margin:.2em 0 .5em } h2 { margin-top:1.8em; border-bottom:1px solid var(--line); padding-bottom:4px }
+a { color:var(--acc) }
+code { font:14px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background:var(--code); padding:1px 5px; border-radius:4px }
+pre { position:relative; background:var(--code); padding:14px 16px; border-radius:10px; overflow:auto; border:1px solid var(--line) }
+pre code { background:none; padding:0 }
+.copy { position:absolute; top:8px; right:8px; font-size:12px; border:1px solid var(--line); background:var(--bg); color:var(--mut); border-radius:6px; cursor:pointer; opacity:.7 }
+.k { color:var(--k); font-weight:600 } .s { color:var(--s) } .n { color:var(--n) } .c { color:var(--c); font-style:italic } .t { color:var(--t) }
+table { border-collapse:collapse; width:100%; margin:1em 0; font-size:15px; display:block; overflow:auto }
+th, td { border:1px solid var(--line); padding:6px 10px; vertical-align:top } th { background:var(--code); text-align:left }
+blockquote { margin:1em 0; padding:10px 16px; border-left:4px solid var(--acc); background:var(--code); border-radius:0 8px 8px 0 }
+@media (max-width: 1100px) { .layout { grid-template-columns:200px minmax(0,1fr) } aside.toc { display:none } }
+@media (max-width: 720px) { .layout { grid-template-columns:1fr } nav.side { position:static; height:auto; display:flex; flex-wrap:wrap }
+  main { padding:18px } #results { left:10px; width:calc(100vw - 20px) } }

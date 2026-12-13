@@ -51,4 +51,8 @@ if [ -z "$MICA_SKIP_GPU" ]; then
   MICA_FRAMES=5 "$MICA" run examples/games/gpu_interop.mica | grep -q "cube rendered: yes"
   pass "gpu interop"
 fi
+# documentation: every example compiles and runs; the website builds
+python3 "$ROOT/tests/tools/check_docs.py" >/dev/null
+python3 "$ROOT/website/build.py" >/dev/null
+pass "docs and website"
 echo "all tool tests passed"

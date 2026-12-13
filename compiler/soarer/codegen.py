@@ -25,6 +25,8 @@ from .typesys import (
 )
 
 
+SMALL_INTS = ("i1", "i8", "i16")
+
 class CodegenError(Exception):
     pass
 
@@ -397,7 +399,7 @@ class CodeGen:
         if name not in self.decls:
             self.decls[name] = f"declare {ret} @{name}({params}){extra}"
 
-    def call(self, ret, name, args, at=None):
+    def call(self, ret, name, args, at=None, ret_attr=""):
         """Call a function by name (runtime or generated). args: list of (lt, val)."""
         a = ", ".join(f"{t} {v}" for t, v in args)
         callee = name if name.startswith("@") or name.startswith("%") else "@" + name
@@ -405,13 +407,26 @@ class CodeGen:
             self.emit(f"call void {callee}({a})")
             return None
         t = self.tmp()
-        self.emit(f"{t} = call {ret} {callee}({a})")
+        self.emit(f"{t} = call {ret_attr}{ret} {callee}({a})")
         return t
 
     def rt(self, name, ret, params, args):
         """Call a runtime function, declaring it on first use."""
-        self.decl(name, ret, ", ".join(params))
-        return self.call(ret, name, list(zip(params, args)))
+        # the C ABIs (x86-64 SysV, Apple arm64) want bool/uint8_t arguments and results
+        # extended to a full register; the runtime's small types are all unsigned
+        params = [p + " zeroext" if p in SMALL_INTS else p for p in params]
+        rret = "zeroext " + ret if ret in SMALL_INTS else ret
+        self.decl(name, rret, ", ".join(params))
+        return self.call(ret, name, list(zip(params, args)), ret_attr="zeroext " if ret in SMALL_INTS else "")
+
+    def c_ext(self, t):
+        """The extension attribute a C function needs for a parameter or result of type t."""
+        r = resolve(t)
+        if r is BOOL:
+            return "zeroext"
+        if isinstance(r, Prim) and r.is_int and r.bits < 32:
+            return "signext" if r.is_signed else "zeroext"
+        return ""
 
     def loc(self, span):
         if span is None:
@@ -545,7 +560,15 @@ class CodeGen:
         if kind is None:
             self.emit(f"{t} = load {lt}, ptr {p}")
             return t
-        self.emit(f"{t} = load {lt}, ptr {p}, !tbaa {self.tbaa_tag('elem' if kind == 'elem' else 'hdr')}")
+        tag = self.tbaa_tag('elem' if kind == 'elem' else 'hdr')
+        if lt == "i1":
+            # a bool in memory is one byte: load it as i8 (as clang does for C's bool), so
+            # LLVM's cost model sees byte loads it can vectorise instead of i1 vectors
+            b = self.tmp()
+            self.emit(f"{b} = load i8, ptr {p}, !tbaa {tag}")
+            self.emit(f"{t} = trunc i8 {b} to i1")
+            return t
+        self.emit(f"{t} = load {lt}, ptr {p}, !tbaa {tag}")
         if kind == "data":
             self.f.data_bases.add(t)
         return t
@@ -555,7 +578,16 @@ class CodeGen:
         if kind is None:
             self.emit(f"store {lt} {v}, ptr {p}")
         else:
-            self.emit(f"store {lt} {v}, ptr {p}, !tbaa {self.tbaa_tag('elem' if kind == 'elem' else 'hdr')}")
+            tag = self.tbaa_tag('elem' if kind == 'elem' else 'hdr')
+            if lt == "i1":
+                if v in ("true", "false"):
+                    b = "1" if v == "true" else "0"
+                else:
+                    b = self.tmp()
+                    self.emit(f"{b} = zext i1 {v} to i8")
+                self.emit(f"store i8 {b}, ptr {p}, !tbaa {tag}")
+                return
+            self.emit(f"store {lt} {v}, ptr {p}, !tbaa {tag}")
 
     def gep(self, lt, p, *idx):
         t = self.tmp()
@@ -806,6 +838,8 @@ class CodeGen:
     def generate(self) -> str:
         ch = self.checker
         self.decl_tls()
+        if not self.opts.get("freestanding") and not self.opts.get("debug"):
+            self.localize_top_level()  # release only: debug builds keep them visible as globals
         # error helpers used by the runtime (there is no runtime in freestanding builds)
         if not self.opts.get("freestanding"):
             self.gen_error_glue()
@@ -892,6 +926,24 @@ class CodeGen:
             v = self.load("ptr", p)
             self.ret(f"ret ptr {v}")
             self.finish_helper("define ptr @soar_error_text(ptr %e)")
+
+    def localize_top_level(self):
+        """A top-level variable of the program file that only the top-level code uses is
+        stored as a local of the main function instead of a global. LLVM can then keep it in
+        a register: a global's stores must stay in memory (another thread could read it),
+        which blocks vectorisation of top-level loops that update it."""
+        ch = self.checker
+        main = ch.main_fn
+        if main is None:
+            return
+        for v in ch.globals:
+            m = v.module
+            if m is None or not getattr(m, "is_main", False) or v.outside_use or v.addressed \
+                    or v.const_value is not None or v.captured:
+                continue
+            v.kind = "local"
+            v.fn = main
+            main.locals.append(v)
 
     def gen_globals_drop(self):
         """@soar.globals.drop releases every top-level variable. The runtime calls it only
@@ -1053,7 +1105,17 @@ class CodeGen:
             link = "" if (self.debug or fi.exported) else "internal "
             if is_top:
                 link = "internal " if not self.debug else ""
-            params = ", ".join(f"{t} {n}" for t, n in ps)
+            if fi.exported:
+                # called from C: bools and small integers arrive extended (C ABI)
+                ups = [p for p in fi.params]
+                off = len(ps) - len(ups)
+                exts = [""] * off + ["" if p.is_ref else self.c_ext(p.ty) for p in ups]
+                params = ", ".join(f"{t} {x} {n}" if x else f"{t} {n}" for (t, n), x in zip(ps, exts))
+                rx = self.c_ext(fi.ret) if ret_lt != "void" else ""
+                if rx:
+                    link += rx + " "
+            else:
+                params = ", ".join(f"{t} {n}" for t, n in ps)
             inl = ""
             if fi.inline is True:
                 inl = " alwaysinline"
@@ -3670,10 +3732,16 @@ class CodeGen:
             ps = [("ptr" if p.is_ref else self.lt(p.ty), f"%p{i}") for i, p in enumerate(fi.params)]
             plts = [t for t, _ in ps]
             args = self.gen_args(fi, e.cargs, e.refs, plts)
-            sig_params = ", ".join(plts) + (", ..." if fi.c_variadic else "")
+            # C wants bools and small integers extended to a full register (signext/zeroext)
+            exts = ["" if p.is_ref else self.c_ext(p.ty) for p in fi.params]
+            xplts = [f"{t} {x}" if x else t for t, x in zip(plts, exts)]
+            rx = self.c_ext(fi.ret) if ret_lt != "void" else ""
+            rx = rx + " " if rx else ""
+            sig_params = ", ".join(xplts) + (", ..." if fi.c_variadic else "")
             if fi.cname not in self.decls:
-                self.decls[fi.cname] = f"declare {ret_lt} @{fi.cname}({sig_params})"
-            a = ", ".join(f"{t} {v}" for t, v in args)
+                self.decls[fi.cname] = f"declare {rx}{ret_lt} @{fi.cname}({sig_params})"
+            a = ", ".join(f"{t} {x} {v}" if x else f"{t} {v}"
+                          for (t, v), x in zip(args, exts + [""] * (len(args) - len(exts))))
             if fi.c_variadic:
                 callee = f"({sig_params}) @{fi.cname}"
             else:
@@ -3683,7 +3751,7 @@ class CodeGen:
                 r = None
             else:
                 r = self.tmp()
-                self.emit(f"{r} = call {ret_lt} {callee}({a})")
+                self.emit(f"{r} = call {rx}{ret_lt} {callee}({a})")
             if self.may_fail(fi):
                 self.err_check(drop=(fi.ret, r) if r is not None and self.needs_drop(fi.ret) else None)
             return r

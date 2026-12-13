@@ -27,6 +27,8 @@ class Var:
         self.narrow = None  # 'opt' | 'cast'
         self.module = None
         self.is_fixed = False
+        self.outside_use = False  # global used by code other than its module's top level
+        self.addressed = False
 
     def root(self):
         v = self

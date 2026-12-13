@@ -79,6 +79,19 @@
 - Stack overflows and invalid memory accesses report a panic with a stack trace instead of
   a bare "Segmentation fault" (handler on an alternate signal stack, one per thread).
 
+- C calls now follow the C ABI for small types: `bool` and 8/16-bit integer arguments and
+  results are marked `zeroext`/`signext`, for runtime calls, `foreign` tasks and
+  `@export` tasks. Without this, a `-g` (unoptimised) build on a real x86_64 machine
+  printed `not true` as `true`: the upper bits of the register were not cleared. Found by
+  the first GitHub CI run (Ubuntu x86_64); Rosetta had not shown it.
+- Faster release builds: bools in lists are read and written as bytes (as clang does for
+  C's `bool`), so LLVM vectorises loops over them, and top-level variables that only the
+  top-level code uses become locals of the main function, so LLVM keeps them in registers.
+  Debug builds keep them as globals, so the debugger still sees them. sieve went from about
+  1.25x C to about 1.13x C (macOS, 11 runs).
+- CI: the macOS job uses `macos-latest` (the `macos-14` image is no longer offered), and
+  the checkout/setup-python actions moved to versions that run on Node 24.
+
 ## 0.1.0 (unreleased, 2026-12-13)
 
 First working version.

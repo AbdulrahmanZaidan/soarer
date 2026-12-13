@@ -53,9 +53,10 @@ Done since the last list: Linux (arm64 VM, every test and tool test), x86_64 thr
 Rosetta on macOS and Linux (`--target`, `SOARER_TARGET`), Rust and Go benchmark versions,
 Linux CI jobs (written, not yet run on GitHub).
 
-1. Run the CI workflow on GitHub (needs a remote) and test on a real x86_64 machine.
+1. Keep the GitHub CI green (github.com/AbdulrahmanZaidan/soarer): Linux x86_64 and arm64
+   run there; check the macOS job on `macos-latest`.
 2. nbody is about 1.17x C and 1.4x Rust: the inner loop is clean (no bounds checks, TBAA),
-   so compare the generated assembly with C's and Rust's. sieve is about 1.25x C.
+   so compare the generated assembly with C's and Rust's. sieve is about 1.13x C (the inner marking loop keeps a bounds check C does not have).
 3. Try the VS Code extension inside VS Code itself (tested only against a stand-in API).
 4. Wider SIMD: 256-bit types where AVX2 is available, lane masks/select, conversions
    between vector types (`f32x4` to `i32x4`).

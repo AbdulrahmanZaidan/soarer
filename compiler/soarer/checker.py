@@ -1328,7 +1328,21 @@ class Checker:
             v.used = True
             v.root().used = True
         self.note_capture(v)
+        self.note_global(v)
         return v
+
+    def note_global(self, v):
+        """Record that a top-level variable is used outside its module's top-level code
+        (by a task, method, lambda or test). Only variables that are not can be compiled
+        as locals of the program's main function, which LLVM optimises much better."""
+        if not isinstance(v, Var):
+            return
+        root = v.root()
+        if root.kind != "global":
+            return
+        m = root.module
+        if m is None or self.fn is None or self.fn is not getattr(m, "init_fn", None):
+            root.outside_use = True
 
     def note_capture(self, v: Var):
         root = v.root()
@@ -1486,6 +1500,8 @@ class Checker:
                     self.error(f"cannot assign to `{t.name}` because it is a {what}", t.span,
                                help="choose a different variable name")
                     return
+            if v is not None:
+                self.note_global(v)
             field = None if v is not None else self.me_field(t.name)
             declaring = s.annot is not None or s.fixed or (v is None and field is None)
             if declaring:
@@ -3614,6 +3630,7 @@ class Checker:
                 if isinstance(sym, Var):
                     v = sym
             if v is not None:
+                self.note_global(v)
                 return self.closure_call(e, exp)
             f = self.me_field(name)
             if f is not None:

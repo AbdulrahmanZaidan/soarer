@@ -1263,13 +1263,21 @@ class Checker:
         if s.prompt is not None:
             self.check_expr(s.prompt)
         t = s.target
-        if isinstance(t, A.Name) and self.lookup_var(t.name, mark_used=False) is None and \
-                not self.me_field(t.name):
-            v = self.declare(t.name, STR, t.span)
+        if isinstance(t, A.Name) and (s.type is not None or (self.lookup_var(t.name, mark_used=False) is None and
+                                                             not self.me_field(t.name))):
+            ty = self.resolve_type(s.type) if s.type is not None else STR
+            r = resolve(ty)
+            kind = "str" if r is STR else "int" if isinstance(r, Prim) and r.is_int else \
+                "float" if isinstance(r, Prim) and r.is_float else None
+            if kind is None:
+                if not isinstance(r, ErrorT):
+                    self.error(f"`ask` can read into text or numbers, not `{r}`", s.type.span)
+                kind, ty = "str", STR
+            v = self.declare(t.name, ty, t.span)
             v.used = True
-            t.ty = STR
+            t.ty = ty
             t.ref = ("var", v)
-            s.kind = "str"
+            s.kind = kind
             return
         ty = self.check_lvalue(t)
         r = resolve(ty)
@@ -3520,7 +3528,9 @@ class Checker:
             self.error(f"cannot call `.{name}()` on a value that may be `empty` (`{r}`)", e.callee.span,
                        help="check it first: `when x is not empty ... end`, or use `x ?? fallback`")
             return ERR
-        self.error(f"`{r}` has no task named `{name}`", e.callee.span, help=self.suggest_from(name, names))
+        alt = ALIASES_FOR_METHODS.get(name)
+        help = f"did you mean `{alt}`?" if alt in names else self.suggest_from(name, names)
+        self.error(f"`{r}` has no task named `{name}`", e.callee.span, help=help)
         for a in e.args:
             self.check_expr(a.value)
         return ERR
@@ -4501,4 +4511,8 @@ BUILTIN_METHOD_NAMES = {
              "chars", "bytes", "toInt", "toFloat", "len", "isEmpty", "lines"],
     "MapT": ["get", "has", "remove", "keys", "values", "clear", "len", "isEmpty", "set"],
     "SetT": ["add", "has", "remove", "items", "clear", "len", "isEmpty"],
+    "ChannelT": ["send", "receive", "close"],
 }
+ALIASES_FOR_METHODS = {"recv": "receive", "length": "len", "size": "len", "append": "push", "add": "push",
+                       "includes": "contains", "has": "contains", "toUpper": "upper", "toLower": "lower",
+                       "strip": "trim", "indexOf": "find"}

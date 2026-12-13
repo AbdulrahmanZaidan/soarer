@@ -1,0 +1,3 @@
+ask "Your name?" into name
+ask "Age?" into age: int
+show "Hi $name, next year you are ${age + 1}"

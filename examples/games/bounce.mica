@@ -1,0 +1,25 @@
+use window
+use math
+
+object Ball
+    x: float = 400.0
+    y: float = 300.0
+    vx: float = 180.0
+
+    task update(dt: float)
+        x += vx * dt
+        when x < 10.0 or x > 790.0
+            vx = -vx
+        end
+    end
+end
+
+ball = Ball()
+win = Window("Bounce", 800, 600)
+loop while win.is_open()
+    win.poll()
+    ball.update(win.dt)
+    win.clear(rgb(20, 22, 30))
+    win.fill_circle(ball.x, ball.y, 10.0, rgb(250, 200, 80))
+    win.present()
+end

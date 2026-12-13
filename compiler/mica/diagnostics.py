@@ -189,12 +189,17 @@ def did_you_mean(name: str, candidates) -> str | None:
 
 
 def _lev(a: str, b: str, cap: int) -> int:
+    """Edit distance where swapping two adjacent letters counts as one edit."""
     if abs(len(a) - len(b)) >= cap:
         return cap
+    pp = None
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
         cur = [i]
         for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
+            d = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+            if pp is not None and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                d = min(d, pp[j - 2] + 1)
+            cur.append(d)
+        pp, prev = prev, cur
     return prev[-1]

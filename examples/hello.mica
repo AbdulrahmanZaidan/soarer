@@ -1,0 +1,5 @@
+-- The classic first program.
+show "Hello World"
+
+ask "What is your name?" into name
+show "Nice to meet you, $name!"

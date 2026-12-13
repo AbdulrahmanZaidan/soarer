@@ -284,6 +284,7 @@ class Show(Stmt):
 class Ask(Stmt):
     prompt: Optional[Expr]
     target: Expr
+    type: Optional["TypeExpr"] = None
 
 
 @dataclass

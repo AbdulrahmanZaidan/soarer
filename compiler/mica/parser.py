@@ -40,6 +40,7 @@ class Parser:
         self.bd = -1
         self.line_depth: dict[int, int] = {}
         self.stmt_lines: set[int] = set()
+        self.stmt_stack = []  # spans of statements being parsed (for "block opened here" notes)
         self._last_line = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
         self.in_foreign = None
         self.no_struct_lit = False
@@ -159,8 +160,12 @@ class Parser:
             if self.tok.kind == "eof":
                 if not top:
                     want = " or ".join(f"`{t}`" for t in terminators)
+                    notes = []
+                    if self.stmt_stack:
+                        opener = self.stmt_stack[-1]
+                        notes.append((f"the block that is never closed starts here (line {opener.line})", opener))
                     self.r.error(f"unexpected end of file; expected {want} to close the block",
-                                 self.tok.span,
+                                 self.tok.span, notes=notes,
                                  help="every `when`, `loop`, `each`, `task`, `object`, ... block is closed with `end`")
                     raise ParseError("eof")
                 break
@@ -205,6 +210,13 @@ class Parser:
         return attrs
 
     def parse_stmt(self):
+        self.stmt_stack.append(self.tok.span)
+        try:
+            return self._parse_stmt()
+        finally:
+            self.stmt_stack.pop()
+
+    def _parse_stmt(self):
         t = self.tok
         self.stmt_lines.add(t.span.line)
         if t.is_("@"):
@@ -305,8 +317,11 @@ class Parser:
             prompt = self.parse_expr()
         self.expect("into", help='write `ask "Question?" into variable`')
         target = self.parse_postfix(self.parse_primary())
+        ty = None
+        if isinstance(target, A.Name) and self.accept(":"):
+            ty = self.parse_type()
         self.end_stmt()
-        return A.Ask(start.to(target.span), prompt, target)
+        return A.Ask(start.to(target.span), prompt, target, ty)
 
     def parse_cond_block(self):
         """After a condition: either an inline statement or NEWLINE block."""
@@ -321,10 +336,17 @@ class Parser:
         return self.parse_simple_stmt()
 
     def stmt_when(self):
-        start = self.advance().span
-        cond = self.parse_expr()
+        kw = self.advance()
+        start = kw.span
+        saved = self.no_lambda_depth
+        self.no_lambda_depth = kw.depth
+        try:
+            cond = self.parse_expr()
+        finally:
+            self.no_lambda_depth = saved
         if self.tok.kind != "newline":
-            # inline form:  when x > 3 give x
+            # inline form:  when x > 3 give x   or   when x > 3 => show x
+            self.accept("=>")
             if self.at("end"):
                 self.error("expected a statement after the condition")
             s = self.parse_inline_stmt()

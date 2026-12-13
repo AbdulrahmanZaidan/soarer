@@ -1,0 +1,139 @@
+# Game development with Mica
+
+Mica ships with the foundations for games: a window with input and 2D drawing, vector and
+matrix math, an entity-component store, custom allocators, parallel loops, and direct
+OpenGL access. Everything below compiles and runs today; the demos are in
+[examples/games](../examples/games).
+
+Windowed programs need SDL2 (`brew install sdl2`).
+
+## The window module
+
+```mica
+use window
+use math
+
+win = Window("Hello window", 640, 360)
+x = 100.0
+loop while win.is_open()
+    win.poll()                                   -- handle events; Esc or closing quits
+    when win.key_down(KEY_RIGHT) => x += 200.0 * win.dt
+    when win.key_down(KEY_LEFT) => x -= 200.0 * win.dt
+    win.clear(rgb(18, 20, 28))
+    win.fill_rect(x, 160.0, 40.0, 40.0, rgb(90, 200, 140))
+    win.draw_text("ARROWS TO MOVE", 20.0, 20.0, 2.0, rgb(230, 230, 240))
+    win.present()                                -- show the frame (vsync by default)
+end
+```
+
+| Task / field | Purpose |
+|---|---|
+| `Window(title, w, h, vsync = true)` | open a window with a hardware-accelerated renderer |
+| `is_open()`, `close()`, `poll()` | the main loop |
+| `dt` | seconds since the previous frame (capped at 0.1) |
+| `key_down(KEY_X)`, `key_pressed(KEY_X)` | held this frame / went down this frame |
+| `mouse_x`, `mouse_y`, `mouse_clicked()` | mouse state |
+| `clear`, `fill_rect`, `draw_rect`, `draw_line`, `draw_point`, `fill_circle`, `fill_triangle` | 2D drawing |
+| `draw_triangles([Vertex])` | batched colored triangles (used by the 3D demo) |
+| `draw_text(text, x, y, scale, color)`, `text_width` | built-in 5x7 pixel font |
+| `present()`, `screenshot(path)` | finish a frame; save a BMP |
+| `frame()`, `set_title(t)` | frame counter; window title |
+
+Key constants: `KEY_A` to `KEY_Z`, `KEY_0` to `KEY_9`, `KEY_SPACE`, `KEY_RETURN`, `KEY_ESCAPE`,
+`KEY_BACKSPACE`, `KEY_TAB`, `KEY_LEFT/RIGHT/UP/DOWN`, `KEY_LSHIFT`, `KEY_LCTRL`, `KEY_LALT`.
+
+**Automated runs.** `MICA_FRAMES=N` closes the window after N frames and
+`MICA_SCREENSHOT=file.bmp` saves the last frame. With `SDL_VIDEODRIVER=dummy` and
+`SDL_RENDER_DRIVER=software` the demos run without a display; the toolchain tests use this.
+
+## Math
+
+`use math` provides `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat4` (column-major), `Color`,
+`Rect`, `AABB` and `Ray`, with operators and helpers: `dot`, `cross`, `length`,
+`normalized`, `lerp`, `smoothstep`, `radians`, `quat_axis_angle`, `quat_slerp`,
+`mat4_perspective`, `mat4_look_at`, `Mat4.point`, `Mat4.transform`, `mat4_translate/scale/rotate_x/y/z`, `ray_sphere`,
+`ray_aabb`, `circles_overlap`, `circle_rect`.
+
+```mica
+use math
+
+a = Vec3(1.0, 0.0, 0.0)
+b = Vec3(0.0, 1.0, 0.0)
+show a.cross(b), (a + b).length(), a.dot(b)
+mvp = mat4_perspective(radians(60.0), 16.0 / 9.0, 0.1, 100.0) * mat4_translate(Vec3(0.0, 0.0, -5.0))
+show mvp.point(Vec3(0.0, 0.0, 0.0))
+hit = ray_sphere(Ray(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0)), Vec3(0.0, 0.0, -5.0), 1.0)
+show hit ?? -1.0
+```
+
+## Entities and components
+
+`use ecs` gives generational entity handles and sparse-set component stores. A despawned
+entity's handle stops working even if its slot is reused.
+
+```mica
+use ecs
+use math
+
+world = World()
+positions = Store<Vec2>()
+velocities = Store<Vec2>()
+
+loop i from 0 until 5
+    e = world.spawn()
+    positions.add(e, Vec2(i * 1.0, 0.0))
+    when i % 2 == 0 => velocities.add(e, Vec2(0.0, 1.0))
+end
+
+-- a "system": move everything that has a velocity.
+-- Stores keep items densely packed; `ids[k]` is the entity index of `items[k]`.
+each k, index in velocities.ids
+    s = positions.slot(index)          -- position of that entity in `positions`, or -1
+    when s >= 0
+        positions.items[s] = positions.items[s] + velocities.items[k] * 0.5
+    end
+end
+show positions.items
+```
+
+`examples/games/ecs_swarm.mica` runs 20,000 entities (set `SWARM=n`) with flocking forces
+computed in a `parallel each`.
+
+## Allocators
+
+`use memory` provides `Arena` and `Pool` (see [memory.md](memory.md) and
+`examples/games/allocators.mica`).
+
+## GPU access with OpenGL
+
+`use gl` opens a window with an OpenGL context and declares the OpenGL functions the demo
+uses. Mica lists are contiguous, so `list.data()` (inside `unsafe`) passes them straight to
+the driver without copying. `examples/games/gpu_interop.mica` draws a rotating, depth-tested
+cube and reads the center pixel back from the GPU to verify the result:
+
+```text
+$ MICA_FRAMES=30 mica run examples/games/gpu_interop.mica
+GPU: Apple M4 / OpenGL 2.1 Metal - 91.7
+center pixel read back from GPU: 240, 90, 80
+cube rendered: yes
+gl errors: 0
+```
+
+Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way with a
+`foreign` block.
+
+## The demos
+
+| Demo | What it shows |
+|---|---|
+| `bounce.mica` | the smallest windowed program |
+| `window_input.mica` | keyboard and mouse input, text, shapes |
+| `comet_garden.mica` | a complete original arcade game: thrust physics, collisions, particles, scoring, game over and restart; `COMET_BOT=1` lets an autopilot play |
+| `render3d.mica` | a software 3D pipeline in Mica: model/view/projection matrices, back-face culling, flat lighting, depth sorting, drawn through `draw_triangles` |
+| `ecs_swarm.mica` | 20k entities in an ECS with parallel physics; prints timing |
+| `allocators.mica` | arena vs pool vs reference-counted allocation |
+| `gpu_interop.mica` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
+
+```bash
+mica run --release examples/games/comet_garden.mica
+```

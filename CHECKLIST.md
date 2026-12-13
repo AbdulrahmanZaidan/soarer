@@ -1,0 +1,100 @@
+# Implementation checklist
+
+Status meanings:
+**Not started** · **In progress** · **Implemented** (works, no automated test) ·
+**Tested** (covered by automated tests) · **Documented** (tested and documented) ·
+**Verified** (documented, and checked end to end on real hardware or by an external tool,
+e.g. leak checker, GPU read-back, benchmark comparison against C).
+
+Last updated: 2026-12-13.
+
+## Compiler
+
+| Item | Status | Notes |
+|---|---|---|
+| Lexer (numbers, strings, interpolation, raw/multi-line strings, comments) | Documented | |
+| Parser (all statements and expressions, error recovery) | Documented | `docs/grammar.md` |
+| Type checker: inference, generics, constraints, unions, optionals, narrowing | Documented | |
+| Objects, inheritance, dynamic dispatch, traits with defaults | Documented | |
+| Shapes, operator overloading, `text()` | Documented | |
+| Choices with payloads, exhaustive match | Documented | |
+| Error handling: `fail`, `attempt`/`recover`, `defer`, inferred fallibility | Documented | |
+| Panics with source location and stack trace | Documented | `tests/panic` |
+| Diagnostics with fix suggestions (did-you-mean, missing `use`, unclosed block) | Documented | `tests/fail` |
+| Data-race checking for `parallel` | Documented | |
+| Escape checking for safe pointers | Documented | |
+| LLVM IR code generation (debug and release) | Verified | outputs match C versions of the benchmarks |
+| Mandatory keyword set (all 39) | Documented | `docs/keywords.md`, each keyword has a compiled example |
+| `ask ... into name: type` | Documented | `tests/run/ask.mica` |
+| Array slicing `xs[a..b]` | Documented | |
+| Generators (`yield`) | Not started | reserved; clear error today |
+| `wait` on a list of futures | Not started | |
+| Source-level debug info (DWARF line tables) | Not started | symbols are named, lines are not |
+| Freestanding / no-runtime mode | Not started | design in `docs/memory.md` |
+| Self-hosting compiler | Not started | the bootstrap compiler is Python |
+
+## Runtime
+
+| Item | Status | Notes |
+|---|---|---|
+| Atomic reference counting, deterministic `drop()` | Verified | macOS `leaks --atExit`: 0 leaks on the run tests |
+| Strings, lists, maps, sets, channels, futures | Documented | |
+| Thread pool for parallel loops, spawn/wait | Documented | |
+| Mutex and Atomic | Documented | |
+| Cycle collection | Not started | by design; documented |
+
+## Standard library
+
+| Item | Status | Notes |
+|---|---|---|
+| Prelude (collections helpers, sorting, search, I/O, env, random) | Documented | `tests/run/prelude.mica` |
+| `math` (vectors, quaternions, matrices, colors, collisions) | Documented | `tests/run/mathlib.mica` |
+| `window` (SDL2 window, input, 2D drawing, text, screenshots) | Verified | headless screenshots inspected; runs in toolchain tests |
+| `gl` (OpenGL context and functions) | Verified | GPU read-back check on Apple M4 |
+| `ecs` (generational entities, sparse-set stores) | Documented | `tests/run/ecs_memory.mica` |
+| `memory` (Arena, Pool) | Documented | `tests/run/ecs_memory.mica` |
+| File system, networking, JSON | Not started | |
+
+## Toolchain
+
+| Item | Status | Notes |
+|---|---|---|
+| `build`, `run`, `check` | Documented | |
+| `test` (parallel, .out/.in, expect-error/panic, debug-only) | Documented | |
+| `format` | Documented | golden test, idempotent |
+| `lint` | Documented | |
+| `new` | Documented | toolchain tests |
+| `add`, `remove`, `update`, `publish`, lock file with checksums | Documented | toolchain tests |
+| `bench` | Documented | |
+| `profile` | Documented | tried manually |
+| `debug` | Implemented | builds and launches lldb; not exercised automatically (macOS asks for permission) |
+| `docs` | Documented | |
+| `repl` | Documented | tried manually |
+| Language server (diagnostics, hover, definition, completion, symbols, formatting) | Documented | `tests/tools/lsp_smoke.py` |
+| VS Code extension (grammar, snippets, LSP client) | Implemented | JSON and JS validated; not packaged or installed in VS Code here |
+| CI workflow | Implemented | written for GitHub Actions; not run (no remote) |
+| Hosted package registry | Not started | the registry is a directory |
+
+## Game-development foundations
+
+| Item | Status | Notes |
+|---|---|---|
+| Native window with input | Verified | |
+| Playable 2D game (Comet Garden) | Verified | autopilot reaches game over; screenshots inspected |
+| 3D rendering demo | Verified | screenshot inspected |
+| ECS | Verified | 20k entity swarm runs with parallel physics |
+| Multithreaded simulation | Verified | swarm and entities benchmark |
+| Allocator demo | Verified | |
+| Large-entity benchmark | Verified | 1M entities, `benchmarks/RESULTS.md` |
+| GPU interop | Verified | OpenGL with zero-copy upload and read-back |
+
+## Documentation and project
+
+| Item | Status | Notes |
+|---|---|---|
+| README, getting started, reference, keywords, memory, concurrency, game dev, tooling, grammar, design | Verified | every `mica` example compiled and run by `tests/tools/check_docs.py` |
+| Documentation website | Implemented | `website/`, generated by `website/build.py` |
+| Benchmarks against C and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 5) |
+| Rust and Go benchmark versions | Not started | toolchains not installed |
+| Linux and Windows support | In progress | driver has Linux paths; untested. Windows not started |
+| Version control with meaningful commits | Verified | |

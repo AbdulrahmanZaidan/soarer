@@ -1,0 +1,88 @@
+# Mica
+
+Mica is a statically typed, compiled, general-purpose programming language with
+beginner-friendly English keywords and native performance. Programs compile through
+LLVM to native executables; memory is managed by deterministic reference counting
+(no garbage-collector pauses), and low-level control (pointers, manual allocation,
+C interop) is available behind an explicit `unsafe` opt-in.
+
+```mica
+use window
+use math
+
+object Ball
+    x: float = 400.0
+    y: float = 300.0
+    vx: float = 180.0
+
+    task update(dt: float)
+        x += vx * dt
+        when x < 10.0 or x > 790.0
+            vx = -vx
+        end
+    end
+end
+
+ball = Ball()
+win = Window("Bounce", 800, 600)
+loop while win.is_open()
+    win.poll()
+    ball.update(win.dt)
+    win.clear(rgb(20, 22, 30))
+    win.fill_circle(ball.x, ball.y, 10.0, rgb(250, 200, 80))
+    win.present()
+end
+```
+
+> **Status: experimental (0.1.0).** Mica is a working language with a native compiler,
+> runtime, standard library, tooling, tests and demos, but it is young and not
+> production-ready. See [CHECKLIST.md](CHECKLIST.md) for what is implemented,
+> tested and documented, and the known gaps.
+
+## Quick start
+
+Requirements: macOS on Apple silicon or Intel (Linux support is written but untested), Python 3.11+,
+clang (Xcode command-line tools), and SDL2 for windowed programs (`brew install sdl2`).
+
+```bash
+export PATH="$PWD/bin:$PATH"
+```
+
+```bash
+mica run examples/hello.mica
+```
+
+```bash
+mica new mygame && cd mygame && mica run
+```
+
+## What's in the box
+
+| Part | Where |
+|---|---|
+| Compiler (lexer, parser, type checker, LLVM IR code generator) | [compiler/mica](compiler/mica) |
+| Runtime (reference counting, strings, collections, threads, panics, I/O) | [runtime](runtime) |
+| Standard library (prelude, math, window, gl, ecs, memory) | [stdlib](stdlib) |
+| `mica` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [compiler/mica/cli.py](compiler/mica/cli.py) |
+| Language server and VS Code extension | [compiler/mica/lsp.py](compiler/mica/lsp.py), [editors/vscode](editors/vscode) |
+| Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
+| Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
+| Benchmarks against C and Python, with measured results | [benchmarks](benchmarks) |
+| Documentation and website | [docs](docs), [website](website) |
+
+## Documentation
+
+- [Getting started](docs/getting-started.md)
+- [Language reference](docs/reference.md)
+- [Keyword reference](docs/keywords.md)
+- [Memory model and safety](docs/memory.md)
+- [Concurrency](docs/concurrency.md)
+- [Game development with Mica](docs/gamedev.md)
+- [Toolchain and packages](docs/tooling.md)
+- [Grammar](docs/grammar.md)
+- [Design decisions](docs/design.md)
+- [Implementation checklist](CHECKLIST.md) and [project state](STATE.md)
+
+## License
+
+MIT, see [LICENSE](LICENSE).

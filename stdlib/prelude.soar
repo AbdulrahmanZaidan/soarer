@@ -203,21 +203,121 @@ task unique<T: Hashable>(xs: [T]) -> [T]
     give out
 end
 
--- In-place sort (ascending).  Introsort-style: quicksort with insertion sort for small runs.
+-- In-place sort (ascending). Introsort: quicksort (median of three), insertion sort for
+-- short runs, and heapsort when the recursion gets too deep, so the worst case stays
+-- O(n log n). Not stable. The comparison is `<` itself, so it is inlined.
 task sort<T: Comparable>(xs: [T])
-    sort_by(xs, (a: T, b: T) => a < b)
+    _introsort_asc(xs, 0, xs.len - 1, _depth_limit(xs.len))
 end
 
 -- Sorted copy.
 task sorted<T: Comparable>(xs: [T]) -> [T]
     out = xs.copy()
-    sort_by(out, (a: T, b: T) => a < b)
+    sort(out)
     give out
 end
 
--- In-place sort with a custom "comes before" test.
+-- In-place sort with a custom "comes before" test (same algorithm as `sort`).
 task sort_by<T>(xs: [T], less: task(T, T) -> bool)
-    _quicksort(xs, 0, xs.len - 1, less)
+    _quicksort(xs, 0, xs.len - 1, less, _depth_limit(xs.len))
+end
+
+task _depth_limit(n: int) -> int
+    d = 0
+    m = n
+    loop while m > 1
+        m = m / 2
+        d += 1
+    end
+    give 2 * d + 2
+end
+
+task _insertion_asc<T: Comparable>(xs: [T], lo: int, hi: int)
+    loop i from lo + 1 to hi
+        x = xs[i]
+        j = i
+        loop while j > lo and x < xs[j - 1]
+            xs[j] = xs[j - 1]
+            j -= 1
+        end
+        xs[j] = x
+    end
+end
+
+task _sift_asc<T: Comparable>(xs: [T], lo: int, start: int, n: int)
+    root = start
+    loop while 2 * root + 1 < n
+        child = 2 * root + 1
+        when child + 1 < n and xs[lo + child] < xs[lo + child + 1]
+            child += 1
+        end
+        when xs[lo + root] < xs[lo + child]
+            xs.swap(lo + root, lo + child)
+            root = child
+        otherwise
+            stop
+        end
+    end
+end
+
+task _heapsort_asc<T: Comparable>(xs: [T], lo: int, hi: int)
+    n = hi - lo + 1
+    loop k from n / 2 - 1 to 0 by -1
+        _sift_asc(xs, lo, k, n)
+    end
+    loop e from n - 1 to 1 by -1
+        xs.swap(lo, lo + e)
+        _sift_asc(xs, lo, 0, e)
+    end
+end
+
+task _introsort_asc<T: Comparable>(xs: [T], lo0: int, hi0: int, depth0: int)
+    lo = lo0
+    hi = hi0
+    depth = depth0
+    loop while hi - lo > 16
+        when depth == 0
+            _heapsort_asc(xs, lo, hi)
+            give
+        end
+        depth -= 1
+        mid = lo + (hi - lo) / 2
+        when xs[mid] < xs[lo]
+            xs.swap(mid, lo)
+        end
+        when xs[hi] < xs[lo]
+            xs.swap(hi, lo)
+        end
+        when xs[hi] < xs[mid]
+            xs.swap(hi, mid)
+        end
+        pivot = xs[mid]
+        i = lo
+        j = hi
+        loop while i <= j
+            loop while xs[i] < pivot
+                i += 1
+            end
+            loop while pivot < xs[j]
+                j -= 1
+            end
+            when i <= j
+                xs.swap(i, j)
+                i += 1
+                j -= 1
+            end
+        end
+        when j - lo < hi - i
+            _introsort_asc(xs, lo, j, depth)
+            lo = i
+        otherwise
+            _introsort_asc(xs, i, hi, depth)
+            hi = j
+        end
+    end
+    when lo < hi
+        _insertion_asc(xs, lo, hi)
+    end
 end
 
 task _insertion<T>(xs: [T], lo: int, hi: int, less: task(T, T) -> bool)
@@ -230,10 +330,43 @@ task _insertion<T>(xs: [T], lo: int, hi: int, less: task(T, T) -> bool)
     end
 end
 
-task _quicksort<T>(xs: [T], lo0: int, hi0: int, less: task(T, T) -> bool)
+task _heapsort_by<T>(xs: [T], lo: int, hi: int, less: task(T, T) -> bool)
+    n = hi - lo + 1
+    loop k from n / 2 - 1 to 0 by -1
+        _sift_by(xs, lo, k, n, less)
+    end
+    loop e from n - 1 to 1 by -1
+        xs.swap(lo, lo + e)
+        _sift_by(xs, lo, 0, e, less)
+    end
+end
+
+task _sift_by<T>(xs: [T], lo: int, start: int, n: int, less: task(T, T) -> bool)
+    root = start
+    loop while 2 * root + 1 < n
+        child = 2 * root + 1
+        when child + 1 < n and less(xs[lo + child], xs[lo + child + 1])
+            child += 1
+        end
+        when less(xs[lo + root], xs[lo + child])
+            xs.swap(lo + root, lo + child)
+            root = child
+        otherwise
+            stop
+        end
+    end
+end
+
+task _quicksort<T>(xs: [T], lo0: int, hi0: int, less: task(T, T) -> bool, depth0: int)
     lo = lo0
     hi = hi0
+    depth = depth0
     loop while hi - lo > 16
+        when depth == 0
+            _heapsort_by(xs, lo, hi, less)
+            give
+        end
+        depth -= 1
         mid = lo + (hi - lo) / 2
         -- median of three
         when less(xs[mid], xs[lo])
@@ -263,10 +396,10 @@ task _quicksort<T>(xs: [T], lo0: int, hi0: int, less: task(T, T) -> bool)
         end
         -- recurse into the smaller half, loop on the larger
         when j - lo < hi - i
-            _quicksort(xs, lo, j, less)
+            _quicksort(xs, lo, j, less, depth)
             lo = i
         otherwise
-            _quicksort(xs, i, hi, less)
+            _quicksort(xs, i, hi, less, depth)
             hi = j
         end
     end

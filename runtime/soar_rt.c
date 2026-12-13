@@ -813,15 +813,55 @@ const char *soar_str_cstr(SoarStr *s) { return s ? s->data : ""; }
 
 /* ------------------------------------------------------------------ string builder */
 void soar_sb_init(SoarSB *sb) {
-    sb->cap = 64;
+    sb->cap = SOAR_SB_INLINE;
     sb->len = 0;
-    sb->buf = (char *)malloc((size_t)sb->cap);
+    sb->buf = sb->small;
 }
 
-static void sb_grow(SoarSB *sb, int64_t extra) {
-    if (sb->len + extra + 1 <= sb->cap) return;
-    while (sb->len + extra + 1 > sb->cap) sb->cap *= 2;
-    sb->buf = (char *)realloc(sb->buf, (size_t)sb->cap);
+static void sb_grow_slow(SoarSB *sb, int64_t extra) {
+    int64_t c = sb->cap;
+    while (sb->len + extra + 1 > c) c *= 2;
+    if (sb->buf == sb->small) {
+        char *b = (char *)malloc((size_t)c);
+        if (!b) soar_panic("out of memory building a string", NULL);
+        memcpy(b, sb->small, (size_t)sb->len);
+        sb->buf = b;
+    } else {
+        sb->buf = (char *)realloc(sb->buf, (size_t)c);
+        if (!sb->buf) soar_panic("out of memory building a string", NULL);
+    }
+    sb->cap = c;
+}
+
+static inline void sb_grow(SoarSB *sb, int64_t extra) {
+    if (__builtin_expect(sb->len + extra + 1 > sb->cap, 0)) sb_grow_slow(sb, extra);
+}
+
+static void sb_release(SoarSB *sb) {
+    if (sb->buf != sb->small) free(sb->buf);
+    sb->buf = NULL;
+}
+
+/* decimal digits of v into the end of buf[32]; returns the start */
+static char *fmt_u64(char *end, uint64_t v) {
+    static const char pairs[] =
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    char *p = end;
+    while (v >= 100) {
+        unsigned d = (unsigned)(v % 100) * 2;
+        v /= 100;
+        *--p = pairs[d + 1];
+        *--p = pairs[d];
+    }
+    if (v >= 10) {
+        unsigned d = (unsigned)v * 2;
+        *--p = pairs[d + 1];
+        *--p = pairs[d];
+    } else
+        *--p = (char)('0' + v);
+    return p;
 }
 
 void soar_sb_cstr(SoarSB *sb, const char *s, int64_t n) {
@@ -847,14 +887,17 @@ void soar_sb_str_quoted(SoarSB *sb, SoarStr *s) {
 
 void soar_sb_i64(SoarSB *sb, int64_t v) {
     char buf[32];
-    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    soar_sb_cstr(sb, buf, n);
+    char *end = buf + sizeof buf;
+    char *p = fmt_u64(end, v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v);
+    if (v < 0) *--p = '-';
+    soar_sb_cstr(sb, p, end - p);
 }
 
 void soar_sb_u64(SoarSB *sb, uint64_t v) {
     char buf[32];
-    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-    soar_sb_cstr(sb, buf, n);
+    char *end = buf + sizeof buf;
+    char *p = fmt_u64(end, v);
+    soar_sb_cstr(sb, p, end - p);
 }
 
 static int fmt_double(char *buf, size_t sz, double v, int maxprec) {
@@ -928,8 +971,7 @@ void soar_sb_ptr(SoarSB *sb, void *p) {
 
 SoarStr *soar_sb_finish(SoarSB *sb) {
     SoarStr *s = soar_str_new(sb->buf, sb->len);
-    free(sb->buf);
-    sb->buf = NULL;
+    sb_release(sb);
     return s;
 }
 
@@ -937,8 +979,7 @@ void soar_sb_println(SoarSB *sb) {
     sb_grow(sb, 1);
     sb->buf[sb->len++] = '\n';
     fwrite(sb->buf, 1, (size_t)sb->len, stdout);
-    free(sb->buf);
-    sb->buf = NULL;
+    sb_release(sb);
 }
 
 void soar_print_cstr(const char *s, int64_t n) {
@@ -1118,15 +1159,44 @@ void soar_list_resize(SoarList *l, int64_t n, const void *fill, soar_drop_fn ere
         l->len = n;
         return;
     }
-    soar_list_reserve(l, n);
-    for (int64_t i = l->len; i < n; i++) {
-        if (fill) {
-            memcpy(l->data + i * l->esize, fill, (size_t)l->esize);
-            if (eretain) eretain(l->data + i * l->esize);
-        } else
-            memset(l->data + i * l->esize, 0, (size_t)l->esize);
-    }
+    if (n > l->cap * 2) {
+        /* a big jump (e.g. resize of a new list): allocate exactly, no power-of-two slack */
+        l->data = (char *)realloc(l->data, (size_t)(n * (l->esize ? l->esize : 1)));
+        if (!l->data) soar_panic("out of memory growing a list", NULL);
+        l->cap = n;
+    } else
+        soar_list_reserve(l, n);
+    int64_t es = l->esize, from = l->len, count = n - from;
+    char *dst = l->data + from * es;
     l->len = n;
+    if (count == 0) return;
+    if (!fill) {
+        memset(dst, 0, (size_t)(count * es));
+        return;
+    }
+    if (eretain) {
+        for (int64_t i = 0; i < count; i++) {
+            memcpy(dst + i * es, fill, (size_t)es);
+            eretain(dst + i * es);
+        }
+        return;
+    }
+    /* plain values: a byte pattern fills with memset; otherwise copy one element and
+       double the filled region (log2(count) memcpy calls) */
+    const unsigned char *f = (const unsigned char *)fill;
+    int same = 1;
+    for (int64_t b = 1; b < es; b++) same &= f[b] == f[0];
+    if (same) {
+        memset(dst, f[0], (size_t)(count * es));
+        return;
+    }
+    memcpy(dst, fill, (size_t)es);
+    int64_t done = 1;
+    while (done < count) {
+        int64_t k = done < count - done ? done : count - done;
+        memcpy(dst + done * es, dst, (size_t)(k * es));
+        done += k;
+    }
 }
 
 void soar_list_check(SoarList *l, const char *loc) {

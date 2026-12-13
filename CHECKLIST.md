@@ -101,7 +101,8 @@ Last updated: 2026-12-13.
 |---|---|---|
 | README, getting started, reference, keywords, memory, concurrency, game dev, tooling, grammar, design | Verified | every `soarer` example compiled and run by `tests/tools/check_docs.py` |
 | Documentation website | Tested | `website/build.py`; search, dark mode, highlighting checked in a browser |
-| Benchmarks against C and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 5) |
+| Benchmarks against C and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 11, Soarer and C runs interleaved; load average recorded) |
+| Optimisations: list TBAA, inline swap, introsort, string builder fusion, single-lookup map update, fast resize | Tested | benchmark outputs match C; `tests/run/sorting.soar` (incl. McIlroy adversary forcing the heapsort fallback); full suite in debug, release and -g |
 | Rust and Go benchmark versions | Not started | toolchains not installed |
 | Linux and Windows support | In progress | driver has Linux paths; untested. Windows not started |
 | Version control with meaningful commits | Verified | |

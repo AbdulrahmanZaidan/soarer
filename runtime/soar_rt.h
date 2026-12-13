@@ -37,9 +37,13 @@ typedef struct SoarMap {
     soar_drop_fn kdrop, vdrop;
 } SoarMap;
 
+/* String builder. Short results (up to SOAR_SB_INLINE bytes) never touch the heap; the
+   compiler allocates SoarSB on the stack ({ ptr, i64, i64, [104 x i8] } in codegen.py). */
+#define SOAR_SB_INLINE 104
 typedef struct SoarSB {
     char *buf;
     int64_t len, cap;
+    char small[SOAR_SB_INLINE];
 } SoarSB;
 
 typedef struct SoarClosure {

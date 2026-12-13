@@ -23,7 +23,7 @@ NOTES = {
     "fib": "recursive calls, fib(35)",
     "sieve": "sieve of Eratosthenes to 20M (bool list)",
     "nbody": "5-body simulation, 2M steps (f64 math)",
-    "sort": "sort 2M integers (Soarer: prelude quicksort; C: libc qsort; Python: timsort)",
+    "sort": "sort 2M integers (Soarer: prelude introsort, comparison inlined; C: libc qsort with a comparison callback; Python: timsort)",
     "strings_maps": "1M string concatenations + hash-map counts; join/split 200k items",
     "entities": "1M entity update, 30 steps (Soarer also runs 30 parallel steps)",
 }
@@ -42,6 +42,26 @@ def run(cmd, runs):
     return statistics.median(times), out
 
 
+def run_alternating(cmds, runs):
+    """Time several programs with their runs interleaved (A B A B ...), so a burst of
+    background load hits all of them alike. Returns {name: (median, output)}."""
+    for cmd in cmds.values():
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # warm-up
+    times = {k: [] for k in cmds}
+    outs, failed = {}, {}
+    for _ in range(runs):
+        for k, cmd in cmds.items():
+            if k in failed:
+                continue
+            t = time.perf_counter()
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            times[k].append(time.perf_counter() - t)
+            outs[k] = r.stdout
+            if r.returncode != 0:
+                failed[k] = r.stdout + r.stderr
+    return {k: (None, failed[k]) if k in failed else (statistics.median(times[k]), outs[k]) for k in cmds}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=5)
@@ -57,10 +77,9 @@ def main():
         mexe = os.path.join(tmp, "m_" + b)
         subprocess.run([os.path.join(ROOT, "bin", "soarer"), "build", "--release",
                         os.path.join(HERE, "soarer", b + ".soar"), "-o", mexe], check=True)
-        res["soarer"] = run([mexe], a.runs)
         cexe = os.path.join(tmp, "c_" + b)
         subprocess.run(["clang", "-O2", os.path.join(HERE, "c", b + ".c"), "-o", cexe, "-lm"], check=True)
-        res["c"] = run([cexe], a.runs)
+        res.update(run_alternating({"soarer": [mexe], "c": [cexe]}, a.runs))
         if not a.no_python:
             res["python"] = run([sys.executable, os.path.join(HERE, "python", b + ".py")], max(1, min(a.runs, 3)))
         rows.append((b, res))
@@ -75,6 +94,9 @@ def main():
         "# Benchmark results", "",
         f"Measured {datetime.date.today().isoformat()} on {cpu} ({os.cpu_count()} cores), {platform.system()} "
         f"{platform.release()}; {cc}; Python {platform.python_version()}.", "",
+        f"System load average when the run finished: {os.getloadavg()[0]:.1f} (1 min). Background load "
+        "makes the absolute times noisy; Soarer and C runs are interleaved, so their ratio is "
+        "less affected.", "",
         f"Wall-clock time per program run, median of {a.runs} runs after one warm-up run "
         "(Python: median of up to 3). Lower is better. Includes process start-up.", "",
         "| benchmark | what it measures | Soarer (release) | C (clang -O2) | Python 3 | Soarer / C |",

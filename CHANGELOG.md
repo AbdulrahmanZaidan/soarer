@@ -23,6 +23,13 @@
   `give` and `fail` already did.
 - Runtime compiled with function sections and linked with dead stripping: hello world
   went from 97.7 KB to 52.6 KB.
+- Faster code. List headers are marked as separate from elements, so lengths stay in
+  registers (sieve about 2x, nbody about 1.8x). Also: inline `swap`; `sort` is now an
+  introsort with an inlined comparison and a heapsort fallback; string concatenation
+  chains build once; string builders keep short strings on the stack; integers are
+  formatted without printf; `m[k] = (m.get(k) ?? d) + x` does a single lookup; faster
+  `resize`. Against C (same machine, interleaved runs): fib 0.98x, sieve 1.33x,
+  nbody 1.16x, sort 0.67x, strings_maps 0.91x.
 - Debugger: DWARF descriptions of variables (locals, parameters, `me`, top-level) and
   types (objects, shapes, enums, optionals, tuples, lists, strings); `-g` builds use `-O0`;
   lldb formatters in `tools/lldb/soarer_lldb.py`, loaded by `soarer debug`.

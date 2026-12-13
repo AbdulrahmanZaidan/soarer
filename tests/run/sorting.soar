@@ -1,0 +1,111 @@
+-- sort/sort_by/sorted on many shapes of input, including the heapsort fallback.
+task is_sorted(xs: [int]) -> bool
+    loop i from 1 until xs.len
+        when xs[i - 1] > xs[i]
+            give false
+        end
+    end
+    give true
+end
+
+task total(xs: [int]) -> int
+    s = 0
+    each x in xs
+        s += x
+    end
+    give s
+end
+
+task make(kind: int, n: int, seed0: int) -> [int]
+    xs: [int] = []
+    seed = seed0
+    loop i from 0 until n
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        when kind == 0
+            xs.push(seed % 1000)
+        otherwise when kind == 1
+            xs.push(i)
+        otherwise when kind == 2
+            xs.push(n - i)
+        otherwise when kind == 3
+            xs.push(7)
+        otherwise
+            xs.push(when i < n / 2 => i otherwise n - i)
+        end
+    end
+    give xs
+end
+
+bad = 0
+checked = 0
+loop kind from 0 to 4
+    each n in [0, 1, 2, 3, 16, 17, 18, 31, 100, 1000, 20000]
+        xs = make(kind, n, 42 + n)
+        before = total(xs)
+        ys = sorted(xs)
+        sort(xs)
+        zs = make(kind, n, 42 + n)
+        sort_by(zs, (a: int, b: int) => a > b)
+        ok = is_sorted(xs) and total(xs) == before and xs.len == n and is_sorted(ys)
+        loop i from 0 until zs.len
+            when zs[i] != xs[n - 1 - i]
+                ok = false
+            end
+        end
+        when not ok
+            bad += 1
+            show "failed: kind $kind n $n"
+        end
+        checked += 1
+    end
+end
+show "checked $checked, failed $bad"
+
+-- McIlroy's adversary: a comparator that decides values lazily so that quicksort makes
+-- about n*n/4 comparisons. The introsort depth limit switches to heapsort, which keeps
+-- the count near n*log2(n).
+n = 5000
+gas = n
+vals: [int] = []
+vals.resize(n, gas)
+solid = 0
+candidate = 0
+compares = 0
+idx: [int] = []
+loop i from 0 until n
+    idx.push(i)
+end
+sort_by(idx, task(x: int, y: int) -> bool
+    compares += 1
+    when vals[x] == gas and vals[y] == gas
+        when x == candidate
+            vals[x] = solid
+        otherwise
+            vals[y] = solid
+        end
+        solid += 1
+    end
+    when vals[x] == gas
+        candidate = x
+    otherwise when vals[y] == gas
+        candidate = y
+    end
+    give vals[x] < vals[y]
+end)
+ordered = true
+loop i from 1 until n
+    when vals[idx[i - 1]] > vals[idx[i]]
+        ordered = false
+    end
+end
+show ordered, compares < 40 * n * 13, compares > n
+-- strings and floats
+words = ["pear", "apple", "fig", "banana", "cherry", "apple"]
+sort(words)
+show words
+fs = [3.5, -1.0, 2.25, 0.0, 10.0]
+sort(fs)
+show fs
+by_len = ["ccc", "a", "bb", "dddd"]
+sort_by(by_len, (a: str, b: str) => a.len > b.len)
+show by_len

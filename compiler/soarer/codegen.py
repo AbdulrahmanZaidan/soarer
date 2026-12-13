@@ -67,6 +67,8 @@ class FnState:
         self.attempts = []
         self.slots = {}
         self.gen = None  # generator handle inside a generator body
+        self.tbaa = {}  # pointer temp -> "hdr" | "data" | "elem" (see CodeGen.load)
+        self.data_bases = set()
         self.gen_me_copy = None
         self.gen_pre = []
         self.coro_tail = []
@@ -516,18 +518,47 @@ class CodeGen:
         self.emit(f"store {lt} {v}, ptr {p}")
         return p
 
+    # Type-based alias information: list header fields and list elements live in
+    # different allocations, so a store to an element never changes a header field.
+    # Telling LLVM lets it keep a list's length and data pointer in registers across
+    # element writes. Only accesses recognised here are tagged; all others stay
+    # conservative (untagged accesses may alias anything).
+    def tbaa_tag(self, kind):
+        tags = getattr(self, "_tbaa", None)
+        if tags is None:
+            root = self.md('!{!"soarer tbaa"}')
+            tags = self._tbaa = {}
+            for k, nm in (("hdr", "list header"), ("elem", "list element")):
+                ty = self.md(f'!{{!"{nm}", {root}, i64 0}}')
+                tags[k] = self.md(f"!{{{ty}, {ty}, i64 0}}")
+        return tags[kind]
+
     def load(self, lt, p):
         t = self.tmp()
-        self.emit(f"{t} = load {lt}, ptr {p}")
+        kind = self.f.tbaa.get(p)
+        if kind is None:
+            self.emit(f"{t} = load {lt}, ptr {p}")
+            return t
+        self.emit(f"{t} = load {lt}, ptr {p}, !tbaa {self.tbaa_tag('elem' if kind == 'elem' else 'hdr')}")
+        if kind == "data":
+            self.f.data_bases.add(t)
         return t
 
     def store(self, lt, v, p):
-        self.emit(f"store {lt} {v}, ptr {p}")
+        kind = self.f.tbaa.get(p)
+        if kind is None:
+            self.emit(f"store {lt} {v}, ptr {p}")
+        else:
+            self.emit(f"store {lt} {v}, ptr {p}, !tbaa {self.tbaa_tag('elem' if kind == 'elem' else 'hdr')}")
 
     def gep(self, lt, p, *idx):
         t = self.tmp()
         ids = ", ".join(f"i32 {i}" if isinstance(i, int) else i for i in idx)
         self.emit(f"{t} = getelementptr inbounds {lt}, ptr {p}, {ids}")
+        if lt == "%SoarList" and len(idx) == 2:
+            self.f.tbaa[t] = "data" if idx[1] == 5 else "hdr"
+        elif (p in self.f.data_bases and len(idx) == 1) or self.f.tbaa.get(p) == "elem":
+            self.f.tbaa[t] = "elem"  # an element, or a field inside one
         return t
 
     def extract(self, lt, v, i):
@@ -1473,7 +1504,7 @@ class CodeGen:
                 vals.append(p.value)
             else:
                 vals.append((self.ty(p), self.gen_borrow(p)))
-        sb = self.alloca("{ ptr, i64, i64 }")
+        sb = self.alloca("{ ptr, i64, i64, [104 x i8] }")  # SoarSB with its inline buffer
         self.rt("soar_sb_init", "void", ["ptr"], [sb])
         for v in vals:
             if isinstance(v, str):
@@ -1523,8 +1554,74 @@ class CodeGen:
                 val = self.gen_expr(s.value)
             self.declare_var(v, val)
             return
+        if self.try_map_update(s):
+            return
         val = self.gen_expr(s.value)
         self.store_lvalue(t, val)
+
+    # --- m[k] = (m.get(k) ?? d) OP x  as a single hash lookup -----------------------
+    def pure_expr(self, e):
+        """Side-effect free and cheap to evaluate twice: locals, literals, me-fields."""
+        if isinstance(e, (A.IntLit, A.FloatLit, A.StrLit, A.BoolLit, A.CharLit)):
+            return True
+        if isinstance(e, A.Name):
+            return e.ref is not None and e.ref[0] in ("var", "field")
+        return False
+
+    def same_expr(self, a, b):
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, A.Name):
+            return a.ref == b.ref and a.name == b.name
+        if isinstance(a, (A.IntLit, A.FloatLit, A.StrLit, A.BoolLit, A.CharLit)):
+            return a.value == b.value
+        return False
+
+    def try_map_update(self, s):
+        t, v = s.target, s.value
+        if not (isinstance(t, A.Index) and getattr(t, "ikind", None) == "map"):
+            return False
+        if not (isinstance(v, A.Binary) and v.op in ("+", "-", "*", "|", "&", "^")
+                and getattr(v, "method", None) is None):
+            return False
+        mt = resolve(self.ty(t.obj))
+        vt = resolve(mt.v)
+        if not (isinstance(vt, Prim) and vt.kind in ("int", "float") and resolve(self.ty(v)) is vt):
+            return False
+        c = v.left
+        if not (isinstance(c, A.Binary) and c.op == "??" and isinstance(c.right, (A.IntLit, A.FloatLit))):
+            return False
+        g = c.left
+        if not (isinstance(g, A.Call) and getattr(g, "ckind", None) == "builtin"
+                and getattr(g, "bname", None) == "map.get" and len(g.cargs) == 1):
+            return False
+        if not (self.pure_expr(t.obj) and self.pure_expr(t.index) and self.pure_expr(v.right)
+                and self.same_expr(g.recv, t.obj) and self.same_expr(g.cargs[0], t.index)):
+            return False
+        m = self.gen_borrow(t.obj)
+        k = self.gen_expr(t.index)
+        kp = self.spill(mt.k, k)
+        x = self.gen_borrow(v.right)
+        d = self.gen_expr(c.right)
+        ins = self.alloca("i1")
+        slot = self.rt("soar_map_slot", "ptr", ["ptr", "ptr", "ptr"], [m, kp, ins])
+        inserted = self.load("i1", ins)
+        lt = self.lt(vt)
+        res = self.alloca(lt)
+        yes, no, done = self.label("ins"), self.label("upd"), self.label("mupd")
+        self.cbr(inserted, yes, no)
+        self.block(no)
+        self.release(mt.k, k)
+        self.store(lt, self.load(lt, slot), res)
+        self.br(done)
+        self.block(yes)
+        self.store(lt, d, res)
+        self.br(done)
+        self.block(done)
+        old = self.load(lt, res)
+        r = self.binop_values(v, old, x, vt, self.ty(v.right))
+        self.store(lt, r, slot)
+        return True
 
     def store_lvalue(self, t, val):
         """Store an owned value into an assignable expression."""
@@ -2745,6 +2842,12 @@ class CodeGen:
             return self.gen_overloaded(e)
         lt_t = self.ty(e.left)
         rt_t = self.ty(e.right)
+        if op == "+" and resolve(lt_t) is STR and resolve(rt_t) is STR:
+            parts = self.concat_parts(e)
+            if len(parts) > 2 or any(not self.is_str_expr(p) for p in parts):
+                # a + b + str(n) ...: one builder, one allocation, no temporaries
+                sb = self.build_string(parts)
+                return self.rt("soar_sb_finish", "ptr", ["ptr"], [sb])
         if getattr(e, "cmp", None) == "empty":
             other, ot = (e.left, lt_t) if isinstance(e.right, A.EmptyLit) else (e.right, rt_t)
             v = self.gen_borrow(other)
@@ -2763,6 +2866,21 @@ class CodeGen:
         a = self.gen_borrow(e.left)
         b = self.gen_borrow(e.right)
         return self.binop_values(e, a, b, lt_t, rt_t)
+
+    def concat_parts(self, e):
+        """Operands of a chain of string `+`, with `str(x)` unwrapped to x."""
+        if (isinstance(e, A.Binary) and e.op == "+" and getattr(e, "method", None) is None
+                and resolve(self.ty(e)) is STR):
+            return self.concat_parts(e.left) + self.concat_parts(e.right)
+        if (isinstance(e, A.Call) and getattr(e, "ckind", None) == "builtin"
+                and getattr(e, "bname", None) == "str" and len(e.cargs) == 1):
+            return [e.cargs[0]]
+        if isinstance(e, A.Interp):
+            return list(e.parts)
+        return [e]
+
+    def is_str_expr(self, p):
+        return not isinstance(p, str) and resolve(self.ty(p)) is STR
 
     def binop_values(self, e, a, b, lt_t, rt_t):
         op = e.op
@@ -4657,9 +4775,16 @@ class CodeGen:
                 self.retain(et, v)
                 return v
             if name == "swap":
+                # inline: two bounds checks and two plain loads/stores (ownership moves with
+                # the values, so no retain/release is needed)
                 i = self.gen_borrow(args[0])
                 j = self.gen_borrow(args[1])
-                self.rt("soar_list_swap", "void", ["ptr", "i64", "i64", "ptr"], [l, i, j, loc])
+                pi = self.list_elem_addr(l, i, et, e.span)
+                pj = self.list_elem_addr(l, j, et, e.span)
+                a = self.load(elt, pi)
+                b = self.load(elt, pj)
+                self.store(elt, b, pi)
+                self.store(elt, a, pj)
                 return None
             if name == "view":
                 n = self.load("i64", self.gep("%SoarList", l, 0, 2))

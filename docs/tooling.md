@@ -20,6 +20,24 @@ Without a file argument, `run`, `build` and `check` use the current project's en
 **Debug builds** (default) are compiled at `-O1` with integer-overflow checks, no inlining
 of Soarer tasks, and symbol export so panics print complete stack traces.
 **Release builds** (`--release`) use `-O2` and drop overflow checks; bounds checks stay.
+Unused code is stripped at link time, so a hello-world executable is about 52 KB.
+
+What the compiler does for speed, beyond LLVM's own passes:
+
+- **List alias information.** List lengths and data pointers are marked as never sharing
+  memory with list elements, so LLVM keeps them in registers while a loop writes elements.
+  This made the sieve benchmark about 2x faster and nbody about 1.8x faster.
+- **Inline `swap`.** `swap` on a list is plain loads and stores, not a runtime call.
+- **`sort` is an introsort** that compares with `<` directly, so the comparison is inlined.
+  It switches to heapsort when recursion gets deep, so even adversarial input stays
+  O(n log n). `sort_by` uses the same algorithm with your comparison.
+- **String building.** Chains such as `a + b + str(n)` and `"$a$b"` are written into one
+  builder and allocated once. The builder keeps short strings (up to 104 bytes) on the
+  stack, and integers are formatted without `printf`.
+- **Single-lookup map updates.** `m[k] = (m.get(k) ?? d) + x` hashes the key once, when
+  the map, key and `x` are plain variables or literals.
+- **`resize` fills fast.** It uses `memset` for byte patterns and doubling copies for
+  other values, and allocates exactly when a list grows a lot at once.
 
 The compiler is written in Python (the bootstrap compiler) and produces LLVM IR, which
 clang compiles to machine code together with the C runtime. The runtime is compiled once

@@ -1,0 +1,32 @@
+nums = [5, 3, 9, 1, 7]
+show nums.map(x => x * 2)
+show nums.filter(x => x > 4)
+show nums.reduce(0, (acc, x) => acc + x)
+show nums.sum(), nums.max_of(), min(3, 8), clamp(15, 0, 10), abs(-4.5)
+show nums.sorted(), nums
+nums.sort()
+show nums, nums.search(7), nums.search(4)
+words = ["pear", "fig", "banana"]
+words.sort_by((a, b) => a.len < b.len)
+show words, words.join(" | ")
+show nums.any(x => x > 8), nums.all(x => x > 0), nums.count(x => x % 2 == 1)
+show unique([1, 1, 2, 3, 2]), range_list(0, 5), zip([1, 2], ["a", "b"])
+big: [int] = []
+loop i from 0 until 1000
+    big.push((i * 7919) % 1000)
+end
+big.sort()
+ok = true
+loop i from 1 until big.len
+    when big[i - 1] > big[i]
+        ok = false
+    end
+end
+show ok, big.len
+m = Mutex()
+counter = Atomic()
+parallel loop i from 0 until 100
+    counter.add(1)
+end
+show counter.get()
+show env("HOME") != empty

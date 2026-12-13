@@ -35,6 +35,7 @@ class Parser:
         self.r = reporter
         self.p = 0
         self.nl_depth = 0  # newlines at other bracket depths are insignificant
+        self.no_lambda_depth = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
         self.in_foreign = None
         self.no_struct_lit = False
 
@@ -703,8 +704,14 @@ class Parser:
         while self.accept(","):
             pats.append(self.parse_pattern())
         guard = None
-        if self.accept("when"):
-            guard = self.parse_expr()
+        kw = self.accept("when")
+        if kw:
+            saved = self.no_lambda_depth
+            self.no_lambda_depth = kw.depth
+            try:
+                guard = self.parse_expr()
+            finally:
+                self.no_lambda_depth = saved
         self.expect("=>", help="each match arm is written `pattern => statement`")
         if expr_arms:
             body = self.parse_expr()
@@ -1142,7 +1149,7 @@ class Parser:
             self.advance()
             return self.string_expr(t)
         if k == "ident":
-            if self.peek().is_("=>"):
+            if self.peek().is_("=>") and t.depth != self.no_lambda_depth:
                 self.advance()
                 self.advance()
                 body = self.parse_expr()
@@ -1301,8 +1308,14 @@ class Parser:
 
     def parse_when_expr(self):
         # value form:  when cond => a otherwise b
-        st = self.advance().span
-        cond = self.parse_expr()
+        kw = self.advance()
+        st = kw.span
+        saved = self.no_lambda_depth
+        self.no_lambda_depth = kw.depth
+        try:
+            cond = self.parse_expr()
+        finally:
+            self.no_lambda_depth = saved
         self.expect("=>", help="a `when` expression is written `when cond => a otherwise b`")
         a = self.parse_expr()
         self.expect("otherwise")

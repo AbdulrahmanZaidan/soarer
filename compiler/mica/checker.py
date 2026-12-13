@@ -391,9 +391,25 @@ class Checker:
                                 bi.subs.append(info)
 
     # ================================================================ type resolution
+    def cur_subst(self):
+        """Type parameters visible in the task being checked (lambdas see their parents')."""
+        out = {}
+        f = self.fn
+        chain = []
+        while f is not None:
+            chain.append(f)
+            f = f.parent
+        for f in reversed(chain):
+            if f.owner is not None and getattr(f.owner, "subst", None):
+                out.update(f.owner.subst)
+            if f.subst:
+                out.update({k: v for k, v in f.subst.items() if not k.startswith("$")})
+        return out
+
     def resolve_type(self, te, subst=None, module=None) -> object:
         module = module or self.module
-        subst = subst or {}
+        if not subst:
+            subst = self.cur_subst() if self.fn is not None else {}
         if te is None:
             return ERR
         if isinstance(te, A.TName):
@@ -1015,6 +1031,7 @@ class Checker:
             fi.ret = TypeVar(origin=decl.name_span)
         if decl.foreign_lib is not None:
             fi.foreign = True
+            fi.fails_directly = "fails" in attrs  # the C function may set the error flag
             fi.cname = decl.name
             if "cname" in attrs and attrs["cname"].args:
                 fi.cname = attrs["cname"].args[0].value

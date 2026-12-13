@@ -52,7 +52,8 @@ Expected: 31 passed in both modes; "all tool tests passed"; all doc examples ok.
 3. DWARF variable info (`DILocalVariable`, type descriptions) so lldb can print Mica values.
 4. Standard library: JSON, networking, time/date.
 5. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name).
-6. Freestanding mode: `--freestanding` flag, runtime subset without threads/I/O.
+6. Freestanding: run the thumbv7em object on a real board or QEMU; optional fixed-capacity
+   collections that work without a heap.
 7. Start the self-hosted compiler: port the lexer to Mica first.
 8. Package the VS Code extension and run the CI workflow on GitHub.
 

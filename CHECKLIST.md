@@ -30,7 +30,7 @@ Last updated: 2026-12-13.
 | Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.mica`; leak count 0; not yet in objects/lambdas |
 | `wait` on a list of futures | Documented | `tests/run/wait_all.mica` |
 | Source-level debug info (DWARF line tables) | Tested | `mica build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
-| Freestanding / no-runtime mode | Not started | design in `docs/memory.md` |
+| Freestanding / no-runtime mode | Verified | object with no undefined symbols, linked into a C host; cross-compiled for aarch64, x86-64, thumbv7em (not run on real boards) |
 | Self-hosting compiler | Not started | the bootstrap compiler is Python |
 
 ## Runtime

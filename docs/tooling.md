@@ -11,6 +11,8 @@ all options.
 | `mica build file.mica [-o out] [--release]` | produce a native executable |
 | `mica check file.mica` | type-check only (fast feedback) |
 | `mica build --emit-ir out.ll` | also write the LLVM IR |
+| `mica build -g` | include DWARF line information for debuggers |
+| `mica build --freestanding [--target triple]` | an object file with no runtime or libc (see [memory.md](memory.md#freestanding-mode)) |
 
 Without a file argument, `run`, `build` and `check` use the current project's entry point
 (see below) and `build` writes to `build/<name>`.

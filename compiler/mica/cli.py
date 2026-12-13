@@ -42,6 +42,14 @@ def _default_output(file):
 def cmd_build(a):
     from .driver import build
     f = _entry(a.file)
+    if a.freestanding:
+        from .driver import build_freestanding
+        out = a.output or _out_name(f) + ".o"
+        t = time.time()
+        build_freestanding(f, out, target=a.target, emit_ir=a.emit_ir)
+        if not a.quiet:
+            print(f"built {out} (freestanding object, {time.time() - t:.2f}s)", file=sys.stderr)
+        return 0
     out = a.output or _default_output(f)
     t = time.time()
     build(f, out, debug=not a.release, emit_ir=a.emit_ir, keep=a.keep_ir,
@@ -302,6 +310,9 @@ def main(argv=None):
     b.add_argument("--emit-ir", metavar="FILE", help="also write the LLVM IR to FILE")
     b.add_argument("--keep-ir", action="store_true")
     b.add_argument("-g", action="store_true", help="include source-level debug information (DWARF)")
+    b.add_argument("--freestanding", action="store_true",
+                   help="build an object file that needs no C library or Mica runtime (for kernels, firmware)")
+    b.add_argument("--target", help="target triple for --freestanding, e.g. aarch64-none-elf")
     b.add_argument("-q", "--quiet", action="store_true")
 
     r = add("run", cmd_run, "compile and run a program (or the current project)")

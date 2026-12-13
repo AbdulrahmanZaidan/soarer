@@ -34,6 +34,8 @@ they can be revisited deliberately.
 | Standard library modules written in Mica | `math`, `ecs`, `memory`, `window` and `gl` dogfood the language and its C interop; only the core runtime is C. |
 | Window and GPU access through SDL2 and OpenGL | Widely available, simple C APIs; OpenGL is still shipped on macOS (as a Metal-backed layer) and on Linux/Windows. |
 
+| Freestanding builds generate their panic entry points in IR and use a weak `mica_on_panic` | One clang invocation produces a self-contained object for any target, and the host can plug in its own reporting without a linker script. |
+
 ## Things deliberately left out (for now)
 
 - **Tracing garbage collection**: conflicts with the no-pause goal.

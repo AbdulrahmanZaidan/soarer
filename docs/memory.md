@@ -117,8 +117,34 @@ management is spread evenly over the program as reference-count updates and free
 Programs that need zero allocation in a hot loop can preallocate (`reserve`), use shapes
 and fixed arrays, or use the arena and pool allocators.
 
-## Freestanding mode (planned)
+## Freestanding mode
 
-A mode that compiles without the C runtime (for kernels and microcontrollers) is designed
-but not implemented: it needs a runtime subset without threads, I/O or heap allocation.
-See the [checklist](../CHECKLIST.md).
+`mica build --freestanding file.mica -o module.o` compiles to a relocatable object file
+that needs no C library, no Mica runtime and no heap, for kernels, bootloaders and
+microcontrollers. `--target` cross-compiles to any target clang supports, for example
+`aarch64-none-elf`, `x86_64-unknown-none-elf` or `thumbv7em-none-eabi` (Cortex-M).
+
+- Entry points are tasks marked `@export` (or `@export("c_name")`); everything not
+  reachable from them is removed. There is no main program, so top-level statements are
+  rejected.
+- Freestanding code can use numbers, `bool`, `char`, shapes, fixed arrays `[N]T`, choices,
+  pointers and `unsafe`, and `foreign` functions. Anything that needs the heap or the
+  operating system (text values, lists, maps, objects, closures, `show`, errors, threads)
+  is reported by the compiler with the feature that caused it.
+- Safety checks stay on. A failed check calls `mica_on_panic(message, location)`, which the
+  host may define (it must not return); the default executes a trap instruction.
+- The object may reference `memcpy`/`memset` and the compiler's helper routines
+  (`__aeabi_*`, `__divdi3`, ...), which every bare-metal toolchain provides.
+
+`examples/freestanding/kernel.mica` and `host.c` show a module and a C program that uses it:
+
+```text
+$ mica build --freestanding examples/freestanding/kernel.mica -o kernel.o
+$ nm -u kernel.o                       (no undefined symbols)
+$ cc examples/freestanding/host.c kernel.o -o host && ./host
+bounced=2  x: 15 1002 -4  v: 5 -4 7
+fletcher16("abcde") = 51440 (expected 51440)
+table(7) = 49
+table(8) = ...
+panic caught by host: index out of bounds at .../kernel.mica:49:10
+```

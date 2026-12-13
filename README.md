@@ -67,6 +67,7 @@ mica new mygame && cd mygame && mica run
 | Language server and VS Code extension | [compiler/mica/lsp.py](compiler/mica/lsp.py), [editors/vscode](editors/vscode) |
 | Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
 | Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
+| Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
 | Benchmarks against C and Python, with measured results | [benchmarks](benchmarks) |
 | Documentation and website | [docs](docs), [website](website) |
 

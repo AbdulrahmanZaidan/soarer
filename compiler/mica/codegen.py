@@ -576,8 +576,9 @@ class CodeGen:
     def generate(self) -> str:
         ch = self.checker
         self.decl_tls()
-        # error helpers used by the runtime
-        self.gen_error_glue()
+        # error helpers used by the runtime (there is no runtime in freestanding builds)
+        if not self.opts.get("freestanding"):
+            self.gen_error_glue()
         i = 0
         while i < len(ch.all_fns):
             fi = ch.all_fns[i]
@@ -590,7 +591,10 @@ class CodeGen:
                 continue
             self.emitted.add(fi.id)
             self.gen_function(fi)
-        self.gen_main()
+        if self.opts.get("freestanding"):
+            self.check_freestanding_top()
+        else:
+            self.gen_main()
         # vtables may request more instances; loop until stable
         while i < len(ch.all_fns):
             fi = ch.all_fns[i]
@@ -603,6 +607,8 @@ class CodeGen:
             self.gen_function(fi)
         self.gen_vtables()
         self.gen_itables()
+        if self.opts.get("freestanding"):
+            self.gen_freestanding_panics()
         ch.compute_may_fail()
         target = self.opts.get("triple")
         head = ["; Mica generated module", f'source_filename = "{self.opts.get("source", "main.mica")}"']
@@ -654,6 +660,44 @@ class CodeGen:
             self.err_check(force=True)
             self.ret("ret i32 0")
             self.finish_helper("define i32 @main(i32 %argc, ptr %argv)")
+
+    def gen_freestanding_panics(self):
+        """Freestanding builds carry their own panic entry points: each reports through
+        `mica_on_panic(message, location)`, a weak symbol the host can replace (the default
+        executes a trap instruction)."""
+        sigs = {
+            "mica_panic": (["ptr %m", "ptr %l"], None),
+            "mica_panic_index": (["i64 %i", "i64 %n", "ptr %l"], "index out of bounds"),
+            "mica_panic_div": (["ptr %l"], "division by zero"),
+            "mica_panic_overflow": (["ptr %l"], "integer overflow"),
+            "mica_panic_unwrap": (["ptr %l"], "value is empty"),
+            "mica_panic_key": (["ptr %l"], "missing key"),
+            "mica_panic_assert": (["ptr %a", "ptr %l"], "assertion failed"),
+        }
+        self.out_funcs.append("declare void @llvm.trap() cold noreturn nounwind\n"
+                              "define weak void @mica_on_panic(ptr %m, ptr %l) noreturn nounwind {\n"
+                              "entry:\n  call void @llvm.trap()\n  unreachable\n}")
+        for name, (params, msg) in sigs.items():
+            self.decls.pop(name, None)
+            m = "%m" if msg is None else self.cstr(msg)
+            self.out_funcs.append(f"define void @{name}({', '.join(params)}) noreturn nounwind {{\n"
+                                  f"entry:\n  call void @mica_on_panic(ptr {m}, ptr %l)\n  unreachable\n}}")
+
+    def check_freestanding_top(self):
+        """Freestanding programs have no `main`: top-level code would never run."""
+        ch = self.checker
+        for st in ch.main_fn.body or []:
+            if type(st).__name__ in ("FuncDecl", "TypeDecl", "EnumDecl", "AliasDecl", "Use", "ForeignBlock",
+                                     "Fixed", "Pass"):
+                continue
+            if getattr(st, "is_fixed", False) or getattr(st, "fixed", False):
+                continue
+            ch.error("freestanding programs have no main program, so top-level statements never run",
+                     st.span, help="move this into a task marked `@export` and call it from your host code")
+            return
+        if not any(fi.exported for fi in ch.all_fns):
+            ch.error("a freestanding program needs at least one `@export` task as an entry point", None,
+                     help='write `@export task kernel_main()` (or `@export("c_name") task ...`)')
 
     def init_name(self, fi):
         return "@" + qname(f"top.{fi.module.name}")

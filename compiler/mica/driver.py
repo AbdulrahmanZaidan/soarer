@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -238,6 +239,74 @@ def link_flags(libs):
         else:
             out.append("-l" + lib)
     return out
+
+
+# Undefined symbols allowed in a freestanding object, and what other runtime symbols mean.
+FREESTANDING_OK = {"memcpy", "memmove", "memset", "memcmp", "bzero", "__bzero", "mica_on_panic"}
+FREESTANDING_FEATURES = [
+    ("mica_str", "text (`str`) values"), ("mica_sb_", "`show` or string interpolation"),
+    ("mica_list", "lists"), ("mica_map", "maps"), ("mica_set", "sets"),
+    ("mica_alloc", "objects, closures or other heap values"), ("mica_release", "heap values"),
+    ("mica_retain", "heap values"), ("mica_err", "errors (`fail` / `attempt`)"),
+    ("mica_set_error", "errors (`fail` / `attempt`)"), ("mica_spawn", "`spawn`"),
+    ("mica_pool", "`parallel`"), ("mica_par", "`parallel`"), ("mica_chan", "channels"),
+    ("mica_gen", "generators"), ("mica_future", "`wait`"), ("mica_sleep", "`wait` with seconds"),
+    ("mica_read", "`ask` / reading input"), ("mica_clock", "`clock()`"), ("mica_random", "random numbers"),
+    ("mica_raw_alloc", "`alloc` (manual heap allocation)"), ("mica_raw_free", "`free`"),
+    ("mica_", "the Mica runtime"),
+]
+
+
+def build_freestanding(path, output, reporter=None, target=None, emit_ir=None):
+    """Compile to a relocatable object file that needs no C library or Mica runtime.
+
+    Only `@export` tasks are entry points; everything unreachable from them is removed.
+    """
+    reporter = reporter or Reporter()
+    prog, ch = frontend(path, reporter, None, False)
+    cg = CodeGen(ch, {"debug": False, "source": os.path.basename(path), "freestanding": True,
+                      "triple": target})
+    ir = cg.generate()
+    reporter.check()
+    if emit_ir:
+        with open(emit_ir, "w") as fh:
+            fh.write(ir)
+    cc = find_cc()
+    base = output + f".{os.getpid()}.{threading.get_ident()}"
+    tflags = ["-target", target] if target else []
+    try:
+        with open(base + ".ll", "w") as fh:
+            fh.write(ir)
+        steps = [[cc, "-O2", "-c", "-x", "ir", base + ".ll", "-o", output, "-Wno-override-module"] + tflags]
+        for cmd in steps:
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise CompileError("freestanding build failed:\n" + res.stderr.strip())
+        nm = subprocess.run(["nm", "-u", output], capture_output=True, text=True).stdout.split()
+        undefined = sorted({s.lstrip("_") if s.startswith("_") else s for s in nm})
+        # compiler-rt / libgcc helpers (64-bit division on 32-bit targets, soft float) are
+        # provided by every bare-metal toolchain
+        helper = re.compile(r"^_?_(aeabi_|(u?(div|mod)|mul|ashl|ashr|lshr)[dt]i3|.*[sdt]f[0-9]?$|fix|float|extend|trunc)")
+        bad = [u for u in undefined if u not in FREESTANDING_OK and not helper.match(u)]
+        if bad:
+            feats = []
+            for u in bad:
+                f = next((desc for pre, desc in FREESTANDING_FEATURES if u.startswith(pre)), f"`{u}`")
+                if f not in feats:
+                    feats.append(f)
+            os.remove(output)
+            raise CompileError(
+                "error: this program cannot be compiled freestanding; it uses " + ", ".join(feats) +
+                "\n  (needs: " + ", ".join(bad) + ")"
+                "\n  help: freestanding code can use numbers, bool, char, shapes, fixed arrays `[N]T`, "
+                "choices, pointers and `unsafe`, and `foreign` functions; mark entry points with `@export`")
+    finally:
+        for ext in (".ll",):
+            try:
+                os.remove(base + ext)
+            except OSError:
+                pass
+    return output
 
 
 def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=False, text=None, extra=(),

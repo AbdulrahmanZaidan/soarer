@@ -46,6 +46,24 @@ if command -v atos >/dev/null && command -v nm >/dev/null; then
 fi
 pass "debug info"
 
+# freestanding: an object with no undefined symbols, linked into a C host
+"$MICA" build --freestanding -q "$ROOT/examples/freestanding/kernel.mica" -o "$TMP/kernel.o"
+[ -z "$(nm -u "$TMP/kernel.o")" ]
+cc "$ROOT/examples/freestanding/host.c" "$TMP/kernel.o" -o "$TMP/host"
+"$TMP/host" > "$TMP/host.txt"
+grep -q "bounced=2  x: 15 1002 -4" "$TMP/host.txt"
+grep -q "= 51440 (expected 51440)" "$TMP/host.txt"
+grep -q "panic caught by host: index out of bounds" "$TMP/host.txt"
+"$MICA" build --freestanding -q --target aarch64-none-elf "$ROOT/examples/freestanding/kernel.mica" -o "$TMP/k64.o"
+"$MICA" build --freestanding -q --target thumbv7em-none-eabi "$ROOT/examples/freestanding/kernel.mica" -o "$TMP/k32.o"
+printf '@export\ntask f(n: int) -> int\n    s = "n=$n"\n    give s.len\nend\n' > "$TMP/heap.mica"
+if "$MICA" build --freestanding -q "$TMP/heap.mica" -o "$TMP/heap.o" 2> "$TMP/heap.txt"; then exit 1; fi
+grep -q "cannot be compiled freestanding" "$TMP/heap.txt"
+printf 'show 1\n@export\ntask g() -> int => 1\n' > "$TMP/top.mica"
+if "$MICA" build --freestanding -q "$TMP/top.mica" -o "$TMP/top.o" 2> "$TMP/top.txt"; then exit 1; fi
+grep -q "top-level statements never run" "$TMP/top.txt"
+pass "freestanding"
+
 # headless demos (SDL dummy video driver + software renderer)
 export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
 for demo in window_input comet_garden render3d ecs_swarm; do

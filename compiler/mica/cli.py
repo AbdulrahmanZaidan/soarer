@@ -44,7 +44,8 @@ def cmd_build(a):
     f = _entry(a.file)
     out = a.output or _default_output(f)
     t = time.time()
-    build(f, out, debug=not a.release, emit_ir=a.emit_ir, keep=a.keep_ir)
+    build(f, out, debug=not a.release, emit_ir=a.emit_ir, keep=a.keep_ir,
+          dwarf=a.g, extra=("-g",) if a.g else ())
     if not a.quiet:
         print(f"built {out} ({'release' if a.release else 'debug'}, {time.time() - t:.2f}s)", file=sys.stderr)
     return 0
@@ -236,13 +237,13 @@ def cmd_debug(a):
     from .driver import build
     f = _entry(a.file)
     out = _default_output(f) + "-debug"
-    build(f, out, debug=True, extra=("-g",))
+    build(f, out, debug=True, extra=("-g",), dwarf=True)
     dbg = shutil.which("lldb") or shutil.which("gdb")
     if not dbg:
         print(f"built {out}; no debugger (lldb/gdb) found on PATH", file=sys.stderr)
         return 1
     print(f"starting {os.path.basename(dbg)} on {out} (Mica tasks appear under their own names, "
-          f"e.g. `b Player.move#12` or `rbreak Player.move`)", file=sys.stderr)
+          f"e.g. `b game.mica:12` or `rbreak Player.move`)", file=sys.stderr)
     return subprocess.run([dbg, "--", out] + a.args if "lldb" in dbg else [dbg, "--args", out] + a.args).returncode
 
 
@@ -300,6 +301,7 @@ def main(argv=None):
     b.add_argument("--release", action="store_true", help="optimise; keeps bounds checks, drops overflow checks")
     b.add_argument("--emit-ir", metavar="FILE", help="also write the LLVM IR to FILE")
     b.add_argument("--keep-ir", action="store_true")
+    b.add_argument("-g", action="store_true", help="include source-level debug information (DWARF)")
     b.add_argument("-q", "--quiet", action="store_true")
 
     r = add("run", cmd_run, "compile and run a program (or the current project)")

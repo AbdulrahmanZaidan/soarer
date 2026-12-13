@@ -50,11 +50,13 @@ Use `assert(condition, "message")` inside tests.
 
 ## Debugging and profiling
 
-- `mica debug file.mica` builds a debug executable and starts `lldb` (or `gdb`). Tasks keep
-  their Mica names with a numeric suffix (`Player.move#12`), so `rbreak Player.move` sets a
-  breakpoint and backtraces read naturally. Source-level line information (DWARF) is not
-  emitted yet, so stepping is by machine instruction, not by Mica line. On macOS, lldb asks
-  for permission to debug the first time it is used.
+- `mica debug file.mica` builds with DWARF line information and starts `lldb` (or `gdb`).
+  Breakpoints work by source line (`b game.mica:42`) or by task (`rbreak Player.move`;
+  tasks keep their Mica names with a numeric suffix such as `Player.move#12`), and
+  backtraces show Mica file names and lines. Variable inspection is not supported yet
+  (no type descriptions are emitted). On macOS, lldb asks for permission to debug the
+  first time it is used. `mica build -g` produces the same debug information without
+  starting a debugger.
 - `mica profile file.mica [--seconds N]` runs a release build and reports wall time, CPU
   time and peak memory. On macOS it also records call-stack samples with `sample`.
 - `mica bench` runs the benchmark suite (`benchmarks/run.py`); `mica bench file.mica`

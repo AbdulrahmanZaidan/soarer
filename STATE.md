@@ -49,7 +49,7 @@ Expected: 31 passed in both modes; "all tool tests passed"; all doc examples ok.
 1. Generators in methods and lambdas; optionally lower simple generators to a state
    machine (today each step is a thread hand-off, about 2 µs).
 2. JSON module.
-3. DWARF line tables (`!DILocation`) so `mica debug` can step by source line.
+3. DWARF variable info (`DILocalVariable`, type descriptions) so lldb can print Mica values.
 4. Standard library: JSON, networking, time/date.
 5. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name).
 6. Freestanding mode: `--freestanding` flag, runtime subset without threads/I/O.

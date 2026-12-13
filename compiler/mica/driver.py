@@ -170,9 +170,9 @@ def host_os():
     return sys.platform
 
 
-def compile_ir(path, reporter, text=None, debug=True):
+def compile_ir(path, reporter, text=None, debug=True, dwarf=False):
     prog, ch = frontend(path, reporter, text, debug)
-    cg = CodeGen(ch, {"debug": debug, "source": os.path.basename(path)})
+    cg = CodeGen(ch, {"debug": debug, "source": os.path.basename(path), "dwarf": dwarf})
     ir = cg.generate()
     reporter.check()
     return ir, ch
@@ -240,9 +240,10 @@ def link_flags(libs):
     return out
 
 
-def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=False, text=None, extra=()):
+def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=False, text=None, extra=(),
+          dwarf=False):
     reporter = reporter or Reporter()
-    ir, ch = compile_ir(path, reporter, text, debug)
+    ir, ch = compile_ir(path, reporter, text, debug, dwarf)
     if emit_ir:
         with open(emit_ir, "w") as fh:
             fh.write(ir)

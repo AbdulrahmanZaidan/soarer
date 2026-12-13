@@ -38,6 +38,14 @@ grep -q '"sha256"' mica.lock
 pass "packages"
 cd "$ROOT"
 
+# debug info: the line table maps a task back to its Mica source line
+"$MICA" build -g -q "$ROOT/tests/run/oop.mica" -o "$TMP/oopg"
+if command -v atos >/dev/null && command -v nm >/dev/null; then
+  addr=$(nm "$TMP/oopg" | awk '/Dog.sound/ {print "0x"$1; exit}')
+  atos -o "$TMP/oopg.dSYM/Contents/Resources/DWARF/oopg" -l 0x100000000 "$addr" | grep -q "oop.mica:"
+fi
+pass "debug info"
+
 # headless demos (SDL dummy video driver + software renderer)
 export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
 for demo in window_input comet_garden render3d ecs_swarm; do

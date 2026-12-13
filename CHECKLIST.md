@@ -29,7 +29,7 @@ Last updated: 2026-12-13.
 | Array slicing `xs[a..b]` | Documented | |
 | Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.mica`; leak count 0; not yet in objects/lambdas |
 | `wait` on a list of futures | Documented | `tests/run/wait_all.mica` |
-| Source-level debug info (DWARF line tables) | Not started | symbols are named, lines are not |
+| Source-level debug info (DWARF line tables) | Tested | `mica build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
 | Freestanding / no-runtime mode | Not started | design in `docs/memory.md` |
 | Self-hosting compiler | Not started | the bootstrap compiler is Python |
 
@@ -68,7 +68,7 @@ Last updated: 2026-12-13.
 | `add`, `remove`, `update`, `publish`, lock file with checksums | Documented | toolchain tests |
 | `bench` | Documented | |
 | `profile` | Documented | tried manually |
-| `debug` | Implemented | builds and launches lldb; not exercised automatically (macOS asks for permission) |
+| `debug` | Implemented | builds with DWARF and launches lldb; the interactive session was not exercised here (macOS asks for permission) |
 | `docs` | Documented | |
 | `repl` | Documented | tried manually |
 | Language server (diagnostics, hover, definition, completion, symbols, formatting) | Documented | `tests/tools/lsp_smoke.py` |

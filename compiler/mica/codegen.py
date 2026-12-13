@@ -67,6 +67,8 @@ class FnState:
         self.attempts = []
         self.slots = {}
         self.gen = None  # generator handle inside a generator body
+        self.dbg_sp = None  # DISubprogram of this function (debug info builds)
+        self.dbg_loc = None  # current DILocation
         self.env = None
         self.no_err_checks = 0
         self.tmp_slots = {}
@@ -80,6 +82,12 @@ class CodeGen:
         self.layout = Layout(self)
         self.lt = self.layout.lt
         self.out_funcs = []
+        self.mds = []
+        self.md_n = 0
+        self.di_files = {}
+        self.di_locs = {}
+        self.di_cu = None
+        self.di_sub_type = None
         self.globals = []
         self.strings = {}
         self.cstrings = {}
@@ -101,7 +109,60 @@ class CodeGen:
         if f.term:
             f.lines.append(f"dead{self.new_id()}:")
             f.term = False
+        if f.dbg_loc is not None:
+            s += ", !dbg " + f.dbg_loc
         f.lines.append("  " + s)
+
+    # ---------------------------------------------------------------- DWARF debug info
+    def md(self, text):
+        self.md_n += 1
+        name = f"!{self.md_n}"
+        self.mds.append(f"{name} = {text}")
+        return name
+
+    def di_file(self, path):
+        n = self.di_files.get(path)
+        if n is None:
+            d, b = os.path.split(os.path.abspath(path))
+            n = self.md(f'!DIFile(filename: "{b}", directory: "{d}")')
+            self.di_files[path] = n
+        return n
+
+    def di_unit(self, path):
+        if self.di_cu is None:
+            f = self.di_file(path)
+            self.di_cu = self.md(f'distinct !DICompileUnit(language: DW_LANG_C99, file: {f}, producer: "mica", '
+                                 f'isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)')
+            self.di_sub_type = self.md("!DISubroutineType(types: " + self.md("!{null}") + ")")
+        return self.di_cu
+
+    def di_subprogram(self, fi, llvm_name):
+        """A DISubprogram for one LLVM function, or None when debug info is off."""
+        if not self.opts.get("dwarf") or fi is None:
+            return None
+        span = fi.decl.span if fi.decl is not None and fi.decl.span is not None else None
+        if span is None and fi.body:
+            span = fi.body[0].span
+        if span is None:
+            return None
+        cu = self.di_unit(span.file.path)
+        f = self.di_file(span.file.path)
+        nm = fi.name.replace('"', "")
+        link = llvm_name[1:].strip('"')
+        return self.md(f'distinct !DISubprogram(name: "{nm}", linkageName: "{link}", scope: {f}, file: {f}, '
+                       f'line: {span.line}, type: {self.di_sub_type}, scopeLine: {span.line}, '
+                       f'spFlags: DISPFlagDefinition, unit: {cu})')
+
+    def di_loc(self, span):
+        f = self.f
+        if f.dbg_sp is None or span is None:
+            return
+        key = (span.line, span.col, f.dbg_sp)
+        n = self.di_locs.get(key)
+        if n is None:
+            n = self.md(f"!DILocation(line: {span.line}, column: {span.col}, scope: {f.dbg_sp})")
+            self.di_locs[key] = n
+        f.dbg_loc = n
 
     def new_id(self):
         self.label_n += 1
@@ -549,6 +610,11 @@ class CodeGen:
             head.append(f'target triple = "{target}"')
         parts = head + self.layout.defs + [""] + self.globals + [""] + list(self.decls.values()) + [""] + \
             self.out_funcs + ['attributes #0 = { nounwind "frame-pointer"="all" }']
+        if self.di_cu is not None:
+            v1 = self.md('!{i32 7, !"Dwarf Version", i32 4}')
+            v2 = self.md('!{i32 2, !"Debug Info Version", i32 3}')
+            parts += [f"!llvm.dbg.cu = !{{{self.di_cu}}}", f"!llvm.module.flags = !{{{v1}, {v2}}}"]
+        parts += self.mds
         return "\n".join(parts) + "\n"
 
     def decl_tls(self):
@@ -609,6 +675,11 @@ class CodeGen:
         with self.new_fn(fi, ret_lt):
             f = self.f
             f.gen = "%gen" if gen_body else None
+            f.dbg_sp = self.di_subprogram(fi, name)
+            if f.dbg_sp is not None:
+                sp_span = fi.decl.span if fi.decl is not None and fi.decl.span is not None else \
+                    (fi.body[0].span if fi.body else None)
+                self.di_loc(sp_span)
             f.scopes.append(Scope())
             # parameters
             pi = 0
@@ -662,6 +733,8 @@ class CodeGen:
                 # debug builds keep every task as its own frame so stack traces are complete
                 inl = " noinline"
             header = f"define {link}{ret_lt} {name}({params}) #0{inl}"
+            if f.dbg_sp is not None:
+                header += f" !dbg {f.dbg_sp}"
             body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
             self.out_funcs.append("\n".join(body))
 
@@ -956,9 +1029,8 @@ class CodeGen:
 
     def weights(self):
         if not hasattr(self, "_w"):
-            self._w = True
-            self.globals.append('!99 = !{!"branch_weights", i32 1, i32 2000}')
-        return 99
+            self._w = self.md('!{!"branch_weights", i32 1, i32 2000}')[1:]
+        return self._w
 
     def error_exit(self):
         f = self.f
@@ -996,6 +1068,8 @@ class CodeGen:
             self.gen_stmt(s)
 
     def gen_stmt(self, s):
+        if self.f.dbg_sp is not None:
+            self.di_loc(s.span)
         m = getattr(self, "s_" + type(s).__name__, None)
         if m is None:
             raise CodegenError(f"internal: no codegen for {type(s).__name__}")

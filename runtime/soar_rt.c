@@ -7,6 +7,7 @@
 #include <execinfo.h>
 #include <math.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -36,8 +37,25 @@ static int g_leakcheck;
 #define RC_COUNT(x) ((x) & ~RC_WEAK)
 static void weak_object_dying(void *obj);
 
+/* A tiny spinlock for very short critical sections (a hash-table probe). It is
+ * zero-initialised, so tables of them cost no initialised data in the binary. */
+typedef struct { int v; } SpinLock;
+static inline void spin_lock(SpinLock *l) {
+    for (int n = 0; __atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE); n++) {
+        while (__atomic_load_n(&l->v, __ATOMIC_RELAXED)) {
+            if (++n > 64) { sched_yield(); n = 0; }
+#if defined(__aarch64__) || defined(__arm64__)
+            __asm__ volatile("yield");
+#elif defined(__x86_64__)
+            __asm__ volatile("pause");
+#endif
+        }
+    }
+}
+static inline void spin_unlock(SpinLock *l) { __atomic_store_n(&l->v, 0, __ATOMIC_RELEASE); }
+
 /* leak check (SOARER_LEAKCHECK=1): count live objects and, at exit, list them by type */
-static pthread_mutex_t leak_mu = PTHREAD_MUTEX_INITIALIZER;
+static SpinLock leak_mu;
 static void **leak_set;
 static int64_t leak_cap, leak_used;
 #define LEAK_TOMB ((void *)1)
@@ -47,7 +65,7 @@ static uint64_t ptr_hash(const void *p) {
     return x;
 }
 static void leak_add(void *p) {
-    pthread_mutex_lock(&leak_mu);
+    spin_lock(&leak_mu);
     if ((leak_used + 1) * 2 > leak_cap) {
         int64_t oc = leak_cap;
         void **old = leak_set;
@@ -67,10 +85,10 @@ static void leak_add(void *p) {
     while (leak_set[j] && leak_set[j] != LEAK_TOMB) j = (j + 1) & (leak_cap - 1);
     if (!leak_set[j]) leak_used++;
     leak_set[j] = p;
-    pthread_mutex_unlock(&leak_mu);
+    spin_unlock(&leak_mu);
 }
 static void leak_remove(void *p) {
-    pthread_mutex_lock(&leak_mu);
+    spin_lock(&leak_mu);
     if (leak_cap) {
         int64_t j = (int64_t)(ptr_hash(p) & (uint64_t)(leak_cap - 1));
         while (leak_set[j]) {
@@ -78,7 +96,7 @@ static void leak_remove(void *p) {
             j = (j + 1) & (leak_cap - 1);
         }
     }
-    pthread_mutex_unlock(&leak_mu);
+    spin_unlock(&leak_mu);
 }
 static void leak_type_name(soar_drop_fn d, char *out, size_t n) {
     Dl_info info;
@@ -169,16 +187,12 @@ typedef struct SoarWeak {
 
 #define WEAK_SHARDS 16
 typedef struct WeakShard {
-    pthread_mutex_t mu;
+    SpinLock mu;
     void **keys;    /* objects */
     SoarWeak **vals;
     int64_t cap, used;
 } WeakShard;
-static WeakShard weak_tab[WEAK_SHARDS] = {
-#define WS { PTHREAD_MUTEX_INITIALIZER, NULL, NULL, 0, 0 }
-    WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS, WS
-#undef WS
-};
+static WeakShard weak_tab[WEAK_SHARDS];
 static WeakShard *weak_shard_of(void *obj) { return &weak_tab[ptr_hash(obj) >> 60]; }
 
 static int64_t ws_find(WeakShard *w, void *obj) {
@@ -220,23 +234,23 @@ static void ws_del(WeakShard *w, int64_t j) {
 static void weak_block_drop(void *p) {
     SoarWeak *b = (SoarWeak *)p;
     WeakShard *w = &weak_tab[b->shard];
-    pthread_mutex_lock(&w->mu);
+    spin_lock(&w->mu);
     if (b->target) {
         int64_t j = ws_find(w, b->target);
         if (j >= 0 && w->vals[j] == b) ws_del(w, j);
     }
-    pthread_mutex_unlock(&w->mu);
+    spin_unlock(&w->mu);
 }
 
 static void weak_object_dying(void *obj) {
     WeakShard *w = weak_shard_of(obj);
-    pthread_mutex_lock(&w->mu);
+    spin_lock(&w->mu);
     int64_t j = ws_find(w, obj);
     if (j >= 0) {
         w->vals[j]->target = NULL;
         ws_del(w, j);
     }
-    pthread_mutex_unlock(&w->mu);
+    spin_unlock(&w->mu);
 }
 
 /* a weak reference to obj (+1 on the block); null for null or immortal objects */
@@ -245,7 +259,7 @@ void *soar_weak_make(void *obj) {
     SoarHdr *h = (SoarHdr *)obj;
     if (h->rc < 0) return NULL;
     WeakShard *w = weak_shard_of(obj);
-    pthread_mutex_lock(&w->mu);
+    spin_lock(&w->mu);
     int64_t j = ws_find(w, obj);
     SoarWeak *b;
     if (j >= 0) {
@@ -258,7 +272,7 @@ void *soar_weak_make(void *obj) {
         ws_put(w, obj, b);
         __atomic_fetch_or(&h->rc, RC_WEAK, __ATOMIC_RELAXED);
     }
-    pthread_mutex_unlock(&w->mu);
+    spin_unlock(&w->mu);
     return b;
 }
 
@@ -267,7 +281,7 @@ void *soar_weak_get(void *wp) {
     SoarWeak *b = (SoarWeak *)wp;
     if (!b) return NULL;
     WeakShard *w = &weak_tab[b->shard];
-    pthread_mutex_lock(&w->mu);
+    spin_lock(&w->mu);
     void *t = b->target;
     if (t) {
         SoarHdr *h = (SoarHdr *)t;
@@ -277,7 +291,7 @@ void *soar_weak_get(void *wp) {
             if (__atomic_compare_exchange_n(&h->rc, &c, c + 1, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
         }
     }
-    pthread_mutex_unlock(&w->mu);
+    spin_unlock(&w->mu);
     return t;
 }
 
@@ -285,9 +299,9 @@ bool soar_weak_alive(void *wp) {
     SoarWeak *b = (SoarWeak *)wp;
     if (!b) return false;
     WeakShard *w = &weak_tab[b->shard];
-    pthread_mutex_lock(&w->mu);
+    spin_lock(&w->mu);
     bool r = b->target != NULL;
-    pthread_mutex_unlock(&w->mu);
+    spin_unlock(&w->mu);
     return r;
 }
 

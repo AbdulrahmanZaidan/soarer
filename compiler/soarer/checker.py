@@ -1303,9 +1303,10 @@ class Checker:
             # guard narrowing: `when x is empty give/stop/...` narrows x for the rest of the block
             if isinstance(s, A.When) and len(s.branches) == 1 and s.otherwise is None:
                 _, false_narrows = self.narrowings(s.branches[0][0])
-                if false_narrows and self.terminates(s.branches[0][1]):
+                if false_narrows and self.exits_block(s.branches[0][1]):
                     for v, t, kind in false_narrows:
                         self.apply_narrow(v, t, kind)
+                        self.scope.vars[v.name].soft = self.scope
             if isinstance(s, (A.Give, A.Fail, A.Stop, A.Skip)) and i + 1 < len(stmts):
                 nxt = stmts[i + 1]
                 self.warn("this code can never run", nxt.span, code="unreachable",
@@ -1489,7 +1490,16 @@ class Checker:
             self.check_expr(s.value, target_ty)
             if v.kind == "narrow":
                 if not self.can_coerce(s.value.ty, v.ty):
-                    self.error(f"`{t.name}` is known to be `{v.ty}` here; this value may be `empty`", s.value.span)
+                    if getattr(v, "soft", None) is self.scope:
+                        # narrowed by an earlier early exit in this same block: it may be
+                        # empty again from here on
+                        self.scope.vars[t.name] = v.base
+                        t.ref = ("var", v.root())
+                        t.ty = v.root().ty
+                        v = v.root()
+                    else:
+                        self.error(f"`{t.name}` is known to be `{v.ty}` here; this value may be `empty`",
+                                   s.value.span)
                 s.value = self.coerce(s.value, target_ty)
             else:
                 s.value = self.coerce(s.value, target_ty)
@@ -1740,6 +1750,15 @@ class Checker:
         nv.narrow = kind
         nv.used = True
         self.scope.vars[v.name] = nv
+
+    def exits_block(self, body):
+        """Whether a block always leaves its enclosing block (give/fail/stop/skip)."""
+        if not body:
+            return False
+        last = body[-1]
+        if isinstance(last, (A.Give, A.Fail, A.Stop, A.Skip)):
+            return True
+        return self.terminates(body)
 
     def st_When(self, s):
         for i, (cond, body) in enumerate(s.branches):

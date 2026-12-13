@@ -42,7 +42,7 @@ Expected: 35 passed in both modes; "all tool tests passed"; all doc examples ok.
 - `compiler/soarer/`: lexer, parser, syntax (AST), typesys, symbols, checker, layout,
   codegen (LLVM IR), driver, cli, testrunner, fmt, lsp, repl, docgen, project (packages).
 - `runtime/`: `soar_rt.c/.h` (RC, strings, collections, panics, threads), `soar_sys.c`.
-- `stdlib/`: prelude, math, fs, json, window, gl, ecs, memory.
+- `stdlib/`: prelude, math, fs, json, net, time, window, gl, ecs, memory.
 
 ## Next actions (in priority order)
 

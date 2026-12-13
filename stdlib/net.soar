@@ -1,0 +1,301 @@
+-- net: TCP and UDP sockets, host name resolution, and a small HTTP/1.1 client.
+--
+-- Calls block the task that makes them; run servers and many connections with `spawn`
+-- or `parallel`. Every call that talks to the network can fail (refused, timed out,
+-- closed); handle that with `attempt ... recover`. Sockets close themselves when the
+-- last reference goes away, or explicitly with `close()`.
+
+foreign
+    @cname("soar_net_resolve") @fails task _resolve(host: str) -> [str]
+    @cname("soar_tcp_connect") @fails task _connect(host: str, port: int, timeout: float) -> int
+    @cname("soar_tcp_listen") @fails task _listen(host: str, port: int, backlog: int) -> int
+    @cname("soar_tcp_accept") @fails task _accept(fd: int) -> int
+    @cname("soar_sock_port") @fails task _port(fd: int) -> int
+    @cname("soar_sock_peer") task _peer(fd: int) -> str
+    @cname("soar_sock_send") @fails task _send(fd: int, data: str) -> int
+    @cname("soar_sock_recv") @fails task _recv(fd: int, limit: int) -> str
+    @cname("soar_sock_ready") task _ready(fd: int, timeout: float) -> bool
+    @cname("soar_sock_set_timeout") task _set_timeout(fd: int, seconds: float)
+    @cname("soar_sock_set_nodelay") task _set_nodelay(fd: int, on: bool)
+    @cname("soar_sock_shutdown_write") task _shutdown_write(fd: int)
+    @cname("soar_sock_close") task _close(fd: int)
+    @cname("soar_udp_open") @fails task _udp_open(host: str, port: int) -> int
+    @cname("soar_udp_send_to") @fails task _udp_send(fd: int, host: str, port: int, data: str) -> int
+    @cname("soar_udp_recv_from") @fails task _udp_recv(fd: int, limit: int, sender: *str) -> str
+end
+
+-- The IP addresses of a host name (IPv4 and IPv6), e.g. resolve("localhost").
+task resolve(host: str) -> [str] => _resolve(host)
+
+-- A TCP connection.
+object Connection
+    fd: int
+    pending: str = ""          -- bytes received but not yet returned by read_line()
+
+    -- Send text (or binary data in a str); all of it is sent before this returns.
+    task send(data: str)
+        when fd < 0 => fail "the connection is closed"
+        _send(fd, data)
+    end
+
+    -- Send a line of text followed by "\n".
+    task send_line(line: str)
+        send(line + "\n")
+    end
+
+    -- Whatever arrives next, up to `limit` bytes; "" once the other side has closed.
+    task receive(limit: int = 65536) -> str
+        when fd < 0 => fail "the connection is closed"
+        when pending.len > 0
+            out = pending
+            pending = ""
+            give out
+        end
+        give _recv(fd, limit)
+    end
+
+    -- The next line without its line ending ("\n" or "\r\n"), or empty once the other side
+    -- has closed and no data is left.
+    task read_line() -> str?
+        when fd < 0 => fail "the connection is closed"
+        loop while true
+            i = pending.find("\n")
+            when i >= 0
+                line = pending[0..<i]
+                pending = pending[i + 1..<pending.len]
+                when line.endsWith("\r") => line = line[0..<line.len - 1]
+                give line
+            end
+            more = _recv(fd, 65536)
+            when more.len == 0
+                when pending.len == 0 => give empty
+                rest = pending
+                pending = ""
+                give rest
+            end
+            pending = pending + more
+        end
+        give empty
+    end
+
+    -- Everything until the other side closes the connection.
+    task receive_all() -> str
+        parts: [str] = []
+        when pending.len > 0
+            parts.push(pending)
+            pending = ""
+        end
+        loop while true
+            chunk = _recv(fd, 65536)
+            when chunk.len == 0 => stop
+            parts.push(chunk)
+        end
+        give parts.join("")
+    end
+
+    -- Whether data (or the end of the connection) can be read within `timeout` seconds.
+    task ready(timeout: float = 0.0) -> bool
+        when pending.len > 0 => give true
+        give _ready(fd, timeout)
+    end
+
+    -- Fail sends and receives that take longer than `seconds`.
+    task set_timeout(seconds: float)
+        _set_timeout(fd, seconds)
+    end
+
+    -- Send small messages immediately instead of batching them (Nagle's algorithm off).
+    -- Good for games and request/response protocols.
+    task set_nodelay(on: bool = true)
+        _set_nodelay(fd, on)
+    end
+
+    -- The other side's address, as "ip:port".
+    task peer() -> str => _peer(fd)
+
+    -- Tell the other side that nothing more will be sent (it then reads "").
+    task finish_sending()
+        _shutdown_write(fd)
+    end
+
+    task close()
+        _close(fd)
+        fd = -1
+    end
+
+    task drop()
+        close()
+    end
+end
+
+-- A listening TCP socket.
+object Listener
+    fd: int
+
+    -- The port it listens on (useful after `listen(0)`, which picks a free port).
+    task port() -> int => _port(fd)
+
+    -- Wait for the next incoming connection.
+    task accept() -> Connection
+        when fd < 0 => fail "the listener is closed"
+        give Connection(_accept(fd))
+    end
+
+    -- Whether a connection is waiting, within `timeout` seconds.
+    task ready(timeout: float = 0.0) -> bool => _ready(fd, timeout)
+
+    task close()
+        _close(fd)
+        fd = -1
+    end
+
+    task drop()
+        close()
+    end
+end
+
+-- Connect to a TCP server. `timeout` limits how long connecting may take.
+task connect(host: str, port: int, timeout: float = 10.0) -> Connection
+    give Connection(_connect(host, port, timeout))
+end
+
+-- Listen for TCP connections on `port` (0 picks a free one). `host` "" means every
+-- network interface; use "127.0.0.1" to accept only local connections.
+task listen(port: int, host: str = "", backlog: int = 128) -> Listener
+    give Listener(_listen(host, port, backlog))
+end
+
+-- A received UDP datagram.
+shape Datagram
+    data: str
+    sender: str                -- "ip:port", where a reply can be sent
+end
+
+-- A UDP socket.
+object UdpSocket
+    fd: int
+
+    task port() -> int => _port(fd)
+
+    -- Send one datagram.
+    task send_to(host: str, port: int, data: str)
+        _udp_send(fd, host, port, data)
+    end
+
+    -- Wait for the next datagram (up to `limit` bytes).
+    task receive(limit: int = 65536) -> Datagram
+        sender = ""
+        unsafe
+            data = _udp_recv(fd, limit, address sender)
+            give Datagram(data, sender)
+        end
+    end
+
+    task ready(timeout: float = 0.0) -> bool => _ready(fd, timeout)
+
+    task set_timeout(seconds: float)
+        _set_timeout(fd, seconds)
+    end
+
+    task close()
+        _close(fd)
+        fd = -1
+    end
+
+    task drop()
+        close()
+    end
+end
+
+-- Open a UDP socket on `port` (0 picks a free one).
+task udp_open(port: int = 0, host: str = "") -> UdpSocket
+    give UdpSocket(_udp_open(host, port))
+end
+
+-- ------------------------------------------------------------------ HTTP
+
+shape HttpResponse
+    status: int
+    headers: {str: str}        -- names in lower case
+    body: str
+end
+
+-- GET a plain-HTTP URL ("http://host[:port]/path").
+task http_get(url: str, timeout: float = 30.0) -> HttpResponse
+    give http_request("GET", url, "", "", timeout)
+end
+
+-- POST `body` to a plain-HTTP URL.
+task http_post(url: str, body: str, content_type: str = "application/json", timeout: float = 30.0) -> HttpResponse
+    give http_request("POST", url, body, content_type, timeout)
+end
+
+-- Any HTTP/1.1 request. HTTPS needs TLS, which this module does not include.
+task http_request(method: str, url: str, body: str, content_type: str, timeout: float) -> HttpResponse
+    when url.startsWith("https://")
+        fail "https is not supported by the net module (no TLS); use http:// or a C library"
+    end
+    when not url.startsWith("http://") => fail "not an http URL: $url"
+    rest = url[7..<url.len]
+    slash = rest.find("/")
+    hostport = when slash >= 0 => rest[0..<slash] otherwise rest
+    path = when slash >= 0 => rest[slash..<rest.len] otherwise "/"
+    host = hostport
+    port = 80
+    colon = hostport.find(":")
+    when colon >= 0
+        host = hostport[0..<colon]
+        port = hostport[colon + 1..<hostport.len].toInt()
+    end
+    conn = connect(host, port, timeout)
+    conn.set_timeout(timeout)
+    req = "$method $path HTTP/1.1\r\nHost: $hostport\r\nConnection: close\r\nUser-Agent: soarer-net\r\n"
+    when body.len > 0 or method == "POST" or method == "PUT"
+        req = req + "Content-Type: $content_type\r\nContent-Length: ${body.len}\r\n"
+    end
+    conn.send(req + "\r\n" + body)
+    status_line = conn.read_line() ?? ""
+    parts = status_line.split(" ")
+    when parts.len < 2 or not status_line.startsWith("HTTP/") => fail "not an HTTP response: $status_line"
+    status = parts[1].toInt()
+    headers: {str: str} = {}
+    loop while true
+        line = conn.read_line() ?? ""
+        when line == "" => stop
+        c = line.find(":")
+        when c > 0
+            headers[line[0..<c].trim().lower()] = line[c + 1..<line.len].trim()
+        end
+    end
+    raw = conn.receive_all()
+    conn.close()
+    te = headers.get("transfer-encoding") ?? ""
+    when te.lower().contains("chunked") => raw = _dechunk(raw)
+    give HttpResponse(status, headers, raw)
+end
+
+task _dechunk(raw: str) -> str
+    out: [str] = []
+    pos = 0
+    loop while pos < raw.len
+        nl = raw[pos..<raw.len].find("\r\n")
+        when nl < 0 => stop
+        size_txt = raw[pos..<pos + nl].split(";")[0].trim()
+        size = _hex_value(size_txt)
+        pos += nl + 2
+        when size == 0 => stop
+        out.push(raw[pos..<pos + size])
+        pos += size + 2
+    end
+    give out.join("")
+end
+
+task _hex_value(s: str) -> int
+    v = 0
+    each c in s.lower().chars()
+        d = "0123456789abcdef".find(str(c))
+        when d < 0 => fail "bad chunk size in HTTP response: $s"
+        v = v * 16 + d
+    end
+    give v
+end

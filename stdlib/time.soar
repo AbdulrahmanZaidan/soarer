@@ -1,0 +1,115 @@
+-- time: wall-clock time, calendar dates, formatting, and stopwatches.
+--
+-- Times are seconds since 1970-01-01 00:00 UTC as a `float` (fractions are sub-second).
+-- For measuring how long something takes use `clock()` or a `Stopwatch`: they use the
+-- monotonic clock, which never jumps when the system time is changed.
+
+use math
+
+-- A calendar date and time of day.
+shape DateTime
+    year: int
+    month: int            -- 1..12
+    day: int              -- 1..31
+    hour: int = 0
+    minute: int = 0
+    second: int = 0
+    weekday: int = 0      -- 0 = Sunday .. 6 = Saturday (filled in by local_time/utc_time)
+    yearday: int = 0      -- 1..366
+end
+
+foreign
+    @cname("soar_time_now") task _now() -> float
+    @cname("soar_time_split") task _split(t: float, utc: bool, out: *DateTime)
+    @cname("soar_time_join") task _join(d: *DateTime, utc: bool) -> float
+    @cname("soar_time_format") task _format(t: float, pattern: str, utc: bool) -> str
+end
+
+WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+
+-- The current time.
+task now() -> float => _now()
+
+-- A time as a date in the local time zone.
+task local_time(t: float) -> DateTime
+    d = DateTime(0, 0, 0)
+    unsafe
+        _split(t, false, address d)
+    end
+    give d
+end
+
+-- A time as a date in UTC.
+task utc_time(t: float) -> DateTime
+    d = DateTime(0, 0, 0)
+    unsafe
+        _split(t, true, address d)
+    end
+    give d
+end
+
+-- The time of a date (read as local time, or as UTC with `utc: true`). Out-of-range
+-- fields roll over, so `day: 32` of January is February 1st.
+task time_of(d: DateTime, utc: bool = false) -> float
+    copy = d
+    unsafe
+        give _join(address copy, utc)
+    end
+end
+
+-- Format a time with strftime patterns: %Y year, %m month, %d day, %H hour, %M minute,
+-- %S second, %A weekday name, %B month name, %j day of the year, %Z time zone.
+task format_time(t: float, pattern: str = "%Y-%m-%d %H:%M:%S", utc: bool = false) -> str
+    give _format(t, pattern, utc)
+end
+
+-- ISO 8601 in UTC, e.g. "2026-12-13T09:30:00Z".
+task iso_time(t: float) -> str => _format(t, "%Y-%m-%dT%H:%M:%SZ", true)
+
+-- A duration in a short readable form: "250 ms", "4.2 s", "3 min 05 s", "2 h 07 min".
+task format_duration(seconds: float) -> str
+    s = seconds
+    when s < 0.0 => give "-" + format_duration(-s)
+    when s < 0.001 => give "${round(s * 1000000.0) as int} us"
+    when s < 1.0 => give "${round(s * 1000.0) as int} ms"
+    when s < 60.0 => give "${round(s * 10.0) / 10.0} s"
+    total = s as int
+    when total < 3600
+        sec = total % 60
+        pad = when sec < 10 => "0" otherwise ""
+        give "${total / 60} min $pad$sec s"
+    end
+    mins = (total / 60) % 60
+    pad = when mins < 10 => "0" otherwise ""
+    give "${total / 3600} h $pad$mins min"
+end
+
+-- Measures elapsed time with the monotonic clock.
+object Stopwatch
+    started: float = clock()
+
+    -- Seconds since the stopwatch was created or last restarted.
+    task elapsed() -> float => clock() - started
+
+    -- Restart and return the time of the lap that just ended.
+    task lap() -> float
+        t = clock()
+        d = t - started
+        started = t
+        give d
+    end
+end
+
+-- Whether a year has a February 29th.
+task is_leap_year(y: int) -> bool => y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+
+-- Number of days in a month (1..12) of a year.
+task days_in_month(y: int, m: int) -> int
+    give match m
+        2 => when is_leap_year(y) => 29 otherwise 28
+        4, 6, 9, 11 => 30
+        default => 31
+    end
+end

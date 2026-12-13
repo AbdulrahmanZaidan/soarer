@@ -66,7 +66,7 @@ pass "freestanding"
 
 # memory: programs whose work happens inside tasks end with no live objects, in debug and
 # release builds; a cycle is reported by type; the compiler warns about back references
-for t in generators_more weak_refs; do
+for t in generators_more weak_refs net_local; do
   for mode in "" --release; do
     SOARER_LEAKCHECK=1 "$SOARER" run $mode "$ROOT/tests/run/$t.soar" 2> "$TMP/leak.txt" >/dev/null
     grep -q "leakcheck: 0 reference-counted" "$TMP/leak.txt" || { cat "$TMP/leak.txt"; exit 1; }

@@ -16,6 +16,13 @@
 - A line ending in `>` no longer continues onto the next line (fields typed `Future<int>`
   swallowed the next field); `>>` closing nested generic types (`[Weak<Node>]` inside
   `Future<...>`) now parses.
+- `net` module: TCP connections and listeners, UDP sockets, name resolution, and an
+  HTTP/1.1 client (chunked responses; no TLS). `time` module: dates, formatting,
+  `Stopwatch`, durations.
+- `when x is empty => stop` (or `skip`) now narrows `x` for the rest of the block, like
+  `give` and `fail` already did.
+- Runtime compiled with function sections and linked with dead stripping: hello world
+  went from 97.7 KB to 52.6 KB.
 - Stack overflows and invalid memory accesses report a panic with a stack trace instead of
   a bare "Segmentation fault" (handler on an alternate signal stack, one per thread).
 

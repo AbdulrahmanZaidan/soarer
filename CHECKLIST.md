@@ -59,7 +59,8 @@ Last updated: 2026-12-13.
 | `memory` (Arena, Pool) | Documented | `tests/run/ecs_memory.soar` |
 | File system (`fs`) | Documented | `tests/run/filesystem.soar` |
 | JSON (`json`, written in Soarer) | Documented | `tests/run/json_module.soar` |
-| Networking | Not started | |
+| Networking (`net`: TCP, UDP, DNS, HTTP/1.1 client) | Documented | `tests/run/net_local.soar` (loopback only); no TLS |
+| Time and dates (`time`) | Documented | `tests/run/time_module.soar` |
 
 ## Toolchain
 

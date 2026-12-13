@@ -18,7 +18,7 @@ from .symbols import ModuleInfo, ModuleRef
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STDLIB = os.path.join(ROOT, "stdlib")
 RUNTIME = os.path.join(ROOT, "runtime")
-RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c"]
+RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
 
 
 def cache_dir():
@@ -196,7 +196,9 @@ def runtime_objects(cc, debug):
 
 
 def _runtime_objects(cc, debug):
-    flags = ["-O2", "-fno-omit-frame-pointer", "-Wall", "-Wno-unused-function"]
+    # each function in its own section, so the linker drops the parts a program never uses
+    flags = ["-O2", "-fno-omit-frame-pointer", "-Wall", "-Wno-unused-function", "-ffunction-sections",
+             "-fdata-sections"]
     if not debug:
         flags.append("-DNDEBUG")
     h = hashlib.sha256()
@@ -326,6 +328,8 @@ def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=
                                                                "-Wno-override-module"]
     if debug:
         cmd += ["-rdynamic"]
+    else:
+        cmd += ["-Wl,-dead_strip"] if sys.platform == "darwin" else ["-Wl,--gc-sections"]
     cmd += link_flags(ch.foreign_libs) + list(extra)
     res = subprocess.run(cmd, capture_output=True, text=True)
     if not keep:

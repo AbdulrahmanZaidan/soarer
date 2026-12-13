@@ -1,0 +1,13 @@
+client 1 got: HELLO 1
+client 1 got: SECOND LINE
+client 1 got: bye
+client 2 got: HELLO 2
+client 2 got: SECOND LINE
+client 2 got: bye
+true
+udp: ping from local port ok: true
+refused: true
+201 application/json {"method":"GET","echo":""}
+201 {"name": "sword"}
+200 Hello, world
+https is not supported by the net module (no TLS); use http:// or a C library

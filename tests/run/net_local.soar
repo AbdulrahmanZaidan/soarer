@@ -1,0 +1,100 @@
+use net
+use json
+
+task serve(server: Listener, clients: int)
+    loop i from 1 to clients
+        c = server.accept()
+        loop while true
+            line = c.read_line()
+            when line is empty => stop
+            when line == "quit"
+                c.send_line("bye")
+                stop
+            end
+            c.send_line(line.upper())
+        end
+        c.close()
+    end
+end
+
+task main()
+    server = listen(0, "127.0.0.1")
+    port = server.port()
+    worker = spawn(task() => serve(server, 2))
+    loop k from 1 to 2
+        conn = connect("127.0.0.1", port)
+        conn.set_nodelay()
+        conn.send_line("hello $k")
+        conn.send_line("second line")
+        conn.send_line("quit")
+        loop while true
+            r = conn.read_line()
+            when r is empty => stop
+            show "client $k got: $r"
+        end
+    end
+    wait worker
+    show resolve("localhost").len > 0
+
+    u1 = udp_open(0, "127.0.0.1")
+    u2 = udp_open(0, "127.0.0.1")
+    u1.send_to("127.0.0.1", u2.port(), "ping")
+    d = u2.receive()
+    show "udp: ${d.data} from local port ok: ${d.sender.endsWith(":${u1.port()}")}"
+
+    attempt
+        connect("127.0.0.1", 1)
+    recover e
+        show "refused: ${e.message.contains("cannot connect")}"
+    end
+end
+main()
+
+
+task http_server(server: Listener, requests: int)
+    loop i from 1 to requests
+        c = server.accept()
+        request = c.read_line() ?? ""
+        content_length = 0
+        loop while true
+            h = c.read_line() ?? ""
+            when h == "" => stop
+            when h.lower().startsWith("content-length:")
+                content_length = h[15..<h.len].trim().toInt()
+            end
+        end
+        body = ""
+        loop while body.len < content_length
+            body = body + c.receive(content_length - body.len)
+        end
+        parts = request.split(" ")
+        path = parts[1]
+        when path == "/chunked"
+            c.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHello\r\n7\r\n, world\r\n0\r\n\r\n")
+        otherwise
+            reply = to_json(with_member(with_member(json_object(), "method", Json.Text(parts[0])),
+                                        "echo", Json.Text(body)))
+            c.send("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${reply.len}\r\n\r\n$reply")
+        end
+        c.close()
+    end
+end
+
+task http_main()
+    server = listen(0, "127.0.0.1")
+    base = "http://127.0.0.1:${server.port()}"
+    worker = spawn(task() => http_server(server, 3))
+    r1 = http_get(base + "/hello")
+    show r1.status, r1.headers["content-type"], r1.body
+    r2 = http_post(base + "/items", """{"name": "sword"}""")
+    show r2.status, parse_json(r2.body).get("echo").text_or("?")
+    r3 = http_get(base + "/chunked")
+    show r3.status, r3.body
+    wait worker
+    attempt
+        http_get("https://example.invalid/")
+    recover e
+        show e.message
+    end
+end
+http_main()

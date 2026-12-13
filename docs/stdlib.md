@@ -6,6 +6,8 @@
 | math | `use math` | constants, trigonometry and other libm functions, vectors, quaternions, 4x4 matrices, colors, rectangles, boxes, rays and collision tests |
 | fs | `use fs` | `read_file`, `write_file`, `append_file`, `read_lines` (lazy), `exists`, `is_dir`, `file_size`, `remove_file`, `make_dir`, `list_dir`, `join_path`, `base_name`, `extension` |
 | json | `use json` | `parse_json`, `to_json`, the `Json` value type (`get`, `at`, `size`, `members`, `text_or`, `number_or`, `bool_or`, `is_null`), `json_object`, `with_member` |
+| net | `use net` | `connect`, `listen` (TCP `Connection` / `Listener`), `udp_open` (`UdpSocket`), `resolve`, `http_get`, `http_post`, `http_request` (HTTP/1.1, no TLS) |
+| time | `use time` | `now`, `local_time`, `utc_time`, `time_of`, `DateTime`, `format_time`, `iso_time`, `format_duration`, `Stopwatch`, `is_leap_year`, `days_in_month` |
 | window | `use window` | SDL2 window, keyboard and mouse input, 2D drawing, text, screenshots |
 | gl | `use gl` | OpenGL window/context and OpenGL functions |
 | ecs | `use ecs` | `World` with generational `Entity` handles, `Store<T>` component storage |
@@ -58,3 +60,62 @@ end
 `Json` is a `choices` type (`Null`, `Bool`, `Number`, `Text`, `Array`, `Object`), so it can
 also be taken apart with `match`. Objects keep their members in the order they appeared;
 `==` compares values structurally (member order included).
+
+## Networking
+
+```soarer
+use net
+
+task echo_once(server: Listener)
+    client = server.accept()
+    line = client.read_line()
+    when line is empty => give
+    client.send_line("echo: $line")
+end
+
+task demo()
+    server = listen(0, "127.0.0.1")        -- port 0: the system picks a free port
+    worker = spawn(task() => echo_once(server))
+    conn = connect("127.0.0.1", server.port())
+    conn.set_nodelay()                     -- send small messages right away
+    conn.send_line("hello")
+    show conn.read_line() ?? "(closed)"
+    wait worker
+end
+demo()
+```
+
+- Calls block the task that makes them. Serve many connections by handing each one to
+  `spawn`; poll without blocking with `ready(timeout)`.
+- `read_line()` buffers input and gives `empty` when the other side has closed.
+  `receive(limit)` gives whatever has arrived, and `receive_all()` reads until the
+  connection closes.
+- Sockets close when the last reference goes away, or explicitly with `close()`.
+- UDP: `udp_open(port)` returns a `UdpSocket` with `send_to(host, port, data)` and
+  `receive()`, which gives a `Datagram` with `data` and `sender`.
+- `http_get` and `http_post` speak plain HTTP/1.1, including chunked responses. HTTPS
+  needs TLS, which is not built in: that would add a large dependency. Call a TLS
+  library through `foreign` if you need it.
+- A failure (connection refused, timeout, unknown host) is an error you can `recover`.
+  The message includes the OS reason, for example
+  `cannot connect (127.0.0.1:1): Connection refused`.
+
+## Time
+
+```soarer
+use time
+
+t = time_of(DateTime(2024, 2, 29, 13, 5, 9), utc: true)
+show iso_time(t)                                    -- 2024-02-29T13:05:09Z
+show format_time(t, "%A %d %B %Y", utc: true)       -- Thursday 29 February 2024
+d = utc_time(t)
+show WEEKDAYS[d.weekday], d.yearday                 -- Thursday 60
+show format_duration(185.0)                         -- 3 min 05 s
+
+sw = Stopwatch()
+wait 0.01
+show sw.elapsed() >= 0.01
+```
+
+Times are `float` seconds since 1970 (UTC). Use `clock()` or a `Stopwatch` to measure
+durations: they use the monotonic clock, which never jumps when the system time changes.

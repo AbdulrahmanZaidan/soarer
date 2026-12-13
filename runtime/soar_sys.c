@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -497,16 +498,61 @@ double soar_clock(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-int64_t soar_clock_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
-
+/* ------------------------------------------------------------------ wall-clock time */
 double soar_time_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* matches `shape DateTime` in time.soar: eight ints */
+typedef struct SoarDateTime {
+    int64_t year, month, day, hour, minute, second, weekday, yearday;
+} SoarDateTime;
+
+void soar_time_split(double t, bool utc, SoarDateTime *out) {
+    time_t s = (time_t)floor(t);
+    struct tm tm;
+    if (utc) gmtime_r(&s, &tm);
+    else localtime_r(&s, &tm);
+    out->year = tm.tm_year + 1900;
+    out->month = tm.tm_mon + 1;
+    out->day = tm.tm_mday;
+    out->hour = tm.tm_hour;
+    out->minute = tm.tm_min;
+    out->second = tm.tm_sec;
+    out->weekday = tm.tm_wday;
+    out->yearday = tm.tm_yday + 1;
+}
+
+double soar_time_join(SoarDateTime *d, bool utc) {
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    tm.tm_year = (int)d->year - 1900;
+    tm.tm_mon = (int)d->month - 1;
+    tm.tm_mday = (int)d->day;
+    tm.tm_hour = (int)d->hour;
+    tm.tm_min = (int)d->minute;
+    tm.tm_sec = (int)d->second;
+    tm.tm_isdst = -1;
+    time_t s = utc ? timegm(&tm) : mktime(&tm);
+    return (double)s;
+}
+
+SoarStr *soar_time_format(double t, SoarStr *pattern, bool utc) {
+    time_t s = (time_t)floor(t);
+    struct tm tm;
+    if (utc) gmtime_r(&s, &tm);
+    else localtime_r(&s, &tm);
+    char buf[512];
+    size_t n = strftime(buf, sizeof buf, pattern->data, &tm);
+    return soar_str_new(buf, (int64_t)n);
+}
+
+int64_t soar_clock_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
 void soar_sleep(double secs) {
@@ -517,15 +563,6 @@ void soar_sleep(double secs) {
     ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1e9);
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
     }
-}
-
-SoarStr *soar_time_format(double t, SoarStr *fmt) {
-    time_t tt = (time_t)t;
-    struct tm tmv;
-    localtime_r(&tt, &tmv);
-    char buf[256];
-    size_t n = strftime(buf, sizeof buf, fmt->data, &tmv);
-    return soar_str_new(buf, (int64_t)n);
 }
 
 /* ------------------------------------------------------------------ random (xoshiro256**) */

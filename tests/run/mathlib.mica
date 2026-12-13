@@ -1,0 +1,20 @@
+use math
+
+a = Vec2(3.0, 4.0)
+show a.length(), a.normalized(), a + Vec2(1.0, 1.0), a * 2.0
+show approx(sqrt(2.0) * sqrt(2.0), 2.0), PI, math.floor(2.7), round(2.5)
+v = Vec3(1.0, 0.0, 0.0)
+show v.cross(Vec3(0.0, 1.0, 0.0)), v.dot(Vec3(2.0, 3.0, 4.0))
+q = quat_axis_angle(Vec3(0.0, 0.0, 1.0), PI / 2.0)
+r = q.rotate(Vec3(1.0, 0.0, 0.0))
+show approx(r.x, 0.0), approx(r.y, 1.0)
+m = mat4_translate(Vec3(1.0, 2.0, 3.0)) * mat4_scale(Vec3(2.0, 2.0, 2.0))
+show m.point(Vec3(1.0, 1.0, 1.0))
+rz = mat4_rotate_z(PI / 2.0).point(Vec3(1.0, 0.0, 0.0))
+show approx(rz.x, 0.0), approx(rz.y, 1.0)
+ray = Ray(Vec3(0.0, 0.0, -5.0), Vec3(0.0, 0.0, 1.0))
+show ray_sphere(ray, Vec3(0.0, 0.0, 0.0), 1.0), ray_sphere(ray, Vec3(5.0, 0.0, 0.0), 1.0)
+box = AABB(Vec3(-1.0, -1.0, -1.0), Vec3(1.0, 1.0, 1.0))
+show ray_aabb(ray, box), box.contains(Vec3(0.5, 0.5, 0.5))
+show Rect(0.0, 0.0, 10.0, 10.0).overlaps(Rect(5.0, 5.0, 10.0, 10.0)), circle_rect(Vec2(12.0, 5.0), 3.0, Rect(0.0, 0.0, 10.0, 10.0))
+show rgb(255, 128, 0), degrees(PI)

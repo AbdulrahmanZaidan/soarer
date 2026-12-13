@@ -2308,6 +2308,16 @@ class Checker:
             e.ref = ("field", me, nt, idx)
             return nt.fields[idx][1]
         sym = self.lookup_symbol(e.name)
+        if sym is None and not e.name.startswith("_"):
+            # module-level variables of imported modules (e.g. `PI` after `use math`)
+            for m in self.module.imports:
+                gv = m.scope.vars.get(e.name) if m.scope is not None else None
+                if gv is not None:
+                    gv.used = True
+                    e.ref = ("var", gv)
+                    if gv.const_value is not None and not isinstance(gv.const_value, str):
+                        e.const = gv.const_value
+                    return gv.ty
         if isinstance(sym, OverloadSet):
             return self.function_value(e, sym, exp)
         if isinstance(sym, TypeInfo):

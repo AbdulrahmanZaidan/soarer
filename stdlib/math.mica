@@ -1,0 +1,445 @@
+-- math: scalar functions and game-math types (vectors, matrices, quaternions,
+-- colors, rectangles, bounding boxes and rays).
+-- `use math` gives both `math.sqrt(x)` and plain `sqrt(x)`.
+
+fixed PI = 3.141592653589793
+fixed TAU = 6.283185307179586
+fixed E = 2.718281828459045
+
+foreign "m"
+    @cname("sqrt") task sqrt(x: float) -> float
+    @cname("sin") task sin(x: float) -> float
+    @cname("cos") task cos(x: float) -> float
+    @cname("tan") task tan(x: float) -> float
+    @cname("asin") task asin(x: float) -> float
+    @cname("acos") task acos(x: float) -> float
+    @cname("atan") task atan(x: float) -> float
+    @cname("atan2") task atan2(y: float, x: float) -> float
+    @cname("exp") task exp(x: float) -> float
+    @cname("log") task log(x: float) -> float
+    @cname("log2") task log2(x: float) -> float
+    @cname("log10") task log10(x: float) -> float
+    @cname("pow") task pow(x: float, y: float) -> float
+    @cname("floor") task floor(x: float) -> float
+    @cname("ceil") task ceil(x: float) -> float
+    @cname("round") task round(x: float) -> float
+    @cname("trunc") task trunc(x: float) -> float
+    @cname("fmod") task fmod(x: float, y: float) -> float
+    @cname("hypot") task hypot(x: float, y: float) -> float
+    @cname("sqrtf") task sqrtf(x: f32) -> f32
+    @cname("sinf") task sinf(x: f32) -> f32
+    @cname("cosf") task cosf(x: f32) -> f32
+end
+
+task radians(deg: float) -> float => deg * PI / 180.0
+task degrees(rad: float) -> float => rad * 180.0 / PI
+task lerp(a: float, b: float, t: float) -> float => a + (b - a) * t
+task smoothstep(e0: float, e1: float, x: float) -> float
+    t = clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+    give t * t * (3.0 - 2.0 * t)
+end
+task approx(a: float, b: float, eps: float = 0.000001) -> bool => abs(a - b) <= eps
+task is_nan(x: float) -> bool => x != x
+task wrap_angle(a: float) -> float
+    r = fmod(a + PI, TAU)
+    when r < 0.0
+        r += TAU
+    end
+    give r - PI
+end
+
+-- ---------------------------------------------------------------- Vec2
+shape Vec2
+    x: float = 0.0
+    y: float = 0.0
+
+    task +(o: Vec2) -> Vec2 => Vec2(x + o.x, y + o.y)
+    task -(o: Vec2) -> Vec2 => Vec2(x - o.x, y - o.y)
+    task *(k: float) -> Vec2 => Vec2(x * k, y * k)
+    task /(k: float) -> Vec2 => Vec2(x / k, y / k)
+    task neg() -> Vec2 => Vec2(-x, -y)
+    task ==(o: Vec2) -> bool => x == o.x and y == o.y
+    task dot(o: Vec2) -> float => x * o.x + y * o.y
+    task cross(o: Vec2) -> float => x * o.y - y * o.x
+    task length() -> float => sqrt(x * x + y * y)
+    task length_sq() -> float => x * x + y * y
+    task distance(o: Vec2) -> float => (me - o).length()
+    task normalized() -> Vec2
+        l = length()
+        when l == 0.0
+            give Vec2(0.0, 0.0)
+        end
+        give Vec2(x / l, y / l)
+    end
+    task rotated(angle: float) -> Vec2
+        c = cos(angle)
+        s = sin(angle)
+        give Vec2(x * c - y * s, x * s + y * c)
+    end
+    task perp() -> Vec2 => Vec2(-y, x)
+    task lerp(o: Vec2, t: float) -> Vec2 => Vec2(x + (o.x - x) * t, y + (o.y - y) * t)
+    task angle() -> float => atan2(y, x)
+    task text() -> str => "($x, $y)"
+end
+
+-- ---------------------------------------------------------------- Vec3
+shape Vec3
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+
+    task +(o: Vec3) -> Vec3 => Vec3(x + o.x, y + o.y, z + o.z)
+    task -(o: Vec3) -> Vec3 => Vec3(x - o.x, y - o.y, z - o.z)
+    task *(k: float) -> Vec3 => Vec3(x * k, y * k, z * k)
+    task /(k: float) -> Vec3 => Vec3(x / k, y / k, z / k)
+    task neg() -> Vec3 => Vec3(-x, -y, -z)
+    task ==(o: Vec3) -> bool => x == o.x and y == o.y and z == o.z
+    task mul(o: Vec3) -> Vec3 => Vec3(x * o.x, y * o.y, z * o.z)
+    task dot(o: Vec3) -> float => x * o.x + y * o.y + z * o.z
+    task cross(o: Vec3) -> Vec3 => Vec3(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x)
+    task length() -> float => sqrt(x * x + y * y + z * z)
+    task length_sq() -> float => x * x + y * y + z * z
+    task distance(o: Vec3) -> float => (me - o).length()
+    task normalized() -> Vec3
+        l = length()
+        when l == 0.0
+            give Vec3(0.0, 0.0, 0.0)
+        end
+        give Vec3(x / l, y / l, z / l)
+    end
+    task lerp(o: Vec3, t: float) -> Vec3 => me + (o - me) * t
+    task reflect(n: Vec3) -> Vec3 => me - n * (2.0 * dot(n))
+    task text() -> str => "($x, $y, $z)"
+end
+
+-- ---------------------------------------------------------------- Vec4
+shape Vec4
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    w: float = 0.0
+
+    task +(o: Vec4) -> Vec4 => Vec4(x + o.x, y + o.y, z + o.z, w + o.w)
+    task -(o: Vec4) -> Vec4 => Vec4(x - o.x, y - o.y, z - o.z, w - o.w)
+    task *(k: float) -> Vec4 => Vec4(x * k, y * k, z * k, w * k)
+    task dot(o: Vec4) -> float => x * o.x + y * o.y + z * o.z + w * o.w
+    task xyz() -> Vec3 => Vec3(x, y, z)
+    task text() -> str => "($x, $y, $z, $w)"
+end
+
+-- ---------------------------------------------------------------- Quat
+shape Quat
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    w: float = 1.0
+
+    task *(q: Quat) -> Quat
+        give Quat(w * q.x + x * q.w + y * q.z - z * q.y,
+                  w * q.y - x * q.z + y * q.w + z * q.x,
+                  w * q.z + x * q.y - y * q.x + z * q.w,
+                  w * q.w - x * q.x - y * q.y - z * q.z)
+    end
+    task normalized() -> Quat
+        l = sqrt(x * x + y * y + z * z + w * w)
+        give Quat(x / l, y / l, z / l, w / l)
+    end
+    task conjugate() -> Quat => Quat(-x, -y, -z, w)
+    task rotate(v: Vec3) -> Vec3
+        u = Vec3(x, y, z)
+        t = u.cross(v) * 2.0
+        give v + t * w + u.cross(t)
+    end
+    task text() -> str => "Quat($x, $y, $z, $w)"
+end
+
+task quat_axis_angle(axis: Vec3, angle: float) -> Quat
+    a = axis.normalized()
+    s = sin(angle / 2.0)
+    give Quat(a.x * s, a.y * s, a.z * s, cos(angle / 2.0))
+end
+
+task quat_slerp(a: Quat, b0: Quat, t: float) -> Quat
+    b = b0
+    d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    when d < 0.0
+        b = Quat(-b.x, -b.y, -b.z, -b.w)
+        d = -d
+    end
+    when d > 0.9995
+        give Quat(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t).normalized()
+    end
+    th = acos(d)
+    s = sin(th)
+    wa = sin((1.0 - t) * th) / s
+    wb = sin(t * th) / s
+    give Quat(a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb)
+end
+
+-- ---------------------------------------------------------------- Mat4 (column-major, like OpenGL)
+shape Mat4
+    m: [16]float
+
+    task [](i: int) -> float => m[i]
+    task *(o: Mat4) -> Mat4
+        r = Mat4([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        loop c from 0 until 4
+            loop row from 0 until 4
+                s = 0.0
+                loop k from 0 until 4
+                    s += m[k * 4 + row] * o.m[c * 4 + k]
+                end
+                r.m[c * 4 + row] = s
+            end
+        end
+        give r
+    end
+    task transform(v: Vec4) -> Vec4
+        give Vec4(m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12] * v.w,
+                  m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13] * v.w,
+                  m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14] * v.w,
+                  m[3] * v.x + m[7] * v.y + m[11] * v.z + m[15] * v.w)
+    end
+    task point(p: Vec3) -> Vec3
+        r = transform(Vec4(p.x, p.y, p.z, 1.0))
+        when r.w != 0.0 and r.w != 1.0
+            give Vec3(r.x / r.w, r.y / r.w, r.z / r.w)
+        end
+        give Vec3(r.x, r.y, r.z)
+    end
+    task transposed() -> Mat4
+        r = me
+        loop c from 0 until 4
+            loop row from 0 until 4
+                r.m[c * 4 + row] = m[row * 4 + c]
+            end
+        end
+        give r
+    end
+end
+
+task mat4_identity() -> Mat4
+    give Mat4([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+end
+
+task mat4_translate(t: Vec3) -> Mat4
+    r = mat4_identity()
+    r.m[12] = t.x
+    r.m[13] = t.y
+    r.m[14] = t.z
+    give r
+end
+
+task mat4_scale(s: Vec3) -> Mat4
+    r = mat4_identity()
+    r.m[0] = s.x
+    r.m[5] = s.y
+    r.m[10] = s.z
+    give r
+end
+
+task mat4_rotate_x(a: float) -> Mat4
+    r = mat4_identity()
+    c = cos(a)
+    s = sin(a)
+    r.m[5] = c
+    r.m[6] = s
+    r.m[9] = -s
+    r.m[10] = c
+    give r
+end
+
+task mat4_rotate_y(a: float) -> Mat4
+    r = mat4_identity()
+    c = cos(a)
+    s = sin(a)
+    r.m[0] = c
+    r.m[2] = -s
+    r.m[8] = s
+    r.m[10] = c
+    give r
+end
+
+task mat4_rotate_z(a: float) -> Mat4
+    r = mat4_identity()
+    c = cos(a)
+    s = sin(a)
+    r.m[0] = c
+    r.m[1] = s
+    r.m[4] = -s
+    r.m[5] = c
+    give r
+end
+
+task mat4_from_quat(q: Quat) -> Mat4
+    r = mat4_identity()
+    xx = q.x * q.x
+    yy = q.y * q.y
+    zz = q.z * q.z
+    r.m[0] = 1.0 - 2.0 * (yy + zz)
+    r.m[1] = 2.0 * (q.x * q.y + q.z * q.w)
+    r.m[2] = 2.0 * (q.x * q.z - q.y * q.w)
+    r.m[4] = 2.0 * (q.x * q.y - q.z * q.w)
+    r.m[5] = 1.0 - 2.0 * (xx + zz)
+    r.m[6] = 2.0 * (q.y * q.z + q.x * q.w)
+    r.m[8] = 2.0 * (q.x * q.z + q.y * q.w)
+    r.m[9] = 2.0 * (q.y * q.z - q.x * q.w)
+    r.m[10] = 1.0 - 2.0 * (xx + yy)
+    give r
+end
+
+-- Right-handed perspective projection (OpenGL clip space, depth -1..1).
+task mat4_perspective(fov_y: float, aspect: float, near: float, far: float) -> Mat4
+    f = 1.0 / tan(fov_y / 2.0)
+    r = Mat4([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    r.m[0] = f / aspect
+    r.m[5] = f
+    r.m[10] = (far + near) / (near - far)
+    r.m[11] = -1.0
+    r.m[14] = 2.0 * far * near / (near - far)
+    give r
+end
+
+task mat4_ortho(l: float, r: float, b: float, t: float, n: float, f: float) -> Mat4
+    o = mat4_identity()
+    o.m[0] = 2.0 / (r - l)
+    o.m[5] = 2.0 / (t - b)
+    o.m[10] = -2.0 / (f - n)
+    o.m[12] = -(r + l) / (r - l)
+    o.m[13] = -(t + b) / (t - b)
+    o.m[14] = -(f + n) / (f - n)
+    give o
+end
+
+task mat4_look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4
+    f = (target - eye).normalized()
+    s = f.cross(up).normalized()
+    u = s.cross(f)
+    r = mat4_identity()
+    r.m[0] = s.x
+    r.m[4] = s.y
+    r.m[8] = s.z
+    r.m[1] = u.x
+    r.m[5] = u.y
+    r.m[9] = u.z
+    r.m[2] = -f.x
+    r.m[6] = -f.y
+    r.m[10] = -f.z
+    r.m[12] = -s.dot(eye)
+    r.m[13] = -u.dot(eye)
+    r.m[14] = f.dot(eye)
+    give r
+end
+
+-- ---------------------------------------------------------------- Color, Rect, AABB, Ray
+shape Color
+    r: u8 = 255
+    g: u8 = 255
+    b: u8 = 255
+    a: u8 = 255
+    task text() -> str => "Color($r, $g, $b, $a)"
+end
+
+task rgb(r: int, g: int, b: int) -> Color => Color(r as u8, g as u8, b as u8, 255)
+task color_lerp(a: Color, b: Color, t: float) -> Color
+    give Color(lerp(a.r as float, b.r as float, t) as u8, lerp(a.g as float, b.g as float, t) as u8,
+               lerp(a.b as float, b.b as float, t) as u8, lerp(a.a as float, b.a as float, t) as u8)
+end
+
+shape Rect
+    x: float = 0.0
+    y: float = 0.0
+    w: float = 0.0
+    h: float = 0.0
+
+    task contains(p: Vec2) -> bool => p.x >= x and p.x < x + w and p.y >= y and p.y < y + h
+    task overlaps(o: Rect) -> bool => x < o.x + o.w and o.x < x + w and y < o.y + o.h and o.y < y + h
+    task center() -> Vec2 => Vec2(x + w / 2.0, y + h / 2.0)
+end
+
+shape AABB
+    lo: Vec3
+    hi: Vec3
+
+    task contains(p: Vec3) -> bool
+        give p.x >= lo.x and p.x <= hi.x and p.y >= lo.y and p.y <= hi.y and p.z >= lo.z and p.z <= hi.z
+    end
+    task overlaps(o: AABB) -> bool
+        give lo.x <= o.hi.x and hi.x >= o.lo.x and lo.y <= o.hi.y and hi.y >= o.lo.y and lo.z <= o.hi.z and hi.z >= o.lo.z
+    end
+    task center() -> Vec3 => (lo + hi) * 0.5
+end
+
+shape Ray
+    origin: Vec3
+    dir: Vec3
+
+    task at(t: float) -> Vec3 => origin + dir * t
+end
+
+-- Distance along the ray to the sphere, or empty when it misses.
+task ray_sphere(ray: Ray, center: Vec3, radius: float) -> float?
+    oc = ray.origin - center
+    a = ray.dir.dot(ray.dir)
+    b = 2.0 * oc.dot(ray.dir)
+    c = oc.dot(oc) - radius * radius
+    disc = b * b - 4.0 * a * c
+    when disc < 0.0
+        give empty
+    end
+    t = (-b - sqrt(disc)) / (2.0 * a)
+    when t < 0.0
+        t = (-b + sqrt(disc)) / (2.0 * a)
+    end
+    when t < 0.0
+        give empty
+    end
+    give t
+end
+
+-- Slab test: distance along the ray to the box, or empty.
+task ray_aabb(ray: Ray, box: AABB) -> float?
+    tmin = -1.0e30
+    tmax = 1.0e30
+    o = [ray.origin.x, ray.origin.y, ray.origin.z]
+    d = [ray.dir.x, ray.dir.y, ray.dir.z]
+    lo = [box.lo.x, box.lo.y, box.lo.z]
+    hi = [box.hi.x, box.hi.y, box.hi.z]
+    loop i from 0 until 3
+        when d[i] == 0.0
+            when o[i] < lo[i] or o[i] > hi[i]
+                give empty
+            end
+        otherwise
+            t1 = (lo[i] - o[i]) / d[i]
+            t2 = (hi[i] - o[i]) / d[i]
+            when t1 > t2
+                tmp = t1
+                t1 = t2
+                t2 = tmp
+            end
+            tmin = max(tmin, t1)
+            tmax = min(tmax, t2)
+            when tmin > tmax
+                give empty
+            end
+        end
+    end
+    when tmax < 0.0
+        give empty
+    end
+    give when tmin >= 0.0 => tmin otherwise tmax
+end
+
+-- Circle-vs-circle and circle-vs-rect tests used by 2D games.
+task circles_overlap(a: Vec2, ra: float, b: Vec2, rb: float) -> bool
+    give (a - b).length_sq() <= (ra + rb) * (ra + rb)
+end
+
+task circle_rect(c: Vec2, r: float, rect: Rect) -> bool
+    px = clamp(c.x, rect.x, rect.x + rect.w)
+    py = clamp(c.y, rect.y, rect.y + rect.h)
+    dx = c.x - px
+    dy = c.y - py
+    give dx * dx + dy * dy <= r * r
+end

@@ -145,6 +145,7 @@ object Program
     order: [ModuleInfo] = []
     paths: [str] = []           -- the path of each source file, by file index
     texts: [str] = []
+    packages: {str: str} = {}   -- a project's dependencies: name -> library entry file
 
     -- Loads the prelude, the main file and everything they use, and gives the modules with
     -- dependencies first. Stops at the 40th error.
@@ -209,6 +210,7 @@ object Program
             each p in u.kids[0].kids
                 parts.push(p.text)
             end
+            when parts.len == 1 and packages.has(parts[0]) => give (parts[0], packages[parts[0]])
             rel = join(parts, "/") + ".soar"
             cand.push(path_join(base, rel))
             cand.push(path_join(stdlib, rel))

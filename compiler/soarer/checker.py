@@ -108,6 +108,7 @@ class Checker:
         self.init_fns = []
         self.globals: list[Var] = []
         self.unresolved_check = []  # (Var or node, what)
+        self.unresolved_show = []   # (type, span) of each value `show` prints
         self.const_strings = set()
         self.foreign_libs = set()
         self.generic_depth = 0
@@ -1059,6 +1060,11 @@ class Checker:
                 else:
                     help = "add a type annotation"
                 self.error(f"cannot infer the type of {what} `{v.name}` (`{t}`)", v.span, help=help)
+        for t, span in self.unresolved_show:
+            t = zonk(t)
+            if has_tvars(t):
+                self.error(f"cannot infer the type of this value to show it (`{t}`)", span,
+                           help="give it a type first, e.g. `xs: [int] = []` and then `show xs`")
 
     def run_deferred(self, fi):
         self.default_lits()
@@ -1482,6 +1488,8 @@ class Checker:
             t = self.check_expr(a)
             if resolve(t) is VOID:
                 self.error("this expression has no value to show", a.span)
+            else:
+                self.unresolved_show.append((t, a.span))
 
     def st_Ask(self, s):
         if s.prompt is not None:

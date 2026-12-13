@@ -13,6 +13,10 @@ jobs:
           python-version: "3.12"
       - name: Install SDL2
         run: brew install sdl2
+      - name: Bootstrap without Python (seed, stage 1, stage 2 must be identical)
+        run: bootstrap/build.sh
+      - name: Compiler test suite with the Python reference compiler
+        run: SOARER_USE_PYTHON=1 bin/soarer test
       - name: Compiler test suite (debug)
         run: bin/soarer test
       - name: Compiler test suite (release)
@@ -48,6 +52,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld libsdl2-dev libgl-dev libgl1-mesa-dri xvfb xauth
+      - name: Bootstrap without Python (seed, stage 1, stage 2 must be identical)
+        run: bootstrap/build.sh
+      - name: Compiler test suite with the Python reference compiler
+        run: SOARER_USE_PYTHON=1 bin/soarer test
       - name: Compiler test suite (debug)
         run: bin/soarer test
       - name: Compiler test suite (release)

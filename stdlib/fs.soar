@@ -91,3 +91,28 @@ task extension(path: str) -> str
     end
     give ""
 end
+
+foreign
+    @cname("soar_file_rename") @fails task _rename(old: str, new: str)
+    @cname("soar_real_path") task _real_path(path: str) -> str
+    @cname("soar_file_mtime") task _mtime(path: str) -> float
+end
+
+-- Renames (or moves) a file; an existing file at `new` is replaced.
+task rename(old: str, new: str)
+    _rename(old, new)
+end
+
+-- The absolute path of an existing file with symbolic links resolved, or empty.
+task real_path(path: str) -> str?
+    p = _real_path(path)
+    when p.len == 0 => give empty
+    give p
+end
+
+-- When a file last changed (seconds since 1970), or empty when there is no such file.
+task modified_time(path: str) -> float?
+    t = _mtime(path)
+    when t < 0.0 => give empty
+    give t
+end

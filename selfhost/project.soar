@@ -1,0 +1,868 @@
+-- Projects and packages, written in Soarer: compiler/soarer/project.py ported.
+--
+-- A project is a folder with a `soarer.toml` manifest:
+--
+--     [package]
+--     name = "game"
+--     version = "0.1.0"
+--     entry = "src/main.soar"
+--
+--     [dependencies]
+--     physics = { path = "../physics" }     # a local folder
+--     utils = "1.2.0"                         # from the package registry
+--
+-- The registry is a folder (default `~/.soar/registry`, or SOARER_REGISTRY) holding
+-- `<name>/<version>/` package copies and an index. `soarer.lock` pins each dependency to an
+-- exact version and a SHA-256 of its files. The lock file, the index and the checksums are
+-- the same bytes the Python toolchain writes, so either toolchain can use a project.
+use json
+use fs
+use loader
+
+fixed MANIFEST = "soarer.toml"
+fixed LOCK = "soarer.lock"
+
+task registry_dir() -> str
+    give env("SOARER_REGISTRY") ?? path_join(env("HOME") ?? "/", ".soar/registry")
+end
+
+-- the folder holding soarer.toml, from `start` upwards, or ""
+task find_root(start: str) -> str
+    d = start
+    loop while true
+        when exists(path_join(d, MANIFEST)) and not is_dir(path_join(d, MANIFEST)) => give d
+        parent = dir_name(d)
+        when parent == d or parent == "" => give ""
+        d = parent
+    end
+    give ""
+end
+
+-- ------------------------------------------------------------------ TOML (the subset manifests use)
+-- Tables, `key = value` with strings, numbers, booleans, arrays and inline tables, and
+-- comments. The result is a JSON object (tables are objects).
+
+object Toml
+    text: str
+    i: int = 0
+    line: int = 1
+
+    task bad(msg: str)
+        fail "$msg (at line $line)"
+    end
+
+    task peek() -> int => when i < text.len => text[i] otherwise -1
+
+    task skip_space()
+        loop while i < text.len and (text[i] == 32 or text[i] == 9)
+            i += 1
+        end
+    end
+
+    -- spaces, comments and line breaks
+    task skip_blank()
+        loop while i < text.len
+            c = text[i]
+            when c == 32 or c == 9 or c == 13
+                i += 1
+            otherwise when c == 10
+                i += 1
+                line += 1
+            otherwise when c == 35
+                loop while i < text.len and text[i] != 10
+                    i += 1
+                end
+            otherwise
+                stop
+            end
+        end
+    end
+
+    task end_of_line()
+        skip_space()
+        when peek() == 35
+            loop while i < text.len and text[i] != 10
+                i += 1
+            end
+        end
+        when peek() == 13 => i += 1
+        when peek() != -1 and peek() != 10 => bad("expected the end of the line")
+    end
+
+    task key() -> str
+        skip_space()
+        c = peek()
+        when c == 34 or c == 39 => give str_value()
+        start = i
+        loop while i < text.len and bare_char(text[i])
+            i += 1
+        end
+        when i == start => bad("expected a key")
+        give text[start..<i]
+    end
+
+    task dotted_key() -> [str]
+        parts = [key()]
+        skip_space()
+        loop while peek() == 46
+            i += 1
+            parts.push(key())
+            skip_space()
+        end
+        give parts
+    end
+
+    task str_value() -> str
+        q = text[i]
+        i += 1
+        out = ""
+        loop while true
+            when i >= text.len or text[i] == 10 => bad("unterminated string")
+            c = text[i]
+            when c == q
+                i += 1
+                give out
+            end
+            when c == 92 and q == 34
+                i += 1
+                e = peek()
+                i += 1
+                match e
+                    110 => out += "\n"
+                    116 => out += "\t"
+                    114 => out += "\r"
+                    98 => out += str(8 as char)
+                    102 => out += str(12 as char)
+                    34 => out += "\""
+                    92 => out += "\\"
+                    117, 85 =>
+                        n = when e == 117 => 4 otherwise 8
+                        when i + n > text.len => bad("bad escape")
+                        cp = 0
+                        loop k from 0 until n
+                            cp = cp * 16 + hex_digit(text[i + k])
+                        end
+                        i += n
+                        out += str(cp as char)
+                    end
+                    default => bad("bad escape")
+                end
+                skip
+            end
+            start = i
+            loop while i < text.len and text[i] != q and text[i] != 10 and not (text[i] == 92 and q == 34)
+                i += 1
+            end
+            out += text[start..<i]
+        end
+        give out
+    end
+
+    task hex_digit(c: int) -> int
+        when c >= 48 and c <= 57 => give c - 48
+        when c >= 97 and c <= 102 => give c - 87
+        when c >= 65 and c <= 70 => give c - 55
+        bad("bad escape")
+        give 0
+    end
+
+    task parse_value() -> Json
+        skip_space()
+        c = peek()
+        when c == 34 or c == 39 => give Json.Text(str_value())
+        when c == 123
+            i += 1
+            obj = json_object()
+            skip_space()
+            when peek() == 125
+                i += 1
+                give obj
+            end
+            loop while true
+                ks = dotted_key()
+                skip_space()
+                when peek() != 61 => bad("expected `=`")
+                i += 1
+                obj = set_path(obj, ks, parse_value())
+                skip_space()
+                when peek() == 44
+                    i += 1
+                    skip
+                end
+                when peek() == 125
+                    i += 1
+                    give obj
+                end
+                bad("expected `,` or `}`")
+            end
+        end
+        when c == 91
+            i += 1
+            items: [Json] = []
+            loop while true
+                skip_blank()
+                when peek() == 93
+                    i += 1
+                    give Json.Array(items)
+                end
+                items.push(parse_value())
+                skip_blank()
+                when peek() == 44
+                    i += 1
+                    skip
+                end
+                when peek() == 93
+                    i += 1
+                    give Json.Array(items)
+                end
+                bad("expected `,` or `]`")
+            end
+        end
+        start = i
+        loop while i < text.len and (bare_char(text[i]) or text[i] == 46 or text[i] == 43)
+            i += 1
+        end
+        word = text[start..<i]
+        when word == "true" => give Json.Bool(true)
+        when word == "false" => give Json.Bool(false)
+        when word == "" => bad("expected a value")
+        attempt
+            give Json.Number(word.replace("_", "").toFloat())
+        recover
+            bad("invalid value `$word`")
+        end
+        give Json.Null
+    end
+
+    task document() -> Json
+        root = json_object()
+        table: [str] = []
+        loop while true
+            skip_blank()
+            when i >= text.len => stop
+            when peek() == 91
+                i += 1
+                when peek() == 91 => bad("arrays of tables are not supported in soarer.toml")
+                table = dotted_key()
+                skip_space()
+                when peek() != 93 => bad("expected `]`")
+                i += 1
+                when not has_path(root, table) => root = set_path(root, table, json_object())
+                end_of_line()
+                skip
+            end
+            ks = dotted_key()
+            skip_space()
+            when peek() != 61 => bad("expected `=`")
+            i += 1
+            v = parse_value()
+            full = table.copy()
+            each k in ks
+                full.push(k)
+            end
+            when has_path(root, full) => bad("duplicate key `${join(full, ".")}`")
+            root = set_path(root, full, v)
+            end_of_line()
+        end
+        give root
+    end
+end
+
+task bare_char(c: int) -> bool
+    give (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45
+end
+
+task has_path(obj: Json, ks: [str]) -> bool
+    cur = obj
+    each k in ks
+        when not cur.members().contains(k) => give false
+        cur = cur.get(k)
+    end
+    give true
+end
+
+-- the object with `ks` (a path of keys) set to v
+task set_path(obj: Json, ks: [str], v: Json) -> Json
+    when ks.len == 1 => give with_member(obj, ks[0], v)
+    inner = obj.get(ks[0])
+    when inner.members().len == 0 and not is_object(inner) => inner = json_object()
+    give with_member(obj, ks[0], set_path(inner, ks[1..<ks.len], v))
+end
+
+task is_object(v: Json) -> bool
+    give match v
+        Object(ks, fs) => true
+        default => false
+    end
+end
+
+task parse_toml(text: str) -> Json
+    give Toml(text).document()
+end
+
+-- ------------------------------------------------------------------ JSON text, as Python writes it
+-- json.dumps(v) / json.dump(v, indent=2): non-ASCII characters as \uXXXX escapes
+
+task py_json_str(s: str) -> str
+    out = "\""
+    each ch in s
+        c = ch as int
+        when c == 34
+            out += "\\\""
+        otherwise when c == 92
+            out += "\\\\"
+        otherwise when c == 10
+            out += "\\n"
+        otherwise when c == 13
+            out += "\\r"
+        otherwise when c == 9
+            out += "\\t"
+        otherwise when c == 8
+            out += "\\b"
+        otherwise when c == 12
+            out += "\\f"
+        otherwise when c < 32 or c > 126
+            when c > 0xFFFF
+                v = c - 0x10000
+                out += "\\u" + hex4(0xD800 + (v >> 10)) + "\\u" + hex4(0xDC00 + (v & 0x3FF))
+            otherwise
+                out += "\\u" + hex4(c)
+            end
+        otherwise
+            out += str(ch)
+        end
+    end
+    give out + "\""
+end
+
+task hex4(v: int) -> str
+    digits = "0123456789abcdef"
+    out = ""
+    loop k from 0 until 4
+        d = (v >> ((3 - k) * 4)) & 15
+        out += digits[d..<d + 1]
+    end
+    give out
+end
+
+task py_num(n: float) -> str
+    when n == (n as int) as float => give "${n as int}"
+    give "$n"
+end
+
+task py_json(v: Json, indent: int, depth: int) -> str
+    pad = " ".repeat(indent * (depth + 1))
+    outer = " ".repeat(indent * depth)
+    sep = when indent > 0 => ",\n" otherwise ", "
+    give match v
+        Null => "null"
+        Bool(b) => when b => "true" otherwise "false"
+        Number(n) => py_num(n)
+        Text(s) => py_json_str(s)
+        Array(xs) => py_json_list(xs, indent, depth, pad, outer, sep)
+        Object(ks, fs) => py_json_obj(ks, fs, indent, depth, pad, outer, sep)
+    end
+end
+
+task py_json_list(xs: [Json], indent: int, depth: int, pad: str, outer: str, sep: str) -> str
+    when xs.len == 0 => give "[]"
+    parts: [str] = []
+    each x in xs
+        parts.push(pad + py_json(x, indent, depth + 1))
+    end
+    when indent == 0 => give "[" + join(parts, sep) + "]"
+    give "[\n" + join(parts, sep) + "\n" + outer + "]"
+end
+
+task py_json_obj(ks: [str], fs: {str: Json}, indent: int, depth: int, pad: str, outer: str, sep: str) -> str
+    when ks.len == 0 => give "{}"
+    parts: [str] = []
+    each k in ks
+        parts.push(pad + py_json_str(k) + ": " + py_json(fs[k], indent, depth + 1))
+    end
+    when indent == 0 => give "{" + join(parts, sep) + "}"
+    give "{\n" + join(parts, sep) + "\n" + outer + "}"
+end
+
+-- ------------------------------------------------------------------ SHA-256
+
+fixed SHA_K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+               0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+               0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+               0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+               0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+               0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+               0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+               0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
+
+task rotr(x: int, n: int) -> int => ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF
+
+-- SHA-256, fed in pieces like Python's hashlib (words are kept below 2^32 in ints)
+object Sha256
+    h: [int] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    buf: [int] = []
+    total: int = 0
+    w: [int] = []
+
+    task update(s: str)
+        each b in s.bytes()
+            buf.push(b as int)
+            when buf.len == 64
+                block()
+                buf.clear()
+            end
+        end
+        total += s.len
+    end
+
+    task block()
+        when w.len == 0 => w.resize(64)
+        loop t from 0 until 16
+            w[t] = (buf[t * 4] << 24) | (buf[t * 4 + 1] << 16) | (buf[t * 4 + 2] << 8) | buf[t * 4 + 3]
+        end
+        loop t from 16 until 64
+            x = w[t - 15]
+            y = w[t - 2]
+            s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+            s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10)
+            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) & 0xFFFFFFFF
+        end
+        a = h[0]
+        b = h[1]
+        c = h[2]
+        d = h[3]
+        e = h[4]
+        f = h[5]
+        g = h[6]
+        hh = h[7]
+        loop t from 0 until 64
+            s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+            ch = (e & f) ^ ((e ^ 0xFFFFFFFF) & g)
+            t1 = (hh + s1 + ch + SHA_K[t] + w[t]) & 0xFFFFFFFF
+            s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+            mj = (a & b) ^ (a & c) ^ (b & c)
+            t2 = (s0 + mj) & 0xFFFFFFFF
+            hh = g
+            g = f
+            f = e
+            e = (d + t1) & 0xFFFFFFFF
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) & 0xFFFFFFFF
+        end
+        h[0] = (h[0] + a) & 0xFFFFFFFF
+        h[1] = (h[1] + b) & 0xFFFFFFFF
+        h[2] = (h[2] + c) & 0xFFFFFFFF
+        h[3] = (h[3] + d) & 0xFFFFFFFF
+        h[4] = (h[4] + e) & 0xFFFFFFFF
+        h[5] = (h[5] + f) & 0xFFFFFFFF
+        h[6] = (h[6] + g) & 0xFFFFFFFF
+        h[7] = (h[7] + hh) & 0xFFFFFFFF
+    end
+
+    task hex_digest() -> str
+        bits = total * 8
+        buf.push(0x80)
+        when buf.len == 64
+            block()
+            buf.clear()
+        end
+        loop while buf.len != 56
+            buf.push(0)
+            when buf.len == 64
+                block()
+                buf.clear()
+            end
+        end
+        loop k from 0 until 8
+            buf.push((bits >> ((7 - k) * 8)) & 255)
+        end
+        block()
+        digits = "0123456789abcdef"
+        out = ""
+        each x in h
+            loop k from 0 until 8
+                d = (x >> ((7 - k) * 4)) & 15
+                out += digits[d..<d + 1]
+            end
+        end
+        give out
+    end
+end
+
+task sha256_hex(s: str) -> str
+    s1 = Sha256()
+    s1.update(s)
+    give s1.hex_digest()
+end
+
+-- ------------------------------------------------------------------ manifests
+
+-- the manifest with its defaults filled in (name is required)
+task load_manifest(root: str) -> Json
+    path = path_join(root, MANIFEST)
+    data = json_object()
+    attempt
+        data = parse_toml(read_file(path))
+    recover err
+        fail "$path: invalid manifest: ${err.message}"
+    end
+    pkg = data.get("package")
+    when not is_object(pkg) => pkg = json_object()
+    when not pkg.members().contains("name") => fail "$path: [package] needs a `name`"
+    when not pkg.members().contains("version") => pkg = with_member(pkg, "version", Json.Text("0.1.0"))
+    when not pkg.members().contains("entry") => pkg = with_member(pkg, "entry", Json.Text("src/main.soar"))
+    data = with_member(data, "package", pkg)
+    when not data.members().contains("dependencies")
+        data = with_member(data, "dependencies", json_object())
+    end
+    give data
+end
+
+task pkg_field(data: Json, key: str) -> str
+    give data.get("package").get(key).text_or("")
+end
+
+-- a TOML value as project.py's write_manifest writes it (json.dumps)
+task toml_value(v: Json) -> str
+    give match v
+        Text(s) => py_json_str(s)
+        default => py_json(v, 0, 0)
+    end
+end
+
+task write_manifest(root: str, data: Json)
+    lines = ["[package]"]
+    pkg = data.get("package")
+    each k in pkg.members()
+        lines.push("$k = ${toml_value(pkg.get(k))}")
+    end
+    lines.push("")
+    lines.push("[dependencies]")
+    deps = data.get("dependencies")
+    each name in sorted(deps.members())
+        spec = deps.get(name)
+        when is_object(spec)
+            inner: [str] = []
+            each k in spec.members()
+                inner.push("$k = ${toml_value(spec.get(k))}")
+            end
+            lines.push("$name = { ${join(inner, ", ")} }")
+        otherwise
+            lines.push("$name = ${toml_value(spec)}")
+        end
+    end
+    write_file(path_join(root, MANIFEST), join(lines, "\n") + "\n")
+end
+
+-- ------------------------------------------------------------------ versions
+
+-- the parts of a version, split at `.` and `-`: numbers as numbers (they sort below text,
+-- which Python would refuse to compare; that never happens with real versions)
+shape VPart
+    is_num: bool
+    num: int
+    text: str
+end
+
+task vkey(v: str) -> [VPart]
+    out: [VPart] = []
+    cur = ""
+    each ch in v + "."
+        when ch == '.' or ch == '-'
+            digits = cur != ""
+            each c in cur
+                when c < '0' or c > '9' => digits = false
+            end
+            when digits
+                out.push(VPart(true, cur.toInt(), cur))
+            otherwise
+                out.push(VPart(false, 0, cur))
+            end
+            cur = ""
+        otherwise
+            cur += str(ch)
+        end
+    end
+    give out
+end
+
+-- -1, 0 or 1, comparing like Python tuples
+task vcmp(a: [VPart], b: [VPart]) -> int
+    loop k from 0 until min(a.len, b.len)
+        x = a[k]
+        y = b[k]
+        when x.is_num and y.is_num
+            when x.num != y.num => give when x.num < y.num => -1 otherwise 1
+        otherwise when x.is_num != y.is_num
+            give when x.is_num => -1 otherwise 1
+        otherwise when x.text != y.text
+            give when x.text < y.text => -1 otherwise 1
+        end
+    end
+    when a.len == b.len => give 0
+    give when a.len < b.len => -1 otherwise 1
+end
+
+task vprefix_eq(a: [VPart], b: [VPart], n: int) -> bool
+    give vcmp(a[0..<min(n, a.len)], b[0..<min(n, b.len)]) == 0
+end
+
+task registry_versions(name: str) -> [str]
+    d = path_join(registry_dir(), name)
+    when not is_dir(d) => give []
+    vs: [str] = []
+    each v in list_dir(d)
+        when is_dir(path_join(d, v)) => vs.push(v)
+    end
+    sort_by(vs, (a: str, b: str) => vcmp(vkey(a), vkey(b)) < 0)
+    give vs
+end
+
+-- Requirement forms: "1.2.3" (compatible, like ^), "^1.2", "~1.2", "=1.2.3", "*", ">=1.0"
+task match_version(req0: str, versions: [str]) -> str
+    when req0 == "*" or req0 == ""
+        give when versions.len > 0 => versions[versions.len - 1] otherwise ""
+    end
+    req = req0
+    op = "^"
+    when req.startsWith(">=")
+        op = ">="
+        req = req[2..<req.len]
+    otherwise when req.startsWith("^") or req.startsWith("~") or req.startsWith("=")
+        op = req[0..<1]
+        req = req[1..<req.len]
+    end
+    want = vkey(req)
+    found = ""
+    each v in versions
+        k = vkey(v)
+        ok = match op
+            "=" => vcmp(k, want) == 0
+            ">=" => vcmp(k, want) >= 0
+            "~" => vprefix_eq(k, want, 2) and vcmp(k, want) >= 0
+            default => vprefix_eq(k, want, 1) and vcmp(k, want) >= 0
+        end
+        when ok => found = v
+    end
+    give found
+end
+
+-- ------------------------------------------------------------------ checksums and the lock file
+
+-- every folder below d (d included), like os.walk, sorted by path as project.py sorts them
+task walk_dirs(d: str, out: [str])
+    out.push(d)
+    each n in sorted(list_dir(d))
+        full = path_join(d, n)
+        when is_dir(full) => walk_dirs(full, out)
+    end
+end
+
+-- the SHA-256 of a package: the relative path and the bytes of every .soar file and the manifest
+task tree_hash(d: str) -> str
+    dirs: [str] = []
+    walk_dirs(d, dirs)
+    sort(dirs)
+    h = Sha256()
+    each base in dirs
+        files: [str] = []
+        each n in list_dir(base)
+            when not is_dir(path_join(base, n)) => files.push(n)
+        end
+        sort(files)
+        each f in files
+            when f.endsWith(".soar") or f == MANIFEST
+                p = path_join(base, f)
+                rel = when base == d => f otherwise base[d.len + 1..<base.len] + "/" + f
+                h.update(rel)
+                h.update(read_file(p))
+            end
+        end
+    end
+    give h.hex_digest()
+end
+
+-- os.path.relpath(path, start) for absolute, normalized paths
+task rel_path(path: str, start: str) -> str
+    a = path.split("/")
+    b = start.split("/")
+    k = 0
+    loop while k < a.len and k < b.len and a[k] == b[k]
+        k += 1
+    end
+    parts: [str] = []
+    loop j from k until b.len
+        when b[j] != "" => parts.push("..")
+    end
+    loop j from k until a.len
+        when a[j] != "" => parts.push(a[j])
+    end
+    when parts.len == 0 => give "."
+    give join(parts, "/")
+end
+
+shape Locked
+    name: str
+    version: str
+    source: str
+    sha256: str
+end
+
+-- Resolves the dependencies (transitively); gives {name: source folder} and writes soarer.lock.
+task resolve_deps(root: str, update: bool) -> {str: str}
+    lock_path = path_join(root, LOCK)
+    old: {str: Locked} = {}
+    when exists(lock_path) and not update
+        data = parse_json(read_file(lock_path))
+        ps = data.get("package")
+        loop k from 0 until ps.size()
+            p = ps.at(k)
+            n = p.get("name").text_or("")
+            old[n] = Locked(n, p.get("version").text_or(""), p.get("source").text_or(""),
+                            p.get("sha256").text_or(""))
+        end
+    end
+    resolved: {str: str} = {}
+    order: [str] = []
+    lock: [Locked] = []
+    visit_deps(root, root, load_manifest(root), old, update, resolved, order, lock)
+    sort_by(lock, (a: Locked, b: Locked) => a.name < b.name)
+    items: [Json] = []
+    each l in lock
+        o = json_object()
+        o = with_member(o, "name", Json.Text(l.name))
+        o = with_member(o, "version", Json.Text(l.version))
+        o = with_member(o, "source", Json.Text(l.source))
+        o = with_member(o, "sha256", Json.Text(l.sha256))
+        items.push(o)
+    end
+    doc = with_member(with_member(json_object(), "version", Json.Number(1.0)), "package", Json.Array(items))
+    write_file(lock_path, py_json(doc, 2, 0) + "\n")
+    give resolved
+end
+
+task visit_deps(root: str, r: str, data: Json, old: {str: Locked}, update: bool, resolved: {str: str},
+                order: [str], lock: [Locked])
+    deps = data.get("dependencies")
+    each name in deps.members()
+        when resolved.has(name) => skip
+        spec = deps.get(name)
+        d = ""
+        version = ""
+        source = ""
+        when is_object(spec) and spec.members().contains("path")
+            d = norm_path(path_join(r, spec.get("path").text_or("")))
+            when not exists(path_join(d, MANIFEST)) => fail "dependency `$name`: no $MANIFEST in $d"
+            version = pkg_field(load_manifest(d), "version")
+            source = "path:" + rel_path(d, root)
+        otherwise
+            req = when is_object(spec) => spec.get("version").text_or("*") otherwise spec.text_or("*")
+            versions = registry_versions(name)
+            locked = old.get(name)
+            -- keep the locked version while it is still published and still meets the requirement
+            version = match_version(req, versions)
+            when locked is not empty
+                when versions.contains(locked.version) and match_version(req, [locked.version]) != ""
+                    version = locked.version
+                end
+            end
+            when version == ""
+                fail "dependency `$name` ($req) is not in the registry at ${registry_dir()}" +
+                     "\n  help: publish it with `soarer publish` from the package's directory"
+            end
+            d = path_join(path_join(registry_dir(), name), version)
+            source = "registry"
+        end
+        digest = tree_hash(d)
+        prev = old.get(name)
+        when prev != empty and prev.version == version and prev.sha256 != digest and not update
+            fail "dependency `$name` $version changed since it was locked " +
+                 "(checksum mismatch); run `soarer update` if this is expected"
+        end
+        resolved[name] = d
+        order.push(name)
+        lock.push(Locked(name, version, source, digest))
+        visit_deps(root, d, load_manifest(d), old, update, resolved, order, lock)
+    end
+end
+
+-- what `use name` finds in a project: each dependency's library entry file, by name
+task search_paths(root: str) -> {str: str}
+    out: {str: str} = {}
+    each name, d in resolve_deps(root, false)
+        entry = load_manifest(d).get("package").get("lib").text_or("src/lib.soar")
+        out[name] = path_join(d, entry)
+    end
+    give out
+end
+
+-- ------------------------------------------------------------------ new and publish
+
+task new_project(path: str)
+    when exists(path) and list_dir(path).len > 0 => fail "`$path` already exists and is not empty"
+    name = last_part(norm_path(path))
+    make_tree(path_join(path, "src"))
+    make_tree(path_join(path, "tests"))
+    pkg = json_object()
+    pkg = with_member(pkg, "name", Json.Text(name))
+    pkg = with_member(pkg, "version", Json.Text("0.1.0"))
+    pkg = with_member(pkg, "entry", Json.Text("src/main.soar"))
+    pkg = with_member(pkg, "lib", Json.Text("src/lib.soar"))
+    data = with_member(json_object(), "package", pkg)
+    write_manifest(path, with_member(data, "dependencies", json_object()))
+    write_file(path_join(path, "src/main.soar"), "-- $name: entry point\nuse lib\n\nshow greet(\"world\")\n")
+    write_file(path_join(path, "src/lib.soar"),
+               "-- Library code for this package (what other packages get with `use $name`).\n\n" +
+               "task greet(who: str) -> str\n    give \"Hello, \$who!\"\nend\n")
+    write_file(path_join(path, "tests/greet_test.soar"),
+               "use \"../src/lib.soar\"\n\n" +
+               "assert(greet(\"Soarer\") == \"Hello, Soarer!\", \"greet works\")\n")
+    write_file(path_join(path, ".gitignore"), "/build/\n")
+end
+
+task make_tree(path: str)
+    when path == "" or exists(path) => give
+    make_tree(dir_name(path))
+    make_dir(path)
+end
+
+-- copies a folder, leaving out names starting with `.`, build folders and lock files
+task copy_tree(src: str, dst: str)
+    make_tree(dst)
+    each n in sorted(list_dir(src))
+        when n.startsWith(".") or n == "build" or n == LOCK => skip
+        from_p = path_join(src, n)
+        to_p = path_join(dst, n)
+        when is_dir(from_p)
+            copy_tree(from_p, to_p)
+        otherwise
+            write_file(to_p, read_file(from_p))
+        end
+    end
+end
+
+task publish(root: str) -> str
+    data = load_manifest(root)
+    name = pkg_field(data, "name")
+    version = pkg_field(data, "version")
+    dest = path_join(path_join(registry_dir(), name), version)
+    when exists(dest) => fail "$name $version is already published; bump `version` in $MANIFEST"
+    copy_tree(root, dest)
+    index = path_join(registry_dir(), "index.json")
+    idx = json_object()
+    when exists(index) => idx = parse_json(read_file(index))
+    entry = with_member(json_object(), "version", Json.Text(version))
+    entry = with_member(entry, "sha256", Json.Text(tree_hash(dest)))
+    lst: [Json] = []
+    cur = idx.get(name)
+    loop k from 0 until cur.size()
+        lst.push(cur.at(k))
+    end
+    lst.push(entry)
+    idx = with_member(idx, name, Json.Array(lst))
+    write_file(index, py_json(idx, 2, 0))
+    give dest
+end

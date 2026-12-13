@@ -1,0 +1,3 @@
+-- `show` of a value whose type is never known is an error, not a compiler crash
+-- expect-error: cannot infer the type of this value to show it
+show []

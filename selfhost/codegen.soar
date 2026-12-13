@@ -255,6 +255,7 @@ object CodeGen
     list_type_done: bool = false
     line_starts: {int: [int]} = {}
     unported: [str] = []                -- the tasks left out: "name#id<TAB>reason"
+    err_span: Loc = NO_LOC              -- where the program is that a `fail` of generate() is about
     gen_drop_done: bool = false
     coro_declared: bool = false
     -- debug info (DWARF)
@@ -2921,7 +2922,10 @@ object CodeGen
         when t.tag == TK.List and op == "+"
             give rt("soar_list_concat", "ptr", ["ptr", "ptr", "ptr"], [a, b, retain_fn_ref(elem(t))])
         end
-        when t.tag == TK.Set => fail "set operator `$op` is not implemented yet"
+        when t.tag == TK.Set
+            err_span = e.span
+            fail "set operator `$op` is not implemented yet"
+        end
         when t.tag == TK.Ptr
             pt = resolve(elem(t))
             plt = when pt == VOID => "i8" otherwise lt(pt)
@@ -4423,7 +4427,10 @@ object CodeGen
                 sv = gen_borrow(obj)
                 give rt("soar_str_slice", "ptr", ["ptr", "i64", "i64", "ptr"], [sv, lo, hi, loc(e.span)])
             end
-            when k == "slice_array" => fail "array slicing is not implemented yet; use .view() or .toList()"
+            when k == "slice_array"
+                err_span = e.span
+                fail "array slicing is not implemented yet; use .view() or .toList()"
+            end
             v = gen_borrow(obj)
             n = extract("{ ptr, i64, ptr }", v, 1)
             c1 = tmp()

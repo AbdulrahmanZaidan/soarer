@@ -48,11 +48,19 @@ end
 
 ## Quick start
 
-Requirements: macOS or Linux (x86_64 or arm64), Python 3.11+, clang, and SDL2 for windowed
-programs (`brew install sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
+Requirements: macOS or Linux (x86_64 or arm64), clang, and SDL2 for windowed programs
+(`brew install sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
+Python 3.11+ is needed only for the original compiler and for the commands that exist
+only there so far (`format`, `lint`, `lsp`, `docs`, `repl`, `bench`, `profile`).
 
 ```bash
 git clone https://github.com/AbdulrahmanZaidan/soarer && cd soarer
+```
+
+Build the compiler, which is written in Soarer, from its seed with clang (about 20 s):
+
+```bash
+bootstrap/build.sh
 ```
 
 ```bash
@@ -80,7 +88,7 @@ soarer new mygame && cd mygame && soarer run
 | Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
 | Benchmarks against C, C++, Rust, Go and Python, with measured results | [benchmarks](benchmarks) |
-| The compiler written in Soarer (in progress: the lexer, parser, type checker and LLVM IR generator are done; the driver is next) | [selfhost](selfhost) |
+| The compiler written in Soarer: it builds itself from a seed (stages 1 and 2 identical) and gives the same results as the original Python compiler | [selfhost](selfhost) |
 | Documentation and website | [docs](docs), [website](website) |
 
 ## Documentation

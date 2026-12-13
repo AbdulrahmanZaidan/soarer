@@ -2,6 +2,19 @@
 
 ## 0.2.0 (in progress)
 
+- The compiler is self-hosted. [`selfhost/soarer.soar`](selfhost/soarer.soar) is the driver
+  and CLI (`build`, `run`, `check`, `test`, `new`, `add`, `remove`, `update`, `publish`).
+  [`bootstrap/build.sh`](bootstrap/build.sh) builds it from a seed with clang alone, with
+  no Python. Stage 1 and stage 2 are identical, and stage 2 reproduces the seed's IR.
+  `bin/soarer` uses `build/soarer` when it exists. The Python compiler remains as the
+  reference (`SOARER_USE_PYTHON=1`). The native compiler gives the same diagnostics, IR and
+  project files as Python on every program in the repository and on fuzzed programs.
+  Checking the whole compiler takes 0.20 s instead of 3.1 s; the test suite runs in about
+  half the time.
+- New standard library: the `process` module (run commands, capture output, environment,
+  PID, current directory, CPU count) and `fs.rename`, `fs.real_path`, `fs.modified_time`.
+- `show []` and `show empty` (a value whose type is never known) are now an error instead
+  of a compiler crash.
 - The language is now called **Soarer** (formerly Mica): command `soarer`, files `.soar`,
   environment variables `SOARER_*`, package registry `~/.soarer/registry`.
   Slogan: *Simple by design. Fast by nature.*

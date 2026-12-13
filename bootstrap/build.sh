@@ -1,0 +1,66 @@
+#!/bin/sh
+# Builds the Soarer compiler with no Python: only a C toolchain (clang) is needed.
+#
+#   stage 0: clang compiles the seed (the compiler's own LLVM IR for this CPU, kept in
+#            bootstrap/) and the C runtime
+#   stage 1: stage 0 compiles the compiler's source (selfhost/soarer.soar)
+#   stage 2: stage 1 compiles it again; stage 1 and stage 2 must be identical
+#
+# The result is build/soarer, which bin/soarer then uses for build, run, check and test.
+#   bootstrap/build.sh [--keep]     (--keep leaves the stages in build/bootstrap/)
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/build/bootstrap"
+CC="${SOARER_CC:-clang}"
+case "$(uname -m)" in
+  arm64|aarch64) ARCH=aarch64 ;;
+  x86_64|amd64) ARCH=x86_64 ;;
+  *) echo "bootstrap: no seed for this CPU ($(uname -m)); build with the Python toolchain instead:" >&2
+     echo "  bin/soarer build --release selfhost/soarer.soar -o build/soarer" >&2
+     exit 1 ;;
+esac
+SEED="$ROOT/bootstrap/soarer-$ARCH.ll.gz"
+[ -f "$SEED" ] || { echo "bootstrap: missing $SEED" >&2; exit 1; }
+rm -rf "$OUT"
+mkdir -p "$OUT/stage0" "$OUT/stage1" "$OUT/stage2"
+LIBS="-lpthread -lm"
+[ "$(uname -s)" = "Linux" ] && LIBS="$LIBS -ldl"
+
+echo "stage 0: clang builds the seed ($ARCH)"
+gunzip -c "$SEED" > "$OUT/seed.ll"
+for f in soar_rt soar_sys soar_net; do
+  "$CC" -O2 -DNDEBUG -ffunction-sections -fdata-sections -c "$ROOT/runtime/$f.c" -o "$OUT/$f.o"
+done
+"$CC" -O2 -x ir "$OUT/seed.ll" -x none "$OUT/soar_rt.o" "$OUT/soar_sys.o" "$OUT/soar_net.o" \
+  -o "$OUT/stage0/soarer" -Wno-override-module $LIBS
+
+export SOARER_HOME="$ROOT"
+# source locations in the IR are relative to the working folder: build from the root
+cd "$ROOT"
+echo "stage 1: stage 0 compiles selfhost/soarer.soar"
+"$OUT/stage0/soarer" build --release -q selfhost/soarer.soar -o "$OUT/stage1/soarer" \
+  --emit-ir "$OUT/stage1/soarer.ll"
+echo "stage 2: stage 1 compiles it again"
+"$OUT/stage1/soarer" build --release -q selfhost/soarer.soar -o "$OUT/stage2/soarer" \
+  --emit-ir "$OUT/stage2/soarer.ll"
+if ! cmp -s "$OUT/stage1/soarer.ll" "$OUT/stage2/soarer.ll"; then
+  echo "bootstrap: stage 1 and stage 2 generate different IR" >&2; exit 1
+fi
+if ! cmp -s "$OUT/stage1/soarer" "$OUT/stage2/soarer"; then
+  echo "bootstrap: stage 1 and stage 2 executables differ" >&2; exit 1
+fi
+mkdir -p "$ROOT/build"
+cp "$OUT/stage2/soarer" "$ROOT/build/soarer"
+# stages 1 and 2 generate code for SOARER_TARGET when it is set: compare with that CPU's seed
+CHECK="$SEED"
+case "${SOARER_TARGET:-}" in
+  x86_64*) CHECK="$ROOT/bootstrap/soarer-x86_64.ll.gz" ;;
+  aarch64*|arm64*) CHECK="$ROOT/bootstrap/soarer-aarch64.ll.gz" ;;
+esac
+if gunzip -c "$CHECK" | cmp -s - "$OUT/stage2/soarer.ll"; then
+  echo "seed is current: stage 2 generates exactly the seed's IR"
+else
+  echo "note: the seed is older than selfhost/ (stage 2's IR differs from it); tools/update_seed.sh refreshes it"
+fi
+[ "$1" = "--keep" ] || rm -rf "$OUT"
+echo "built build/soarer (stages 1 and 2 identical, $(wc -c < "$ROOT/build/soarer" | tr -d ' ') bytes)"

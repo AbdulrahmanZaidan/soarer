@@ -1,5 +1,17 @@
 #!/bin/sh
 # Launcher for the Soarer toolchain.
+#
+# build, run, check, test and the project commands (new, add, remove, update, publish) use the self-hosted compiler (build/soarer, made by
+# bootstrap/build.sh) when it exists; every other command, and every command when
+# SOARER_USE_PYTHON=1 or build/soarer is missing, uses the Python toolchain in compiler/,
+# which stays as the reference implementation.
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+NATIVE="$HERE/build/soarer"
+if [ -z "$SOARER_USE_PYTHON" ] && [ -x "$NATIVE" ]; then
+  case "$1" in
+    build|run|check|test|new|add|remove|update|publish)
+      SOARER_HOME="${SOARER_HOME:-$HERE}" exec "$NATIVE" "$@" ;;
+  esac
+fi
 PY="${SOARER_PYTHON:-python3}"
 PYTHONPATH="$HERE/compiler${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m soarer.cli "$@"

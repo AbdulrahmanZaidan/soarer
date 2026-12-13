@@ -333,6 +333,7 @@ object Checker
     instances: {str: FnInst} = {}
     globals: [Var] = []
     unresolved_check: [Unresolved] = []
+    unresolved_show: [ShowCheck] = []   -- the type and place of each value `show` prints
     virtual: {int: [str]} = {}          -- a root object's id: the tasks its subclasses override
     vimpls: {str: FnInst} = {}
     vfailed: {str: bool} = {}           -- the tasks vtable_impl found no implementation for
@@ -1601,6 +1602,13 @@ object Checker
             end
             error("cannot infer the type of ${u.what} `${v.name}` (`${tstr(t)}`)", v.span, help: help)
         end
+        each sc in unresolved_show
+            t = zonk(sc.ty)
+            when has_tvars(t)
+                error("cannot infer the type of this value to show it (`${tstr(t)}`)", sc.span,
+                      help: "give it a type first, e.g. `xs: [int] = []` and then `show xs`")
+            end
+        end
     end
 
     task run_deferred(fi: FnInst)
@@ -2120,7 +2128,11 @@ object Checker
     task st_show(s: CNode)
         each a in s.kids[0].kids
             t = check_expr(a)
-            when resolve(t) == VOID => error("this expression has no value to show", a.span)
+            when resolve(t) == VOID
+                error("this expression has no value to show", a.span)
+            otherwise
+                unresolved_show.push(ShowCheck(t, a.span))
+            end
         end
     end
 
@@ -6697,6 +6709,11 @@ NO_CYCLE: Cycle = Cycle(false, Field("", ERR, NO_NODE), NO_NODE)
 shape Unresolved
     var: Var
     what: str
+end
+
+shape ShowCheck
+    ty: Ty
+    span: Loc
 end
 
 -- a variable known to have a narrower type in some branch

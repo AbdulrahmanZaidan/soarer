@@ -1,0 +1,49 @@
+-- process: running other programs, and facts about this one.
+-- Commands are started directly (no shell), so arguments need no quoting. Starting a
+-- command can fail (no such program); handle that with `attempt ... recover`.
+
+foreign
+    @cname("soar_proc_run") @fails task _run(args: [str]) -> int
+    @cname("soar_proc_output") @fails task _output(args: [str], status: *int) -> str
+    @cname("soar_getpid") task pid() -> int
+    @cname("soar_cwd") task cwd() -> str
+    @cname("soar_exe_path") task exe_path() -> str
+    @cname("soar_eprint") task eprint(text: str)
+    @cname("soar_isatty") task is_terminal(fd: int) -> bool
+    @cname("soar_host_os") task host_os() -> str
+    @cname("soar_host_arch") task host_arch() -> str
+    @cname("soar_proc_run_files") @fails task _run_files(args: [str], stdin: str, stdout: str, stderr: str,
+                                                         timeout: float) -> int
+    @cname("soar_setenv") task set_env(name: str, text: str)
+    @cname("soar_cpu_count") task cpu_count() -> int
+end
+
+-- eprint writes text (as it is: add "\n" for a line) to the standard error stream.
+-- is_terminal tells whether a stream (0 input, 1 output, 2 error) is a terminal.
+-- host_os is the system this program was built for ("macos", "linux", ...), host_arch the
+-- CPU the system reports ("arm64", "x86_64", ...).
+
+-- Runs a command with this program's input and output, and gives its exit status (0 is
+-- success; 128 + the signal number when a signal stopped it).
+task run(args: [str]) -> int => _run(args)
+
+-- What a command printed (its standard output and error together) and its exit status.
+shape Output
+    text: str
+    status: int
+end
+
+-- Runs a command and collects what it prints.
+task output(args: [str]) -> Output
+    status = -1
+    text = _output(args, address status)
+    give Output(text, status)
+end
+
+-- Runs a command with its input read from the file `stdin` and its output and errors
+-- written to the files `stdout` and `stderr` ("" for stdin means no input; "" for the others
+-- keeps this program's own streams). Gives the exit status, or -2 when the command ran
+-- longer than `timeout` seconds (0 for no limit): it is then stopped.
+task run_files(args: [str], stdin: str = "", stdout: str = "", stderr: str = "", timeout: float = 0.0) -> int
+    give _run_files(args, stdin, stdout, stderr, timeout)
+end

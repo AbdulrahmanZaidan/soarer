@@ -43,7 +43,7 @@ reproducible benchmarks in `benchmarks/`.
 
 | Decision | Why |
 |---|---|
-| Bootstrap compiler in Python | Fastest path to a complete, well-tested front end and backend in this environment (no Rust or Go toolchain was installed when the project started). The design keeps the compiler single-pass-per-phase and data-oriented so it can be ported to Soarer itself: the lexer, parser, type checker and code generator now exist in Soarer too ([selfhost](../selfhost)), checked to give identical results. |
+| Bootstrap compiler in Python | Fastest path to a complete, well-tested front end and backend in this environment (no Rust or Go toolchain was installed when the project started). The design keeps the compiler single-pass-per-phase and data-oriented so it can be ported to Soarer itself: the whole compiler now exists in Soarer too ([selfhost](../selfhost)), builds itself from a seed without Python, and is checked to give identical results. |
 | LLVM IR as text, compiled by the system clang | Native code generation and optimisation through LLVM without needing LLVM's C++ API or Python bindings. Apple clang accepts `.ll` input directly. |
 | Runtime in C (about 1,700 lines) | Reference counting, strings, collections, threads, panics and I/O need direct OS access; C is the portable lowest common denominator, and it is compiled once and cached. |
 | Atomic reference counting rather than tracing GC | No pauses, deterministic destruction (`drop()`), and simple interop. The cost (count updates) is reduced by borrowing in the code generator. |

@@ -16,6 +16,17 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+extern char **environ;
 
 extern void soar_drop_ptr_elem(void *slot);
 extern void soar_set_error_obj(void *e);
@@ -737,3 +748,227 @@ void *soar_future_wait_all(SoarList *fs, int64_t esize, soar_drop_fn edrop, void
     }
     return out;
 }
+
+
+/* ------------------------------------------------------------------ processes
+   Commands are started with posix_spawnp (no shell: arguments are passed as they are). */
+static char **proc_argv(SoarList *args) {
+    char **argv = (char **)calloc((size_t)args->len + 1, sizeof(char *));
+    for (int64_t i = 0; i < args->len; i++) argv[i] = ((SoarStr **)args->data)[i]->data;
+    return argv;
+}
+
+static int64_t proc_status(pid_t pid) {
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
+}
+
+static void proc_start_error(SoarList *args, int err) {
+    char buf[600];
+    snprintf(buf, sizeof buf, "cannot run \"%.400s\": %s", args->len ? ((SoarStr **)args->data)[0]->data : "",
+             strerror(err));
+    soar_set_error(buf);
+}
+
+/* Runs a command with this program's standard input, output and error; gives its exit
+   status (128 + the signal number when a signal ended it). */
+int64_t soar_proc_run(SoarList *args) {
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return -1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    char **argv = proc_argv(args);
+    pid_t pid;
+    int err = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+    free(argv);
+    if (err != 0) {
+        proc_start_error(args, err);
+        return -1;
+    }
+    return proc_status(pid);
+}
+
+/* Runs a command and gives what it wrote to its standard output and error (together);
+   its exit status goes to *status. */
+SoarStr *soar_proc_output(SoarList *args, int64_t *status) {
+    *status = -1;
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return soar_str_new("", 0);
+    }
+    int fds[2];
+    if (pipe(fds) != 0) {
+        proc_start_error(args, errno);
+        return soar_str_new("", 0);
+    }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
+    posix_spawn_file_actions_addclose(&fa, fds[0]);
+    posix_spawn_file_actions_addclose(&fa, fds[1]);
+    char **argv = proc_argv(args);
+    pid_t pid;
+    fflush(stdout);
+    fflush(stderr);
+    int err = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    free(argv);
+    close(fds[1]);
+    if (err != 0) {
+        close(fds[0]);
+        proc_start_error(args, err);
+        return soar_str_new("", 0);
+    }
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap);
+    for (;;) {
+        if (len == cap) buf = (char *)realloc(buf, cap *= 2);
+        ssize_t n = read(fds[0], buf + len, cap - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        len += (size_t)n;
+    }
+    close(fds[0]);
+    *status = proc_status(pid);
+    SoarStr *s = soar_str_new(buf, (int64_t)len);
+    free(buf);
+    return s;
+}
+
+int64_t soar_getpid(void) { return (int64_t)getpid(); }
+
+void soar_file_rename(SoarStr *from, SoarStr *to) {
+    if (rename(from->data, to->data) != 0) {
+        char buf[900];
+        snprintf(buf, sizeof buf, "cannot rename \"%.400s\" to \"%.400s\": %s", from->data, to->data, strerror(errno));
+        soar_set_error(buf);
+    }
+}
+
+/* The absolute path of an existing file with every symbolic link resolved, or "" */
+SoarStr *soar_real_path(SoarStr *path) {
+    char buf[PATH_MAX];
+    if (!realpath(path->data, buf)) return soar_str_new("", 0);
+    return soar_str_from_cstr(buf);
+}
+
+SoarStr *soar_cwd(void) {
+    char buf[PATH_MAX];
+    if (!getcwd(buf, sizeof buf)) return soar_str_new("", 0);
+    return soar_str_from_cstr(buf);
+}
+
+/* The path of the running executable, or "" when the system cannot tell */
+SoarStr *soar_exe_path(void) {
+    char buf[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t n = sizeof buf;
+    if (_NSGetExecutablePath(buf, &n) != 0) return soar_str_new("", 0);
+    char real[PATH_MAX];
+    if (realpath(buf, real)) return soar_str_from_cstr(real);
+    return soar_str_from_cstr(buf);
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return soar_str_new("", 0);
+    buf[n] = 0;
+    return soar_str_from_cstr(buf);
+#endif
+}
+
+/* Seconds since 1970 of a file's last change, or -1 */
+double soar_file_mtime(SoarStr *path) {
+    struct stat st;
+    if (stat(path->data, &st) != 0) return -1;
+#ifdef __APPLE__
+    return (double)st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9;
+#else
+    return (double)st.st_mtim.tv_sec + st.st_mtim.tv_nsec / 1e9;
+#endif
+}
+
+/* writes text to the standard error stream (diagnostics) */
+void soar_eprint(SoarStr *s) {
+    fflush(stdout);
+    fwrite(s->data, 1, (size_t)s->len, stderr);
+    fflush(stderr);
+}
+
+bool soar_isatty(int64_t fd) { return isatty((int)fd) == 1; }
+
+/* the operating system this program was built for */
+SoarStr *soar_host_os(void) {
+#if defined(__APPLE__)
+    return soar_str_from_cstr("macos");
+#elif defined(__linux__)
+    return soar_str_from_cstr("linux");
+#elif defined(_WIN32)
+    return soar_str_from_cstr("windows");
+#else
+    return soar_str_from_cstr("unknown");
+#endif
+}
+
+/* the CPU the system reports (uname -m), e.g. arm64 or x86_64 */
+SoarStr *soar_host_arch(void) {
+    struct utsname u;
+    if (uname(&u) != 0) return soar_str_from_cstr("");
+    return soar_str_from_cstr(u.machine);
+}
+
+/* Runs a command with its standard input read from `in_path` and its standard output and
+   error written to `out_path` and `err_path` ("" keeps this program's own stream). Gives
+   its exit status, or -2 when it ran longer than `timeout` seconds (it is then killed). */
+int64_t soar_proc_run_files(SoarList *args, SoarStr *in_path, SoarStr *out_path, SoarStr *err_path,
+                            double timeout) {
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return -1;
+    }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    if (in_path->len) posix_spawn_file_actions_addopen(&fa, 0, in_path->data, O_RDONLY, 0);
+    else posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    if (out_path->len) posix_spawn_file_actions_addopen(&fa, 1, out_path->data, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (err_path->len) posix_spawn_file_actions_addopen(&fa, 2, err_path->data, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    char **argv = proc_argv(args);
+    pid_t pid;
+    fflush(stdout);
+    fflush(stderr);
+    int err = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    free(argv);
+    if (err != 0) {
+        proc_start_error(args, err);
+        return -1;
+    }
+    if (timeout <= 0) return proc_status(pid);
+    struct timespec t0, now, nap = {0, 2000000};
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        int st = 0;
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) {
+            if (WIFEXITED(st)) return WEXITSTATUS(st);
+            if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+            return -1;
+        }
+        if (r < 0 && errno != EINTR) return -1;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((double)(now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 > timeout) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &st, 0);
+            return -2;
+        }
+        nanosleep(&nap, NULL);
+    }
+}
+
+void soar_setenv(SoarStr *name, SoarStr *value) { setenv(name->data, value->data, 1); }

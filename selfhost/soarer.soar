@@ -1,0 +1,1264 @@
+-- soarer: the Soarer compiler, written in Soarer.
+--
+-- The driver and command-line tool of the self-hosted compiler: it loads a program
+-- (loader.soar), checks it (checker.soar), generates LLVM IR (codegen.soar) and has clang
+-- turn the IR and the C runtime into a native executable, as compiler/soarer/driver.py and
+-- cli.py do. Python is not needed to run it.
+--
+--     soarer build|run|check|version ...
+use parser
+use types
+use loader
+use checker
+use codegen
+use fs
+use process
+use project
+use json
+
+fixed VERSION = "0.1.0"
+fixed RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
+
+-- where the compiler finds the standard library and the runtime
+shape Home
+    root: str
+    stdlib: str
+    runtime: str
+end
+
+-- what the command line asked for
+object Options
+    cmd: str = ""
+    file: str = ""
+    output: str = ""
+    release: bool = false
+    emit_ir: str = ""
+    keep_ir: bool = false
+    g: bool = false
+    freestanding: bool = false
+    target: str = ""
+    quiet: bool = false
+    run_args: [str] = []
+end
+
+-- ------------------------------------------------------------------ small helpers
+
+task dir_of(path: str) -> str
+    k = path.len - 1
+    loop while k > 0 and path[k] != 47
+        k -= 1
+    end
+    when k <= 0 => give when path.startsWith("/") => "/" otherwise "."
+    give path[0..<k]
+end
+
+task stem_of(path: str) -> str
+    b = last_part(path)
+    k = b.len - 1
+    loop while k > 0 and b[k] != 46
+        k -= 1
+    end
+    when k <= 0 => give b
+    give b[0..<k]
+end
+
+task env_or(name: str, dflt: str) -> str => env(name) ?? dflt
+
+-- seconds with two decimals, like Python's f"{t:.2f}"
+task fixed2(x: float) -> str
+    h = (x * 100.0 + 0.5) as int
+    frac = h % 100
+    give "${h / 100}." + (when frac < 10 => "0" otherwise "") + "$frac"
+end
+
+-- two 32-bit FNV-1a hashes of some text, as 16 hex digits (the runtime cache key)
+task text_key(parts: [str]) -> str
+    a = 2166136261
+    b = 3735928559
+    each s in parts
+        each c in s.bytes()
+            a = ((a ^ (c as int)) * 16777619) & 0xFFFFFFFF
+            b = ((b ^ (c as int)) * 16777619) & 0xFFFFFFFF
+        end
+        a = ((a ^ 255) * 16777619) & 0xFFFFFFFF
+        b = ((b ^ 0) * 16777619) & 0xFFFFFFFF
+    end
+    give hex8(a) + hex8(b)
+end
+
+task hex8(v: int) -> str
+    digits = "0123456789abcdef"
+    out = ""
+    loop k from 0 until 8
+        d = (v >> ((7 - k) * 4)) & 15
+        out += digits[d..<d + 1]
+    end
+    give out
+end
+
+task make_dirs(path: str)
+    when path == "" or exists(path) => give
+    make_dirs(dir_of(path))
+    attempt
+        make_dir(path)
+    recover
+        skip_nothing()
+    end
+end
+
+task skip_nothing()
+end
+
+task find_home() -> Home
+    root = env("SOARER_HOME") ?? ""
+    when root == ""
+        -- the folder above the executable that holds stdlib/ (the compiler lives in
+        -- <root>/bin, <root>/build or a folder below them)
+        d = dir_of(process.exe_path())
+        loop while d != "/" and d != "." and not exists(path_join(d, "stdlib/prelude.soar"))
+            d = dir_of(d)
+        end
+        root = d
+    end
+    when not exists(path_join(root, "stdlib/prelude.soar"))
+        fail "cannot find the Soarer standard library (looked in ${path_join(root, "stdlib")})" +
+             "\n  help: set SOARER_HOME to the folder that holds `stdlib` and `runtime`"
+    end
+    give Home(root, path_join(root, "stdlib"), path_join(root, "runtime"))
+end
+
+-- ------------------------------------------------------------------ diagnostics
+
+-- Prints diagnostics like compiler/soarer/diagnostics.py.
+object Printer
+    paths: [str]
+    texts: [str]
+    stdlib: str
+    cwd: str
+    color: bool
+    line_starts: {int: [int]} = {}
+
+    task c(code: str, s: str) -> str => when color => "\e[${code}m$s\e[0m" otherwise s
+
+    task display_path(path: str) -> str
+        when path.startsWith("<") => give path
+        full = abs_path(path, cwd)
+        when full.startsWith(stdlib + "/") => give "<std>/" + full[stdlib.len + 1..<full.len]
+        when full.startsWith(cwd + "/") => give full[cwd.len + 1..<full.len]
+        give path
+    end
+
+    task starts_of(file: int) -> [int]
+        old = line_starts.get(file)
+        when old != empty => give old
+        starts = [0]
+        text = texts[file]
+        loop k from 0 until text.len
+            when text[k] == 10 => starts.push(k + 1)
+        end
+        line_starts[file] = starts
+        give starts
+    end
+
+    -- the line (from 1) holding a byte offset
+    task line_of(file: int, at: int) -> int
+        starts = starts_of(file)
+        lo = 0
+        hi = starts.len - 1
+        loop while lo < hi
+            mid = (lo + hi + 1) / 2
+            when starts[mid] <= at
+                lo = mid
+            otherwise
+                hi = mid - 1
+            end
+        end
+        give lo + 1
+    end
+
+    -- the column (in characters, from 1) of a byte offset on its line
+    task col_of(file: int, line: int, at: int) -> int
+        text = texts[file]
+        col = 1
+        loop k from starts_of(file)[line - 1] until min(at, text.len)
+            when text[k] & 0xC0 != 0x80 => col += 1
+        end
+        give col
+    end
+
+    task line_text(file: int, line: int) -> str
+        text = texts[file]
+        start = starts_of(file)[line - 1]
+        fin = start
+        loop while fin < text.len and text[fin] != 10
+            fin += 1
+        end
+        give text[start..<fin]
+    end
+
+    task snippet(span: Loc, color_code: str, out: [str])
+        f = span.file
+        line = line_of(f, span.a)
+        col = col_of(f, line, span.a)
+        last = max(span.a, span.b - 1)
+        -- the start of the last character (Python counts characters, not bytes)
+        loop while last > span.a and last < texts[f].len and texts[f][last] & 0xC0 == 0x80
+            last -= 1
+        end
+        end_line = line_of(f, last)
+        end_col = col_of(f, end_line, last)
+        rel = display_path(paths[f])
+        gutter = "$end_line".len + 1
+        out.push(" ".repeat(gutter - 1) + c("1;34", "-->") + " $rel:$line:$col")
+        out.push(" ".repeat(gutter) + c("1;34", "|"))
+        text = line_text(f, line)
+        out.push(c("1;34", "$line".padLeft(gutter - 1) + " |") + " " + text)
+        width = 1
+        when end_line == line
+            width = end_col - col + 1
+        otherwise
+            width = max(1, text.charCount() - col + 1)
+        end
+        width = max(1, width)
+        prefix = ""
+        k = 0
+        each ch in text
+            when k >= col - 1 => stop
+            prefix += when ch == '\t' => "\t" otherwise " "
+            k += 1
+        end
+        out.push(" ".repeat(gutter) + c("1;34", "|") + " " + prefix + c(color_code, "^".repeat(width)))
+    end
+
+    task render(d: CDiag) -> str
+        code = match d.level
+            "error" => "1;31"
+            "warning" => "1;33"
+            default => "1;36"
+        end
+        head = c(code, d.level)
+        when d.code != "" => head += c(code, "[${d.code}]")
+        out = [head + c("1", ": " + d.message)]
+        when has_loc(d.span) => snippet(d.span, code, out)
+        each nt in d.notes
+            out.push("  " + c("1;36", "note") + ": " + nt.message)
+            when has_loc(nt.span) => snippet(nt.span, "1;36", out)
+        end
+        when d.help != ""
+            lines = d.help.split("\n")
+            loop i from 0 until lines.len
+                prefix = when i == 0 => c("1;32", "help") + ": " otherwise "      "
+                out.push("  " + prefix + lines[i])
+            end
+        end
+        give join(out, "\n")
+    end
+end
+
+-- ------------------------------------------------------------------ the pipeline
+
+-- where diagnostics go: standard error, or (`soarer test`) a list
+object DiagSink
+    capture: bool = false
+    text: [str] = []
+end
+
+DIAGS: DiagSink = DiagSink()
+
+-- A compilation: the program, the checker and how far the diagnostics are printed.
+object Compilation
+    home: Home
+    cwd: str
+    prog: Program
+    printer: Printer
+    shown: int = 0
+    ch: Checker? = empty
+
+    -- prints the diagnostics added since the last call (or keeps them, for `soarer test`)
+    task flush()
+        loop while shown < prog.rep.diags.len
+            text = printer.render(prog.rep.diags[shown]) + "\n"
+            when DIAGS.capture
+                DIAGS.text.push(text)
+            otherwise
+                process.eprint(text)
+            end
+            shown += 1
+        end
+    end
+
+    -- stops with "N error(s)" when there are errors (diagnostics are printed first)
+    task stop_on_errors()
+        flush()
+        n = prog.rep.error_count()
+        when n > 0 => fail "$n error(s)"
+    end
+end
+
+task new_compilation(home: Home, path: str) -> Compilation
+    cwd = process.cwd()
+    prog = Program(home.stdlib)
+    color = false
+    when env("NO_COLOR") is empty and not DIAGS.capture
+        color = env("SOARER_COLOR") == "1" or process.is_terminal(2)
+    end
+    printer = Printer(prog.paths, prog.texts, home.stdlib, cwd, color)
+    give Compilation(home, cwd, prog, printer)
+end
+
+task host_target(o: Options) -> str
+    when o.target != "" => give o.target
+    give env("SOARER_TARGET") ?? ""
+end
+
+task target_os(o: Options) -> str
+    t = host_target(o)
+    when t.contains("linux") => give "linux"
+    when t.contains("apple") or t.contains("darwin") => give "macos"
+    when t.contains("windows") => give "windows"
+    give process.host_os()
+end
+
+-- loads and checks a program; diagnostics are printed as each phase ends
+task frontend(home: Home, path: str, o: Options) -> Compilation
+    comp = new_compilation(home, path)
+    prog = comp.prog
+    root = project.find_root(dir_of(abs_path(path, comp.cwd)))
+    when root != "" => prog.packages = project.search_paths(root)
+    order = prog.load(abs_path(path, comp.cwd))
+    when prog.rep.error_count() >= MAX_ERRORS
+        comp.flush()
+        fail "too many errors"
+    end
+    comp.stop_on_errors()
+    ch = Checker(prog.rep, target_os: target_os(o), std_index: std_index(home.stdlib))
+    comp.ch = ch
+    attempt
+        ch.check_program(order)
+    recover err
+        when err.message != CHECK_TOO_MANY => fail err.message
+        comp.flush()
+        fail "too many errors"
+    end
+    comp.stop_on_errors()
+    give comp
+end
+
+-- the module's LLVM IR
+task generate_ir(comp: Compilation, path: str, o: Options, debug: bool, dwarf: bool) -> str
+    ch = comp.ch
+    when ch is empty => fail "internal: the program was not checked"
+    t = host_target(o)
+    arch = when t != "" => t.split("-")[0] otherwise process.host_arch()
+    triple = when o.freestanding => o.target otherwise ""
+    opts = CgOptions(debug: debug, dwarf: dwarf, freestanding: o.freestanding, triple: triple,
+                     source: last_part(path), arch: arch)
+    cg = CodeGen(ch, opts, comp.prog.paths, comp.prog.texts, comp.home.stdlib, comp.cwd)
+    cg.debug = debug
+    ir = ""
+    attempt
+        ir = cg.generate()
+    recover err
+        msg = err.message
+        when msg.startsWith("internal: ")
+            comp.prog.rep.error("internal compiler error: " + msg["internal: ".len..<msg.len], NO_LOC,
+                                help: "this is a bug in the Soarer compiler, not in your program; " +
+                                      "please report it")
+        otherwise
+            comp.prog.rep.error(msg, cg.err_span)
+        end
+    end
+    comp.stop_on_errors()
+    when cg.unported.len > 0
+        fail "internal compiler error: the self-hosted code generator cannot compile ${cg.unported[0]}"
+    end
+    give ir
+end
+
+task find_cc() -> str
+    each c in [env("SOARER_CC") ?? "", "clang", "cc"]
+        when c == "" => skip
+        when on_path(c) => give c
+    end
+    fail "no C toolchain found: Soarer needs `clang` to assemble and link native code"
+end
+
+task on_path(name: str) -> bool
+    when name.contains("/") => give exists(name)
+    each d in (env("PATH") ?? "").split(":")
+        when d != "" and exists(path_join(d, name)) => give true
+    end
+    give false
+end
+
+task cache_dir() -> str
+    d = env("SOARER_CACHE") ?? path_join(env("HOME") ?? "/tmp", ".cache/soarer")
+    make_dirs(d)
+    give d
+end
+
+task target_flags(o: Options) -> [str]
+    t = host_target(o)
+    when t == "" => give []
+    flags = ["-target", t]
+    -- GNU ld only links its own CPU; LLD links every ELF target, so cross builds use it
+    when process.host_os() == "linux" and on_path("ld.lld") => flags.push("-fuse-ld=lld")
+    give flags
+end
+
+-- the runtime's object files, compiled once per set of flags and kept in the cache
+task runtime_objects(home: Home, cc: str, debug: bool, o: Options) -> [str]
+    flags = ["-O2", "-fno-omit-frame-pointer", "-Wall", "-Wno-unused-function", "-ffunction-sections",
+             "-fdata-sections"]
+    when not debug => flags.push("-DNDEBUG")
+    push_all(flags, target_flags(o))
+    parts: [str] = []
+    each f in RUNTIME_SRCS
+        parts.push(read_file(path_join(home.runtime, f)))
+    end
+    parts.push(read_file(path_join(home.runtime, "soar_rt.h")))
+    parts.push(join(flags, " "))
+    parts.push(cc)
+    key = text_key(parts)
+    out: [str] = []
+    dir = cache_dir()
+    each f in RUNTIME_SRCS
+        obj = path_join(dir, "${stem_of(f)}-n$key.o")
+        when not exists(obj)
+            tmp = obj + ".${process.pid()}.tmp"
+            cmd = [cc, "-c", path_join(home.runtime, f), "-o", tmp]
+            push_all(cmd, flags)
+            res = process.output(cmd)
+            when res.status != 0 => fail "failed to build the Soarer runtime:\n" + res.text
+            rename(tmp, obj)
+        end
+        out.push(obj)
+    end
+    give out
+end
+
+task link_flags(libs: [str], os: str) -> [str]
+    out: [str] = []
+    each lib in sorted(libs)
+        match lib
+            "c" => skip_nothing()
+            "m" => out.push("-lm")
+            "pthread" => out.push("-lpthread")
+            "SDL2" => push_all(out, ["-L/opt/homebrew/lib", "-lSDL2"])
+            "SDL3" => push_all(out, ["-L/opt/homebrew/lib", "-lSDL3"])
+            "OpenGL" => push_all(out, when os == "macos" => ["-framework", "OpenGL"] otherwise ["-lGL"])
+            default =>
+                when lib.startsWith("framework:")
+                    push_all(out, ["-framework", lib["framework:".len..<lib.len]])
+                otherwise when lib.endsWith(".a") or lib.endsWith(".o") or lib.endsWith(".dylib") or
+                        lib.endsWith(".so")
+                    out.push(lib)
+                otherwise
+                    out.push("-l" + lib)
+                end
+            end
+        end
+    end
+    give out
+end
+
+task push_all(xs: [str], ys: [str])
+    each y in ys
+        xs.push(y)
+    end
+end
+
+-- explains a failed link: a missing foreign library is the program's environment, not a
+-- compiler bug
+task link_error_message(text: str, libs: [str]) -> str
+    lines = text.trim().split("\n")
+    wrong_arch: [str] = []
+    missing: [str] = []
+    undefined: [str] = []
+    each l in lines
+        when l.contains("ignoring file") and l.contains("architecture") => wrong_arch.push(l)
+        when (l.contains("library ") and l.contains("not found")) or l.contains("cannot find -l") or
+                l.contains("unable to find library")
+            missing.push(l)
+        end
+        t = l.trim()
+        when t.startsWith("\"") and l.contains("referenced from")
+            parts = t.split("\"")
+            when parts.len > 1 => undefined.push(parts[1])
+        end
+        when l.contains("undefined reference to")
+            parts = l.split("undefined reference to")
+            undefined.push(parts[parts.len - 1].trim().replace("`", "").replace("'", ""))
+        end
+    end
+    when libs.len > 0 and (wrong_arch.len > 0 or missing.len > 0 or undefined.len > 0)
+        msg = ["error: linking failed: a foreign library this program uses could not be linked"]
+        shown = wrong_arch.copy()
+        push_all(shown, missing)
+        loop k from 0 until min(4, shown.len)
+            msg.push("  " + shown[k].replace("ld: warning: ", "").replace("ld: ", ""))
+        end
+        when undefined.len > 0
+            names: [str] = []
+            each u in undefined
+                n = u.split(",")[0]
+                loop while n.startsWith("_")
+                    n = n[1..<n.len]
+                end
+                when not names.contains(n) => names.push(n)
+            end
+            sort(names)
+            msg.push("  ${names.len} undefined symbol(s), e.g. " + join(names[0..<min(5, names.len)], ", "))
+        end
+        msg.push("  libraries: " + join(sorted(libs), ", "))
+        when wrong_arch.len > 0
+            msg.push("  help: the library was built for a different CPU than the target; install a build " +
+                     "for the target, or build without --target / SOARER_TARGET")
+        otherwise
+            msg.push("  help: install the library (for example with your package manager) or check the " +
+                     "name in `foreign \"...\"`")
+        end
+        give join(msg, "\n")
+    end
+    tail = when text.len > 6000 => text[text.len - 6000..<text.len] otherwise text
+    give "native code generation failed (this is a compiler bug):\n" + tail
+end
+
+-- compiles a program to a native executable
+task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [str])
+    comp = frontend(home, path, o)
+    ir = generate_ir(comp, path, o, debug, o.g)
+    when o.emit_ir != "" => write_file(o.emit_ir, ir)
+    cc = find_cc()
+    objs = runtime_objects(home, cc, debug, o)
+    ll = output + ".${process.pid()}.ll"
+    write_file(ll, ir)
+    -- a debugger build (-g) keeps every variable in memory, so it is compiled without optimisation
+    level = when debug and o.g => "-O0" otherwise when debug => "-O1" otherwise "-O2"
+    cmd = [cc, level, "-x", "ir", ll, "-x", "none"]
+    push_all(cmd, objs)
+    push_all(cmd, ["-o", output, "-lpthread", "-Wno-override-module"])
+    push_all(cmd, target_flags(o))
+    -- the runtime uses libm and dladdr; macOS keeps both in libSystem, glibc < 2.34 does not
+    cmd.push("-lm")
+    t = host_target(o)
+    when t.contains("linux") or (t == "" and process.host_os() == "linux") => cmd.push("-ldl")
+    when debug
+        cmd.push("-rdynamic")
+    otherwise
+        cmd.push(when process.host_os() == "macos" => "-Wl,-dead_strip" otherwise "-Wl,--gc-sections")
+    end
+    ch = comp.ch
+    when ch is empty => fail "internal: the program was not checked"
+    push_all(cmd, link_flags(ch.foreign_libs, process.host_os()))
+    push_all(cmd, extra)
+    res = process.output(cmd)
+    when not o.keep_ir
+        attempt
+            remove_file(ll)
+        recover
+            skip_nothing()
+        end
+    end
+    when res.status != 0 => fail link_error_message(res.text, ch.foreign_libs)
+end
+
+-- Undefined symbols allowed in a freestanding object
+fixed FREESTANDING_OK = ["memcpy", "memmove", "memset", "memcmp", "bzero", "__bzero", "soar_on_panic"]
+fixed FEATURE_PREFIX = ["soar_str", "soar_sb_", "soar_list", "soar_map", "soar_set", "soar_alloc",
+                        "soar_release",
+                        "soar_retain", "soar_err", "soar_set_error", "soar_spawn", "soar_pool", "soar_par",
+                        "soar_chan", "soar_gen", "soar_future", "soar_sleep", "soar_read", "soar_clock",
+                        "soar_random", "soar_raw_alloc", "soar_raw_free", "soar_"]
+fixed FEATURE_TEXT = ["text (`str`) values", "`show` or string interpolation", "lists", "maps", "sets",
+                      "objects, closures or other heap values", "heap values", "heap values",
+                      "errors (`fail` / `attempt`)", "errors (`fail` / `attempt`)", "`spawn`", "`parallel`",
+                      "`parallel`", "channels", "generators", "`wait`", "`wait` with seconds",
+                      "`ask` / reading input", "`clock()`", "random numbers",
+                      "`alloc` (manual heap allocation)",
+                      "`free`", "the Soarer runtime"]
+
+-- compiler-rt / libgcc helpers (64-bit division on 32-bit targets, soft float), which every
+-- bare-metal toolchain provides
+task is_helper_symbol(u0: str) -> bool
+    u = u0
+    when u.startsWith("_") => u = u[1..<u.len]
+    when not u.startsWith("_") => give false
+    u = u[1..<u.len]
+    when u.startsWith("aeabi_") or u.startsWith("fix") or u.startsWith("float") or u.startsWith("extend") or
+            u.startsWith("trunc")
+        give true
+    end
+    each op in ["udiv", "div", "umod", "mod", "mul", "ashl", "ashr", "lshr"]
+        each w in ["di3", "ti3"]
+            when u.startsWith(op + w) => give true
+        end
+    end
+    -- anything ending in sf, df or tf with an optional digit
+    n = u.len
+    when n >= 2
+        last = u[n - 1]
+        x = when last >= 48 and last <= 57 and n >= 3 => n - 1 otherwise n
+        when u[x - 1] == 102 and (u[x - 2] == 115 or u[x - 2] == 100 or u[x - 2] == 116) => give true
+    end
+    give false
+end
+
+-- compiles to a relocatable object file that needs no C library or Soarer runtime
+task build_freestanding(home: Home, path: str, output: str, o: Options)
+    comp = frontend(home, path, o)
+    ir = generate_ir(comp, path, o, false, false)
+    when o.emit_ir != "" => write_file(o.emit_ir, ir)
+    cc = find_cc()
+    ll = output + ".${process.pid()}.ll"
+    write_file(ll, ir)
+    cmd = [cc, "-O2", "-c", "-x", "ir", ll, "-o", output, "-Wno-override-module"]
+    when o.target != "" => push_all(cmd, ["-target", o.target])
+    res = process.output(cmd)
+    attempt
+        remove_file(ll)
+    recover
+        skip_nothing()
+    end
+    when res.status != 0 => fail "freestanding build failed:\n" + res.text.trim()
+    nm = process.output(["nm", "-u", output])
+    undefined: [str] = []
+    each w in nm.text.split("\n")
+        s = w.trim()
+        when s == "" => skip
+        when s.startsWith("U ") => s = s[2..<s.len].trim()
+        name = when s.startsWith("_") => s[1..<s.len] otherwise s
+        when not undefined.contains(name) => undefined.push(name)
+    end
+    sort(undefined)
+    bad: [str] = []
+    each u in undefined
+        when not FREESTANDING_OK.contains(u) and not is_helper_symbol("_" + u) and not is_helper_symbol(u)
+            bad.push(u)
+        end
+    end
+    when bad.len > 0
+        feats: [str] = []
+        each u in bad
+            desc = "`$u`"
+            loop k from 0 until FEATURE_PREFIX.len
+                when u.startsWith(FEATURE_PREFIX[k])
+                    desc = FEATURE_TEXT[k]
+                    stop
+                end
+            end
+            when not feats.contains(desc) => feats.push(desc)
+        end
+        remove_file(output)
+        fail "error: this program cannot be compiled freestanding; it uses " + join(feats, ", ") +
+             "\n  (needs: " + join(bad, ", ") + ")" +
+             "\n  help: freestanding code can use numbers, bool, char, shapes, fixed arrays `[N]T`, " +
+             "choices, pointers and `unsafe`, and `foreign` functions; mark entry points with `@export`"
+    end
+end
+
+-- ------------------------------------------------------------------ commands
+
+task usage() -> str
+    give "usage: soarer <command> [options]\n\n" +
+         "The Soarer programming language toolchain (self-hosted compiler)\n\n" +
+         "commands:\n" +
+         "  build     compile a program to a native executable\n" +
+         "  run       compile and run a program\n" +
+         "  check     type-check without generating code\n" +
+         "  test      run test programs (default: tests/); -j N, -k TEXT, -v, --release\n" +
+         "  new       create a project;  add NAME [VERSION] [--path DIR], remove NAME, update, publish\n\n" +
+         "options for build: -o FILE, --release, --emit-ir FILE, --keep-ir, -g, --freestanding,\n" +
+         "  --target TRIPLE, -q\n" +
+         "  soarer --version"
+end
+
+task parse_args(argv: [str]) -> Options
+    o = Options()
+    when argv.len < 2 => give o
+    o.cmd = argv[1]
+    k = 2
+    loop while k < argv.len
+        a = argv[k]
+        when o.cmd == "run" and o.file != ""
+            -- everything after the file goes to the program
+            o.run_args.push(a)
+            k += 1
+            skip
+        end
+        match a
+            "-o", "--output" =>
+                k += 1
+                when k >= argv.len => fail "error: argument -o/--output: expected one argument"
+                o.output = argv[k]
+            end
+            "--release" => o.release = true
+            "--emit-ir" =>
+                k += 1
+                when k >= argv.len => fail "error: argument --emit-ir: expected one argument"
+                o.emit_ir = argv[k]
+            end
+            "--keep-ir" => o.keep_ir = true
+            "-g" => o.g = true
+            "--freestanding" => o.freestanding = true
+            "--target" =>
+                k += 1
+                when k >= argv.len => fail "error: argument --target: expected one argument"
+                o.target = argv[k]
+            end
+            "-q", "--quiet" => o.quiet = true
+            default =>
+                when a.startsWith("-") and a.len > 1 => fail "error: unrecognized arguments: $a"
+                when o.file != "" => fail "error: unrecognized arguments: $a"
+                o.file = a
+            end
+        end
+        k += 1
+    end
+    give o
+end
+
+-- the file to compile: the argument, or the project's entry point
+task entry(o: Options) -> str
+    when o.file != "" => give o.file
+    root = project.find_root(process.cwd())
+    when root == ""
+        fail "no file given and no soarer.toml found here or in a parent directory\n" +
+             "  help: run `soarer build file.soar`, or create a project with `soarer new name`"
+    end
+    give path_join(root, project.pkg_field(project.load_manifest(root), "entry"))
+end
+
+-- a project's entry point builds to build/<name> in the project; other files next to themselves
+task default_output(f: str) -> str
+    full = norm_path(abs_path(f, process.cwd()))
+    root = project.find_root(dir_of(full))
+    when root != ""
+        data = project.load_manifest(root)
+        when full == norm_path(path_join(root, project.pkg_field(data, "entry")))
+            make_dirs(path_join(root, "build"))
+            give path_join(path_join(root, "build"), project.pkg_field(data, "name"))
+        end
+    end
+    give stem_of(f)
+end
+
+task project_root() -> str
+    root = project.find_root(process.cwd())
+    when root == ""
+        fail "not inside a Soarer project (no soarer.toml found)\n  help: create one with `soarer new name`"
+    end
+    give root
+end
+
+-- Python's repr of a dependency spec, for the messages of `soarer add`
+task spec_text(spec: Json) -> str
+    when project.is_object(spec)
+        parts: [str] = []
+        each k in spec.members()
+            parts.push(py_strs([k], 0) + ": " + py_strs([spec.get(k).text_or("")], 0))
+        end
+        give "{" + join(parts, ", ") + "}"
+    end
+    give spec.text_or("")
+end
+
+task cmd_project(argv: [str]) -> int
+    cmd = argv[1]
+    rest = argv[2..<argv.len]
+    when cmd == "new"
+        when rest.len != 1 => fail "usage: soarer new NAME"
+        project.new_project(rest[0])
+        show "created project `${last_part(norm_path(abs_path(rest[0], process.cwd())))}` in ${rest[0]}/\n" +
+             "  cd ${rest[0]} && soarer run"
+        give 0
+    end
+    root = project_root()
+    when cmd == "add"
+        name = ""
+        version = ""
+        dep_path = ""
+        k = 0
+        loop while k < rest.len
+            when rest[k] == "--path"
+                k += 1
+                when k >= rest.len => fail "error: argument --path: expected one argument"
+                dep_path = rest[k]
+            otherwise when name == ""
+                name = rest[k]
+            otherwise when version == ""
+                version = rest[k]
+            otherwise
+                fail "error: unrecognized arguments: ${rest[k]}"
+            end
+            k += 1
+        end
+        when name == "" => fail "usage: soarer add NAME [VERSION] [--path DIR]"
+        data = project.load_manifest(root)
+        spec = Json.Text(when version != "" => version otherwise "*")
+        when dep_path != ""
+            rel = project.rel_path(norm_path(abs_path(dep_path, process.cwd())), root)
+            spec = with_member(json_object(), "path", Json.Text(rel))
+        end
+        data = with_member(data, "dependencies", with_member(data.get("dependencies"), name, spec))
+        project.write_manifest(root, data)
+        project.resolve_deps(root, false)
+        show "added $name (${spec_text(spec)})"
+        give 0
+    end
+    when cmd == "remove"
+        when rest.len != 1 => fail "usage: soarer remove NAME"
+        data = project.load_manifest(root)
+        deps = data.get("dependencies")
+        when not deps.members().contains(rest[0]) => fail "`${rest[0]}` is not a dependency"
+        kept = json_object()
+        each n in deps.members()
+            when n != rest[0] => kept = with_member(kept, n, deps.get(n))
+        end
+        project.write_manifest(root, with_member(data, "dependencies", kept))
+        project.resolve_deps(root, false)
+        show "removed ${rest[0]}"
+        give 0
+    end
+    when cmd == "update"
+        n = project.resolve_deps(root, true).len
+        show "locked $n dependenc${when n == 1 => "y" otherwise "ies"} in soarer.lock"
+        give 0
+    end
+    show "published to ${project.publish(root)}"
+    give 0
+end
+
+task cmd_build(home: Home, o: Options) -> int
+    f = entry(o)
+    t0 = clock()
+    when o.freestanding
+        out = when o.output != "" => o.output otherwise stem_of(f) + ".o"
+        build_freestanding(home, f, out, o)
+        when not o.quiet => process.eprint("built $out (freestanding object, ${fixed2(clock() - t0)}s)\n")
+        give 0
+    end
+    out = when o.output != "" => o.output otherwise default_output(f)
+    extra: [str] = []
+    when o.g => extra.push("-g")
+    build(home, f, out, not o.release, o, extra)
+    when not o.quiet
+        mode = when o.release => "release" otherwise "debug"
+        process.eprint("built $out ($mode, ${fixed2(clock() - t0)}s)\n")
+    end
+    give 0
+end
+
+task cmd_run(home: Home, o: Options) -> int
+    f = entry(o)
+    d = path_join(env("TMPDIR") ?? "/tmp", "soarer-run")
+    make_dirs(d)
+    out = path_join(d, stem_of(f) + "-${process.pid()}")
+    build(home, f, out, not o.release, o, [])
+    cmd = [out]
+    push_all(cmd, o.run_args)
+    code = 0
+    attempt
+        code = process.run(cmd)
+    recover err
+        remove_file(out)
+        fail err.message
+    end
+    remove_file(out)
+    give code
+end
+
+task cmd_check(home: Home, o: Options) -> int
+    comp = frontend(home, entry(o), o)
+    w = 0
+    each d in comp.prog.rep.diags
+        when d.level == "warning" => w += 1
+    end
+    process.eprint("ok: no errors" + (when w > 0 => ", $w warning(s)" otherwise "") + "\n")
+    give 0
+end
+
+task main_cli(argv: [str]) -> int
+    when argv.len >= 2 and ["new", "add", "remove", "update", "publish"].contains(argv[1])
+        give cmd_project(argv)
+    end
+    when argv.len >= 2 and (argv[1] == "test" or argv[1] == "__test-one")
+        home = find_home()
+        when argv[1] == "test" => give cmd_test(home, argv)
+        give test_worker(home, argv)
+    end
+    o = parse_args(argv)
+    when o.cmd == "" or o.cmd == "-h" or o.cmd == "--help" or o.cmd == "help"
+        show usage()
+        give 0
+    end
+    when o.cmd == "--version"
+        show "soarer $VERSION - Simple by design. Fast by nature."
+        give 0
+    end
+    home = find_home()
+    give match o.cmd
+        "build" => cmd_build(home, o)
+        "run" => cmd_run(home, o)
+        "check" => cmd_check(home, o)
+        default => unknown_command(o.cmd)
+    end
+end
+
+task unknown_command(cmd: str) -> int
+    fail "soarer: `$cmd` is not a command of the self-hosted compiler yet " +
+         "(it has build, run, check, test, new, add, remove, update and publish)" +
+         "\n  help: the Python toolchain (bin/soarer) has every command"
+end
+
+exit_code = 1
+attempt
+    exit_code = main_cli(args())
+recover err
+    when err.message != "" => process.eprint(err.message + "\n")
+    exit_code = 1
+end
+exit(exit_code)
+
+-- ------------------------------------------------------------------ soarer test
+-- A test is any `.soar` file in the given folders (default: `tests/`), as in
+-- compiler/soarer/testrunner.py:
+-- * If `name.out` exists, the program's standard output must equal it.
+-- * If the file contains `-- expect-error: TEXT` lines, compilation must fail and every TEXT
+--   must appear in the diagnostics.
+-- * `-- debug-only` skips the test in release mode.
+-- * If it contains `-- expect-panic: TEXT`, the program must fail and print TEXT to standard
+--   error.
+-- * Otherwise the program must exit with status 0 (use `assert`).
+
+task find_tests(paths: [str]) -> [str]
+    out: [str] = []
+    each p in paths
+        when is_dir(p)
+            walk_tests(p, out)
+        otherwise
+            out.push(p)
+        end
+    end
+    give out
+end
+
+-- os.walk order: a folder's files (sorted), then its subfolders (sorted)
+task walk_tests(d: str, out: [str])
+    names = sorted(list_dir(d))
+    subs: [str] = []
+    each n in names
+        full = path_join(d, n)
+        when is_dir(full)
+            subs.push(full)
+        otherwise when n.endsWith(".soar") and not n.startsWith("_") and not n.startsWith(".")
+            out.push(full)
+        end
+    end
+    each s in subs
+        walk_tests(s, out)
+    end
+end
+
+-- the texts after `-- MARK` on each line (re.findall(r"--\s*MARK\s*(.+)", src))
+task marks(src: str, mark: str) -> [str]
+    out: [str] = []
+    each line in src.split("\n")
+        at = 0
+        loop while true
+            k = line[at..<line.len].find("--")
+            when k < 0 => stop
+            i = at + k + 2
+            loop while i < line.len and space_char(line[i])
+                i += 1
+            end
+            when line[i..<line.len].startsWith(mark)
+                j = i + mark.len
+                loop while j < line.len and space_char(line[j])
+                    j += 1
+                end
+                when j < line.len
+                    out.push(line[j..<line.len])
+                    stop
+                end
+            end
+            at = at + k + 1
+        end
+    end
+    give out
+end
+
+-- `-- debug-only` (as a whole word) somewhere in the file
+task has_debug_only(src: str) -> bool
+    each line in src.split("\n")
+        at = 0
+        loop while true
+            k = line[at..<line.len].find("--")
+            when k < 0 => stop
+            i = at + k + 2
+            loop while i < line.len and space_char(line[i])
+                i += 1
+            end
+            rest = line[i..<line.len]
+            when rest.startsWith("debug-only")
+                when rest.len == 10 or not word_char(rest[10]) => give true
+            end
+            at = at + k + 1
+        end
+    end
+    give false
+end
+
+-- Python's repr of a list of strings
+task py_strs(xs: [str], brackets: int = 1) -> str
+    parts: [str] = []
+    each x in xs
+        q = when x.contains("'") and not x.contains("\"") => "\"" otherwise "'"
+        t = x.replace("\\", "\\\\")
+        when q == "'" => t = t.replace("'", "\\'")
+        parts.push(q + t + q)
+    end
+    when brackets == 0 => give join(parts, ", ")
+    give "[" + join(parts, ", ") + "]"
+end
+
+task without_ext(path: str) -> str
+    b = last_part(path)
+    k = b.len - 1
+    loop while k > 0 and b[k] != 46
+        k -= 1
+    end
+    when k <= 0 => give path
+    give path[0..<path.len - (b.len - k)]
+end
+
+task read_or_empty(path: str) -> str
+    when not exists(path) => give ""
+    attempt
+        give read_file(path)
+    recover
+        give ""
+    end
+end
+
+task remove_quietly(path: str)
+    when not exists(path) => give
+    attempt
+        remove_file(path)
+    recover
+        skip_nothing()
+    end
+end
+
+-- the lines of `want` and `got` around the first line where they differ
+task short_diff(want: str, got: str) -> str
+    a = want.split("\n")
+    b = got.split("\n")
+    k = 0
+    loop while k < a.len and k < b.len and a[k] == b[k]
+        k += 1
+    end
+    out = ["--- expected", "+++ actual", "@@ line ${k + 1} @@"]
+    loop j from max(0, k - 2) until k
+        out.push(" " + a[j])
+    end
+    loop j from k until min(a.len, k + 3)
+        out.push("-" + a[j])
+    end
+    loop j from k until min(b.len, k + 3)
+        out.push("+" + b[j])
+    end
+    give join(out, "\n")
+end
+
+-- runs one test; gives (passed, message)
+task run_test(home: Home, path: str, tmpdir: str, release: bool) -> (bool, str)
+    src = read_file(path)
+    expect_err = marks(src, "expect-error:")
+    expect_panic = marks(src, "expect-panic:")
+    when release and has_debug_only(src) => give (true, "skipped (debug-only)")
+    base = without_ext(path)
+    out_file = base + ".out"
+    in_file = base + ".in"
+    name = ""
+    each ch in path
+        alnum = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
+        name += when alnum => "$ch" otherwise "_"
+    end
+    exe = path_join(tmpdir, name)
+    o = Options()
+    o.quiet = true
+    DIAGS.capture = true
+    DIAGS.text = []
+    failed = ""
+    attempt
+        build(home, path, exe, not release, o, [])
+    recover err
+        failed = err.message
+    end
+    diag = join(DIAGS.text, "") + failed
+    when failed != ""
+        when expect_err.len > 0
+            missing: [str] = []
+            each e in expect_err
+                when not diag.contains(e.trim()) => missing.push(e.trim())
+            end
+            when missing.len > 0 => give (false, "diagnostics did not mention: ${py_strs(missing)}\n$diag")
+            give (true, "")
+        end
+        give (false, "compile error:\n" + diag)
+    end
+    when expect_err.len > 0
+        give (false, "expected a compile error mentioning ${py_strs(expect_err)}, but it compiled")
+    end
+    stdin = when exists(in_file) => in_file otherwise ""
+    code = process.run_files([exe], stdin: stdin, stdout: exe + ".stdout", stderr: exe + ".stderr",
+                             timeout: 60.0)
+    stdout = read_or_empty(exe + ".stdout")
+    stderr = read_or_empty(exe + ".stderr")
+    remove_quietly(exe)
+    remove_quietly(exe + ".stdout")
+    remove_quietly(exe + ".stderr")
+    when code == -2 => give (false, "timed out after 60s")
+    when expect_panic.len > 0
+        when code == 0 => give (false, "expected the program to fail, but it exited normally\n$stderr")
+        missing: [str] = []
+        each e in expect_panic
+            when not stderr.contains(e.trim()) => missing.push(e.trim())
+        end
+        when missing.len > 0 => give (false, "panic output did not mention ${py_strs(missing)}:\n$stderr")
+        give (true, "")
+    end
+    when exists(out_file)
+        want = read_file(out_file)
+        when stdout != want
+            give (false, "output differs (exit $code):\n${short_diff(want, stdout)}\n$stderr")
+        end
+        when code != 0 => give (false, "exit status $code\n$stderr")
+        give (true, "")
+    end
+    when code != 0 => give (false, "exit status $code\n$stdout$stderr")
+    give (true, "")
+end
+
+-- `soarer __test-one PATH TMPDIR RELEASE`: one test, in its own process (the checker's
+-- counters are global, so tests run in parallel as separate processes)
+task test_worker(home: Home, argv: [str]) -> int
+    process.set_env("SOARER_NO_COLOR", "1")
+    ok, msg = run_test(home, argv[2], argv[3], argv[4] == "1")
+    show "\u{1}" + (when ok => "ok" otherwise "fail")
+    show msg
+    give 0
+end
+
+shape TestResult
+    index: int
+    ok: bool
+    msg: str
+end
+
+task cmd_test(home: Home, argv: [str]) -> int
+    paths: [str] = []
+    jobs = 0
+    release = false
+    verbose = false
+    filter = ""
+    k = 2
+    loop while k < argv.len
+        a = argv[k]
+        when a == "-j" or a == "--jobs"
+            k += 1
+            jobs = argv[k].toInt()
+        otherwise when a == "-k" or a == "--filter"
+            k += 1
+            filter = argv[k]
+        otherwise when a == "-v" or a == "--verbose"
+            verbose = true
+        otherwise when a == "--release"
+            release = true
+        otherwise
+            paths.push(a)
+        end
+        k += 1
+    end
+    when paths.len == 0
+        root = project.find_root(process.cwd())
+        paths = [when root != "" => path_join(root, "tests") otherwise "tests"]
+    end
+    all = find_tests(paths)
+    tests: [str] = []
+    each t in all
+        when filter == "" or t.contains(filter) => tests.push(t)
+    end
+    when tests.len == 0
+        process.eprint("no tests found\n")
+        give 1
+    end
+    tmpdir = path_join(env("TMPDIR") ?? "/tmp", "soarer-test-${process.pid()}")
+    make_dirs(tmpdir)
+    t0 = clock()
+    when jobs <= 0 => jobs = min(8, process.cpu_count())
+    self_exe = process.exe_path()
+    rel = when release => "1" otherwise "0"
+    futures: [Future<[TestResult]>] = []
+    loop w from 0 until jobs
+        futures.push(spawn(task() -> [TestResult]
+            res: [TestResult] = []
+            i = w
+            loop while i < tests.len
+                out = process.output([self_exe, "__test-one", tests[i], tmpdir, rel])
+                text = out.text
+                at = text.find("\u{1}")
+                when at < 0
+                    res.push(TestResult(i, false, "the test runner failed (exit ${out.status}):\n$text"))
+                otherwise
+                    rest = text[at + 1..<text.len]
+                    nl = rest.find("\n")
+                    verdict = rest[0..<nl]
+                    msg = rest[nl + 1..<rest.len]
+                    when msg.endsWith("\n") => msg = msg[0..<msg.len - 1]
+                    res.push(TestResult(i, verdict == "ok", msg))
+                end
+                i += jobs
+            end
+            give res
+        end))
+    end
+    results: [TestResult] = []
+    each f in futures
+        each r in wait f
+            results.push(r)
+        end
+    end
+    sort_by(results, (a: TestResult, b: TestResult) => a.index < b.index)
+    failed = 0
+    each r in results
+        p = tests[r.index]
+        when r.ok
+            when verbose => show "  ok    $p"
+        otherwise
+            failed += 1
+            lines = r.msg.split("\n")
+            shown: [str] = []
+            loop j from 0 until min(60, lines.len)
+                shown.push("        " + lines[j])
+            end
+            show "  FAIL  $p\n" + join(shown, "\n")
+        end
+    end
+    attempt
+        each f in list_dir(tmpdir)
+            remove_file(path_join(tmpdir, f))
+        end
+    recover
+        skip_nothing()
+    end
+    dt = clock() - t0
+    show "\n${tests.len - failed} passed, $failed failed (${fixed1(dt)}s)"
+    give when failed > 0 => 1 otherwise 0
+end
+
+task fixed1(x: float) -> str
+    h = (x * 10.0 + 0.5) as int
+    give "${h / 10}.${h % 10}"
+end

@@ -1,0 +1,16 @@
+-- Prints, for each file given, its SHA-256 and (for .toml files) the TOML parsed and written
+-- back as JSON, or the error. Used by tests/selfhost/check_project.py.
+use project
+use fs
+
+each f in args()[1..<args().len]
+    text = read_file(f)
+    show "sha ${project.sha256_hex(text)}"
+    when f.endsWith(".toml")
+        attempt
+            show "toml " + project.py_json(project.parse_toml(text), 0, 0)
+        recover err
+            show "toml error"
+        end
+    end
+end

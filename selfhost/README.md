@@ -1,16 +1,70 @@
 # The self-hosted Soarer compiler
 
-This folder holds the Soarer compiler written in Soarer. It is being ported piece by
-piece from the bootstrap compiler in `compiler/soarer/` (Python). Each piece must give
-exactly the same results as the Python piece before the next one starts.
+This folder holds the Soarer compiler written in Soarer. It was ported piece by piece
+from the original compiler in `compiler/soarer/` (Python), and each piece had to give
+exactly the same results as the Python piece before the next one started.
+
+The Soarer compiler now builds itself from a seed with only clang (see
+[Bootstrap](#bootstrap)), and `bin/soarer` uses it for `build`, `run`, `check`, `test`,
+`new`, `add`, `remove`, `update` and `publish`. The Python compiler stays as the reference
+that every result is compared with, and as a way to recover (`SOARER_USE_PYTHON=1`). Some
+commands (`format`, `lint`, `docs`, `lsp`, `repl`, `bench`, `profile`) exist only in
+Python so far.
 
 | Part | File | Status |
 |---|---|---|
 | Lexer | [lexer.soar](lexer.soar), [unicode.soar](unicode.soar) | Done: identical to the Python lexer on every `.soar` file in the repository, on edge cases and on random inputs |
 | Parser | [parser.soar](parser.soar) | Done: identical syntax trees and diagnostics to the Python parser on every `.soar` file in the repository, on edge cases and on mutated programs |
-| Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | Done: identical types, call kinds and diagnostics to the Python checker on every `.soar` file in the repository, on error cases and on mutated programs. Not used by a compiler yet |
-| LLVM IR generation | [codegen.soar](codegen.soar) | Done: byte-for-byte the same LLVM IR as the Python code generator on every `.soar` file in the repository, on cases and on mutated programs, in debug, release, debug-info and freestanding builds. Not used by a compiler yet |
-| Driver and CLI | | Not started |
+| Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | Done: identical types, call kinds and diagnostics to the Python checker on every `.soar` file in the repository, on error cases and on mutated programs |
+| LLVM IR generation | [codegen.soar](codegen.soar) | Done: byte-for-byte the same LLVM IR as the Python code generator on every `.soar` file in the repository, on cases and on mutated programs, in debug, release, debug-info and freestanding builds |
+| Driver and CLI | [soarer.soar](soarer.soar) | Done: `build`, `run`, `check` and `test` give the same exit status, diagnostics and LLVM IR as the Python toolchain on every `.soar` file in the repository (debug and release) and on mutated programs |
+| Projects and packages | [project.soar](project.soar) | Done: the `soarer.toml` reader, `soarer.lock`, SHA-256 checksums, the registry, and `new`, `add`, `remove`, `update` and `publish` write the same files as the Python toolchain |
+
+## Bootstrap
+
+[`bootstrap/build.sh`](../bootstrap/build.sh) builds the compiler with clang alone:
+
+1. **Stage 0:** clang compiles the seed and the C runtime. The seed is the compiler's own
+   LLVM IR for this CPU, in [`bootstrap/`](../bootstrap).
+2. **Stage 1:** stage 0 compiles [`soarer.soar`](soarer.soar).
+3. **Stage 2:** stage 1 compiles it again.
+
+The script fails unless stages 1 and 2 produce the same IR and the same executable. It
+installs the result as `build/soarer`, and says whether stage 2's IR is still exactly the
+seed. [`tools/update_seed.sh`](../tools/update_seed.sh) regenerates the seeds after the
+compiler changes. The IR does not depend on the operating system: macOS and Linux give
+the same module. It depends only on the CPU, so there is one seed for ARM64 and one for
+x86-64.
+
+[`tests/selfhost/check_native.py`](../tests/selfhost/check_native.py) also bootstraps from
+the Python compiler (stage 0 built by Python, then stages 1 and 2). It checks that all
+three IR files and executables are identical, then compares `check` and `build` (debug
+and release) with the Python toolchain on every program in the repository.
+[`tests/fuzz/fuzz_native_driver.py`](../tests/fuzz/fuzz_native_driver.py) does the same
+on mutated programs.
+
+```bash
+bootstrap/build.sh
+```
+
+```bash
+python3 tests/selfhost/check_native.py
+```
+
+Measured on an Apple M4 (macOS, ARM64):
+
+- `bootstrap/build.sh`: about 18 s. The three clang and compiler stages are about 6 s each.
+- The same script under Rosetta with `SOARER_TARGET=x86_64-apple-macos11`: stages 1 and 2
+  are x86-64 executables, identical to each other, and stage 2 generates exactly the
+  x86-64 seed. That compiler passes the whole test suite (`bin/soarer test`, run through
+  Rosetta).
+- Linux (ARM64 and x86-64) runs the same bootstrap in CI. Windows is not supported: the
+  runtime uses POSIX threads, files and processes.
+
+Porting the driver found a bug in both checkers: `show []` and `show empty` (a value whose
+type is never known) reached the code generator, which crashed the Python compiler. It is
+now an error.
+
 
 ## How the lexer is checked
 
@@ -197,6 +251,18 @@ sides give the same module:
 | [`cgdump.soar`](cgdump.soar) and the modules it uses | 1,016 | 11.4 MB | 353 ms | 3,322 ms |
 | [`checkdump.soar`](checkdump.soar) and the modules it uses | 697 | 7.0 MB | 220 ms | 2,084 ms |
 | [`parsedump.soar`](parsedump.soar) and the modules it uses | 228 | 2.0 MB | 64 ms | 526 ms |
+
+Whole commands, fastest of three runs, same machine. Building includes clang compiling
+the IR and linking:
+
+| Command | Soarer (`build/soarer`) | Python |
+|---|---|---|
+| `check selfhost/soarer.soar` (the whole compiler) | 0.20 s | 3.12 s |
+| `build examples/hello.soar` | 0.08 s | 0.21 s |
+| `build --release selfhost/soarer.soar` | 6.97 s | 9.14 s |
+| `test` (59 test programs, debug) | 1.3 to 2.0 s | 3.4 to 3.6 s |
+
+Most of a release build of the compiler is now clang optimizing about 11.7 MB of IR.
 
 ## Unicode tables
 

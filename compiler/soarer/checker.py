@@ -12,13 +12,13 @@ import copy
 from contextlib import contextmanager
 
 from . import syntax as A
-from .diagnostics import CompileError, Reporter, Span, did_you_mean
+from .diagnostics import CompileError, Reporter, did_you_mean
 from .symbols import AliasInfo, FnInst, ModuleInfo, ModuleRef, OverloadSet, Scope, Var
 from .typesys import (
     BOOL, CHAR, CSTR, ERR, F32, FLOAT, I8, I16, I32, INT, NEVER, PRIM_NAMES, STR, U8, U16, U32, U64, VOID,
     ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT,
     StrT, TupleT, TypeInfo, TypeVar, UnionT, ViewT, VecT, vec_type, vec_name_too_wide, has_tvars, int_range, is_enum, is_float, is_int,
-    is_numeric, is_object, is_shape, is_trait, resolve, zonk,
+    is_numeric, is_object, is_shape, resolve, zonk,
 )
 
 BUILTIN_TRAITS = {"Number", "Integer", "Float", "Comparable", "Hashable", "Printable", "Copy", "Any"}
@@ -279,7 +279,7 @@ class Checker:
             return
         help = None
         if dst is STR and isinstance(src, Prim):
-            help = f'convert it with `str(...)` or use interpolation: "${{...}}"'
+            help = 'convert it with `str(...)` or use interpolation: "${...}"'
         elif isinstance(dst, Prim) and dst.is_int and isinstance(src, Prim) and src.is_float:
             help = "convert explicitly with `as`, e.g. `x as int` (truncates toward zero)"
         elif isinstance(dst, Prim) and isinstance(src, Prim) and src.is_numeric and dst.is_numeric:
@@ -1373,7 +1373,6 @@ class Checker:
 
     # ================================================================ statements
     def check_stmts(self, stmts):
-        guard_narrows = []
         i = 0
         while i < len(stmts):
             s = stmts[i]
@@ -1904,8 +1903,8 @@ class Checker:
         self.loop_body(s.body)
 
     def st_LoopRange(self, s):
-        a = self.check_expr(s.start)
-        b = self.check_expr(s.stop)
+        self.check_expr(s.start)
+        self.check_expr(s.stop)
         ty = self.numeric_common(s.start, s.stop, s.span)
         if s.step is not None:
             self.check_expr(s.step, ty)
@@ -2132,7 +2131,6 @@ class Checker:
         s.exhaustive = self.check_exhaustive(s.arms, st, s.span, required=False)
 
     def check_arm_patterns(self, arm, st):
-        binds_before = None
         for p in arm.patterns:
             names = []
             self.check_pattern(p, st, names)
@@ -3007,7 +3005,7 @@ class Checker:
         return c
 
     def recheck_binary(self, e):
-        l, r = resolve(e.left.ty), resolve(e.right.ty)
+        l = resolve(e.left.ty)
         if e.op in ("+", "-", "*", "/", "%", "**"):
             if is_numeric(l) or (e.op == "+" and l in (STR,)) or (e.op == "+" and isinstance(l, ListT)):
                 return
@@ -3146,7 +3144,7 @@ class Checker:
         if t is STR:
             help = "use `str(x)` to turn a value into text"
         elif s is STR and isinstance(t, Prim):
-            help = f"parse text with `int(text)` or `float(text)`"
+            help = "parse text with `int(text)` or `float(text)`"
         self.error(f"cannot convert `{s}` to `{t}` with `as`", e.span, help=help)
         return t
 
@@ -3690,7 +3688,6 @@ class Checker:
                     if c.name.startswith("_"):
                         self.error(f"`{c.name}` is private to module `{sym.mod.name}`", c.span)
                         return ERR
-                    saved = self.module
                     if isinstance(msym, OverloadSet):
                         return self.call_overloads(e, msym.decls, None, exp)
                     if isinstance(msym, TypeInfo):
@@ -3717,7 +3714,6 @@ class Checker:
                         return ERR
                     if sym.type_params and not e.type_args:
                         nt = None
-                    targs = []
                     nt = self.nominal(sym, [self.resolve_type(a) for a in e.type_args]) if \
                         len(e.type_args) == len(sym.type_params) else (self.nominal(sym, []) if not sym.type_params else None)
                     if nt is None:
@@ -4252,7 +4248,7 @@ class Checker:
         if inits:
             ms = [(d, nt) for d in inits]
             sub = A.Call(e.span, A.Name(e.span, "init"), e.args)
-            t = self.call_overloads(sub, [d for d, _ in ms], None, None, owner=nt)
+            self.call_overloads(sub, [d for d, _ in ms], None, None, owner=nt)
             if getattr(sub, "fn", None) is not None:
                 e.init = sub.fn
                 e.cargs = sub.cargs
@@ -4314,7 +4310,6 @@ class Checker:
 
     def infer_generic_ctor(self, e, info):
         tvs = [TypeVar(origin=e.span) for _ in info.type_params]
-        tmp = NominalT(info, tvs)
         subst = dict(zip(info.type_params, tvs))
         decl = info.decl
         inits = info.methods.get("init")

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .typesys import (
-    BOOL, CHAR, CSTR, NEVER, VOID, ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT,
+    BOOL, CSTR, NEVER, VOID, ArrayT, ChannelT, ErrorT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT,
     OptT, Prim, PtrT, RangeT, SetT, StrT, TupleT, TypeVar, UnionT, ViewT, VecT, resolve, zonk,
 )
 

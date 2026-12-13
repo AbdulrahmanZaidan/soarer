@@ -19,7 +19,7 @@ from . import syntax as A
 from .layout import Layout
 from .symbols import FnInst, Var
 from .typesys import (
-    BOOL, CHAR, CSTR, F32, FLOAT, I8, I16, I32, INT, NEVER, STR, U8, U16, U32, U64, VOID,
+    BOOL, CHAR, CSTR, FLOAT, I32, INT, NEVER, STR, U64, VOID,
     ArrayT, ChannelT, FuncT, FutureT, GenT, WeakT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT, StrT,
     TupleT, UnionT, ViewT, VecT, is_enum, is_object, is_shape, resolve, zonk,
 )
@@ -29,7 +29,12 @@ SMALL_INTS = ("i1", "i8", "i16")
 FRESH_ALLOCS = ("soar_list_new",)
 
 class CodegenError(Exception):
-    pass
+    """A program the code generator cannot compile. The driver reports it like any other
+    compile error, at `span` when there is one."""
+
+    def __init__(self, message, span=None):
+        super().__init__(message)
+        self.span = span
 
 
 def llstr(s: str) -> str:
@@ -1045,7 +1050,6 @@ class CodeGen:
                 self.di_loc(sp_span)
             f.scopes.append(Scope())
             # parameters
-            pi = 0
             if self.has_me(fi):
                 me = fi.me_var
                 if me is not None:
@@ -1753,7 +1757,7 @@ class CodeGen:
             ins = self.alloca("i1")
             slot = self.rt("soar_map_slot", "ptr", ["ptr", "ptr", "ptr"], [m, kp, ins])
             inserted = self.load("i1", ins)
-            yes, no, done = self.label("ins"), self.label("upd"), self.label("mset")
+            yes, no = self.label("ins"), self.label("upd")
             self.cbr(inserted, yes, no)
             self.block(no)
             self.release(mt.k, k)
@@ -2427,7 +2431,7 @@ class CodeGen:
         if isinstance(p, A.PValue):
             if getattr(p, "unwrap", False):
                 flag = self.load("i1", self.gep(lt, ptr, 0, 0))
-                yes, no, done = self.label("pv"), self.label("pn"), self.label("pd")
+                yes, done = self.label("pv"), self.label("pd")
                 res = self.alloca("i1")
                 self.store("i1", "false", res)
                 self.cbr(flag, yes, done)
@@ -2534,7 +2538,7 @@ class CodeGen:
             return "false"
         res = self.alloca("i1")
         self.store("i1", "false", res)
-        nn, yes, done = self.label("in"), self.label("iy"), self.label("id")
+        nn, done = self.label("in"), self.label("id")
         c0 = self.tmp()
         self.emit(f"{c0} = icmp ne ptr {obj}, null")
         self.cbr(c0, nn, done)
@@ -3275,7 +3279,7 @@ class CodeGen:
         if isinstance(t, ListT) and op == "+":
             return self.rt("soar_list_concat", "ptr", ["ptr", "ptr", "ptr"], [a, b, self.retain_fn_ref(t.elem)])
         if isinstance(t, SetT):
-            raise CodegenError("set operators are not implemented yet")
+            raise CodegenError(f"set operator `{op}` is not implemented yet", e.span)
         if isinstance(t, PtrT):
             pt = resolve(t.pointee)
             plt = "i8" if pt is VOID else self.lt(pt)
@@ -4452,11 +4456,7 @@ class CodeGen:
                 s = self.gen_borrow(e.obj)
                 return self.rt("soar_str_slice", "ptr", ["ptr", "i64", "i64", "ptr"], [s, lo, hi, self.loc(e.span)])
             if k == "slice_array":
-                base = self.gen_addr(e.obj)
-                lst = self.rt("soar_list_new", "ptr", ["i64", "ptr", "i64"],
-                              [self.sizeof(self.lt(ot.elem)), self.drop_fn_ref(ot.elem), "0"])
-                view = self.make_view(base, str(ot.n), "null")
-                raise CodegenError("array slicing is not implemented yet; use .view() or .toList()")
+                raise CodegenError("array slicing is not implemented yet; use .view() or .toList()", e.span)
             v = self.gen_borrow(e.obj)
             n = self.extract("{ ptr, i64, ptr }", v, 1)
             c1, c2, c3, c4 = self.tmp(), self.tmp(), self.tmp(), self.tmp()
@@ -4942,7 +4942,6 @@ class CodeGen:
                     self.br(done)
                 self.block(done)
             elif isinstance(t, NominalT) and t.info.kind == "trait":
-                obj = self.extract(lt, v, 0)
                 self.sbc(sb, f"<{t}>")
             elif is_enum(t) and self.user_text(sb, t, v):
                 pass

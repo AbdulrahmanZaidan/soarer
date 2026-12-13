@@ -66,7 +66,6 @@ class Program:
         return name, None
 
     def load(self, main_path, main_text=None, prelude=True):
-        names = []
         if prelude:
             self._load_one("prelude", os.path.join(STDLIB, "prelude.soar"), False)
         self._load_one("main", main_path, True, main_text)
@@ -176,11 +175,26 @@ def host_os():
     return sys.platform
 
 
+def generate(cg, reporter):
+    """Runs the code generator; what it cannot compile is reported as a compile error."""
+    try:
+        return cg.generate()
+    except CodegenError as ex:
+        msg = str(ex)
+        if msg.startswith("internal: "):
+            reporter.error(f"internal compiler error: {msg[len('internal: '):]}", ex.span,
+                           help="this is a bug in the Soarer compiler, not in your program; please report it")
+        else:
+            reporter.error(msg, ex.span)
+        reporter.check()  # raises CompileError
+        raise
+
+
 def compile_ir(path, reporter, text=None, debug=True, dwarf=False):
     prog, ch = frontend(path, reporter, text, debug)
     cg = CodeGen(ch, {"debug": debug, "source": os.path.basename(path), "dwarf": dwarf,
                       "arch": (hosted_target() or platform.machine()).split("-")[0]})
-    ir = cg.generate()
+    ir = generate(cg, reporter)
     reporter.check()
     return ir, ch
 
@@ -294,7 +308,7 @@ def build_freestanding(path, output, reporter=None, target=None, emit_ir=None):
     prog, ch = frontend(path, reporter, None, False)
     cg = CodeGen(ch, {"debug": False, "source": os.path.basename(path), "freestanding": True,
                       "triple": target})
-    ir = cg.generate()
+    ir = generate(cg, reporter)
     reporter.check()
     if emit_ir:
         with open(emit_ir, "w") as fh:

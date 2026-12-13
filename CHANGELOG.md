@@ -117,7 +117,13 @@
 - `t.1e5` (a tuple field that is not a number) crashed the compiler; it is an error now.
 - The reference states the float rule on 64-bit ARM: `a * b + c` in one expression is a
   fused multiply-add. The arithmetic fuzzer models it instead of reporting it as a bug.
-- CI installs pyflakes for its Python lint step; before, the step checked nothing.
+- Code the code generator cannot compile (array slicing, today) is reported as a normal
+  compile error at the right place; it printed a Python traceback before. An internal
+  compiler error says it is a compiler bug.
+- CI runs pyflakes on all Python code and fails on its findings; before, the step was never
+  installed and checked nothing. Its 32 findings are fixed: unused imports and variables, a
+  never-used instruction and labels emitted into the IR, and two help texts written as
+  f-strings.
 - Self-hosting has started: the lexer is written in Soarer (`selfhost/lexer.soar`). It
   produces the same tokens and errors as the Python lexer on every `.soar` file in the
   repository, on edge cases and on random inputs (`tests/selfhost/check_lexer.py`,

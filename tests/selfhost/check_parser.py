@@ -22,7 +22,6 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "compiler"))
 
-from soarer import syntax as A  # noqa: E402
 from soarer.diagnostics import CompileError, Reporter, SourceFile, Span  # noqa: E402
 from soarer.lexer import Lexer  # noqa: E402
 from soarer.parser import Parser  # noqa: E402

@@ -51,7 +51,6 @@ def run_one(path, tmpdir, release=False):
     r = Reporter(stream=stream)
     r.color = False
     exe = os.path.join(tmpdir, re.sub(r"[^A-Za-z0-9]", "_", path))
-    t0 = time.time()
     try:
         build(path, exe, debug=not release, reporter=r)
     except CompileError as ex:

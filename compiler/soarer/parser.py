@@ -520,7 +520,7 @@ class Parser:
             self.error("return types are written with `->`", help=f"write `task {name}(...) -> {self.peek().text}`")
         body = None
         if self.at("=>"):
-            arrow = self.advance()
+            self.advance()
             e = self.parse_expr()
             body = [A.Give(e.span, e)]
             self.end_stmt()

@@ -541,6 +541,7 @@ class EnumDecl(Stmt):
     base: Optional[TypeExpr]
     attrs: list = field(default_factory=list)
     module: Any = None
+    methods: list = field(default_factory=list)
 
 
 @dataclass

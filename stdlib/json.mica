@@ -1,0 +1,333 @@
+-- json: parse and produce JSON text.
+--
+--   data = parse_json("{\"name\": \"Mica\", \"tags\": [1, 2]}")
+--   show data.get("name").text_or("?"), data.get("tags").at(1).number_or(0.0)
+--   show to_json(data)
+
+choices Json
+    Null
+    Bool(flag: bool)
+    Number(num: float)
+    Text(str_value: str)
+    Array(items: [Json])
+    Object(keys: [str], fields: {str: Json})
+
+    -- The member `key` of an object, or Null.
+    task get(key: str) -> Json
+        give match me
+            Object(ks, fs) => fs.get(key) ?? Json.Null
+            default => Json.Null
+        end
+    end
+
+    -- Element `i` of an array, or Null.
+    task at(i: int) -> Json
+        give match me
+            Array(xs) => when i >= 0 and i < xs.len => xs[i] otherwise Json.Null
+            default => Json.Null
+        end
+    end
+
+    -- Number of elements (array) or members (object); 0 otherwise.
+    task size() -> int
+        give match me
+            Array(xs) => xs.len
+            Object(ks, fs) => ks.len
+            default => 0
+        end
+    end
+
+    task is_null() -> bool
+        give match me
+            Null => true
+            default => false
+        end
+    end
+
+    task text_or(fallback: str) -> str
+        give match me
+            Text(s) => s
+            default => fallback
+        end
+    end
+
+    task number_or(fallback: float) -> float
+        give match me
+            Number(n) => n
+            default => fallback
+        end
+    end
+
+    task bool_or(fallback: bool) -> bool
+        give match me
+            Bool(b) => b
+            default => fallback
+        end
+    end
+
+    -- Member names of an object, in the order they appeared.
+    task members() -> [str]
+        give match me
+            Object(ks, fs) => ks.copy()
+            default => []
+        end
+    end
+
+    task text() -> str => to_json(me)
+end
+
+-- Build helpers
+task json_object() -> Json
+    ks: [str] = []
+    fs: {str: Json} = {}
+    give Json.Object(ks, fs)
+end
+
+-- An object with one more member (objects are values; this returns a new one).
+task with_member(obj: Json, key: str, val: Json) -> Json
+    give match obj
+        Object(ks, fs) => _with(ks, fs, key, val)
+        default => obj
+    end
+end
+task _with(ks: [str], fs: {str: Json}, key: str, val: Json) -> Json
+    nks = ks.copy()
+    nfs: {str: Json} = {}
+    each k in ks
+        nfs[k] = fs[k]
+    end
+    when not nfs.has(key) => nks.push(key)
+    nfs[key] = val
+    give Json.Object(nks, nfs)
+end
+
+-- ------------------------------------------------------------------ parsing
+object _Parser
+    src: str
+    pos: int = 0
+
+    task peek() -> u8 => when pos < src.len => src[pos] otherwise 0 as u8
+
+    task skip_ws()
+        loop while pos < src.len
+            c = src[pos]
+            when c == ' ' as u8 or c == '\n' as u8 or c == '\t' as u8 or c == '\r' as u8
+                pos += 1
+            otherwise
+                stop
+            end
+        end
+    end
+
+    task fail_at(what: str)
+        fail "invalid JSON at position $pos: $what"
+    end
+
+    task expect(c: u8)
+        when peek() != c
+            fail_at("expected '${c as char}'")
+        end
+        pos += 1
+    end
+
+    task parse_value() -> Json
+        skip_ws()
+        c = peek()
+        when c == '{' as u8 => give object_value()
+        when c == '[' as u8 => give array_value()
+        when c == '"' as u8 => give Json.Text(string_value())
+        when c == 't' as u8 => give literal("true", Json.Bool(true))
+        when c == 'f' as u8 => give literal("false", Json.Bool(false))
+        when c == 'n' as u8 => give literal("null", Json.Null)
+        when c == '-' as u8 or (c >= '0' as u8 and c <= '9' as u8) => give number_value()
+        fail_at(when pos >= src.len => "unexpected end of input" otherwise "unexpected character '${c as char}'")
+        give Json.Null
+    end
+
+    task literal(word: str, result: Json) -> Json
+        when pos + word.len > src.len or src[pos..pos + word.len - 1] != word
+            fail_at("expected `$word`")
+        end
+        pos += word.len
+        give result
+    end
+
+    task number_value() -> Json
+        start = pos
+        when peek() == '-' as u8 => pos += 1
+        loop while pos < src.len
+            c = src[pos]
+            when (c >= '0' as u8 and c <= '9' as u8) or c == '.' as u8 or c == 'e' as u8 or c == 'E' as u8 or
+                    c == '+' as u8 or c == '-' as u8
+                pos += 1
+            otherwise
+                stop
+            end
+        end
+        text = src[start..pos - 1]
+        attempt
+            give Json.Number(text.toFloat())
+        recover e
+            fail_at("bad number `$text`")
+        end
+        give Json.Null
+    end
+
+    task string_value() -> str
+        expect('"' as u8)
+        parts: [str] = []
+        start = pos
+        loop while true
+            when pos >= src.len => fail_at("unterminated string")
+            c = src[pos]
+            when c == '"' as u8
+                when pos > start => parts.push(src[start..pos - 1])
+                pos += 1
+                stop
+            end
+            when c == '\\' as u8
+                when pos > start => parts.push(src[start..pos - 1])
+                pos += 1
+                e = peek()
+                pos += 1
+                when e == 'n' as u8
+                    parts.push("\n")
+                otherwise when e == 't' as u8
+                    parts.push("\t")
+                otherwise when e == 'r' as u8
+                    parts.push("\r")
+                otherwise when e == 'b' as u8
+                    parts.push(str(8 as char))
+                otherwise when e == 'f' as u8
+                    parts.push(str(12 as char))
+                otherwise when e == 'u' as u8
+                    when pos + 4 > src.len => fail_at("bad \\u escape")
+                    code = _hex(src[pos..pos + 3])
+                    when code < 0 => fail_at("bad \\u escape")
+                    parts.push(str(code as char))
+                    pos += 4
+                otherwise
+                    parts.push(str(e as char))
+                end
+                start = pos
+                skip
+            end
+            pos += 1
+        end
+        give join(parts, "")
+    end
+
+    task array_value() -> Json
+        expect('[' as u8)
+        items: [Json] = []
+        skip_ws()
+        when peek() == ']' as u8
+            pos += 1
+            give Json.Array(items)
+        end
+        loop while true
+            items.push(parse_value())
+            skip_ws()
+            when peek() == ',' as u8
+                pos += 1
+            otherwise
+                expect(']' as u8)
+                stop
+            end
+        end
+        give Json.Array(items)
+    end
+
+    task object_value() -> Json
+        expect('{' as u8)
+        ks: [str] = []
+        fs: {str: Json} = {}
+        skip_ws()
+        when peek() == '}' as u8
+            pos += 1
+            give Json.Object(ks, fs)
+        end
+        loop while true
+            skip_ws()
+            k = string_value()
+            skip_ws()
+            expect(':' as u8)
+            v = parse_value()
+            when not fs.has(k) => ks.push(k)
+            fs[k] = v
+            skip_ws()
+            when peek() == ',' as u8
+                pos += 1
+            otherwise
+                expect('}' as u8)
+                stop
+            end
+        end
+        give Json.Object(ks, fs)
+    end
+end
+
+task _hex(s: str) -> int
+    n = 0
+    each c in s.bytes()
+        d = when c >= '0' as u8 and c <= '9' as u8 => (c - '0' as u8) as int
+            otherwise when c >= 'a' as u8 and c <= 'f' as u8 => (c - 'a' as u8) as int + 10
+            otherwise when c >= 'A' as u8 and c <= 'F' as u8 => (c - 'A' as u8) as int + 10
+            otherwise -1
+        when d < 0 => give -1
+        n = n * 16 + d
+    end
+    give n
+end
+
+-- Parse JSON text. Fails with a message that includes the position of the problem.
+task parse_json(text: str) -> Json
+    p = _Parser(text)
+    v = p.parse_value()
+    p.skip_ws()
+    when p.pos < text.len => p.fail_at("unexpected text after the value")
+    give v
+end
+
+-- ------------------------------------------------------------------ output
+task _quote(s: str) -> str
+    parts: [str] = ["\""]
+    start = 0
+    i = 0
+    bs = s.bytes()
+    loop while i < bs.len
+        c = bs[i]
+        esc = when c == '"' as u8 => "\\\""
+            otherwise when c == '\\' as u8 => "\\\\"
+            otherwise when c == '\n' as u8 => "\\n"
+            otherwise when c == '\t' as u8 => "\\t"
+            otherwise when c == '\r' as u8 => "\\r"
+            otherwise ""
+        when esc != ""
+            when i > start => parts.push(s[start..i - 1])
+            parts.push(esc)
+            start = i + 1
+        end
+        i += 1
+    end
+    when start < s.len => parts.push(s[start..s.len - 1])
+    parts.push("\"")
+    give join(parts, "")
+end
+
+task _num(n: float) -> str
+    when n == (n as int) as float and n < 1.0e15 and n > -1.0e15 => give str(n as int)
+    give str(n)
+end
+
+-- Compact JSON text for a value.
+task to_json(v: Json) -> str
+    give match v
+        Null => "null"
+        Bool(b) => when b => "true" otherwise "false"
+        Number(n) => _num(n)
+        Text(s) => _quote(s)
+        Array(xs) => "[" + join(xs.map(x => to_json(x)), ",") + "]"
+        Object(ks, fs) => "{" + join(ks.map(k => _quote(k) + ":" + to_json(fs[k])), ",") + "}"
+    end
+end

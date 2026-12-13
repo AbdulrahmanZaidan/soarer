@@ -653,10 +653,20 @@ class Parser:
             base = self.parse_type()
         self.skip_newlines()
         variants = []
+        methods = []
         self.bd += 1
         while not self.at("end"):
             if self.tok.kind == "eof":
                 self.error("unexpected end of file; expected `end`")
+            if self.at("task") or self.tok.is_("@"):
+                m = self.parse_stmt()
+                if isinstance(m, A.FuncDecl):
+                    methods.append(m)
+                else:
+                    self.r.error("only tasks can be declared inside `choices` besides the choices themselves",
+                                 m.span)
+                self.skip_newlines()
+                continue
             vt = self.expect_ident("a choice name")
             val = None
             fields = None
@@ -670,7 +680,9 @@ class Parser:
             self.skip_newlines()
         end = self.expect("end")
         self.end_stmt()
-        return A.EnumDecl(start.to(end.span), nt.text, nt.span, variants, base)
+        d = A.EnumDecl(start.to(end.span), nt.text, nt.span, variants, base)
+        d.methods = methods
+        return d
 
     def stmt_alias(self):
         start = self.advance().span
@@ -1306,7 +1318,9 @@ class Parser:
         while j < len(self.toks) and self.toks[j].kind == "newline" and not self._visible(self.toks[j]):
             j += 1
         nxt = self.toks[j] if j < len(self.toks) else None
-        return nxt is not None and nxt.kind == "op" and nxt.text in ("=>", "->")
+        # in `when (a > b) => ...` the arrow belongs to the `when`, not to a lambda
+        return nxt is not None and nxt.kind == "op" and nxt.text in ("=>", "->") and \
+            not (nxt.text == "=>" and nxt.depth == self.no_lambda_depth)
 
     def parse_paren_lambda(self):
         st = self.tok.span
@@ -1363,6 +1377,9 @@ class Parser:
             self.no_lambda_depth = saved
         self.expect("=>", help="a `when` expression is written `when cond => a otherwise b`")
         a = self.parse_expr()
+        # a long `when` expression may continue on the next line with `otherwise`
+        if self.tok.kind == "newline" and self.peek().is_("otherwise"):
+            self.advance()
         self.expect("otherwise")
         b = self.parse_expr()
         return A.WhenExpr(st.to(b.span), cond, a, b)

@@ -17,6 +17,8 @@ Last updated: 2026-12-13.
 | Type checker: inference, generics, constraints, unions, optionals, narrowing | Documented | |
 | Objects, inheritance, dynamic dispatch, traits with defaults | Documented | |
 | Shapes, operator overloading, `text()` | Documented | |
+| Tasks on `choices` types | Documented | `tests/run/choices_tasks.mica` |
+| Structural `==` for lists, maps, sets, tuples, shapes, choices | Documented | |
 | Choices with payloads, exhaustive match | Documented | |
 | Error handling: `fail`, `attempt`/`recover`, `defer`, inferred fallibility | Documented | |
 | Panics with source location and stack trace | Documented | `tests/panic` |
@@ -54,7 +56,8 @@ Last updated: 2026-12-13.
 | `ecs` (generational entities, sparse-set stores) | Documented | `tests/run/ecs_memory.mica` |
 | `memory` (Arena, Pool) | Documented | `tests/run/ecs_memory.mica` |
 | File system (`fs`) | Documented | `tests/run/filesystem.mica` |
-| Networking, JSON | Not started | |
+| JSON (`json`, written in Mica) | Documented | `tests/run/json_module.mica` |
+| Networking | Not started | |
 
 ## Toolchain
 

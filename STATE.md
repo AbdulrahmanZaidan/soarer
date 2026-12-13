@@ -20,7 +20,7 @@ tests/tools/run_tools_tests.sh
 python3 tests/tools/check_docs.py
 ```
 
-Expected: 31 passed in both modes; "all tool tests passed"; all doc examples ok.
+Expected: 35 passed in both modes; "all tool tests passed"; all doc examples ok.
 
 ## Environment notes
 
@@ -42,15 +42,15 @@ Expected: 31 passed in both modes; "all tool tests passed"; all doc examples ok.
 - `compiler/mica/`: lexer, parser, syntax (AST), typesys, symbols, checker, layout,
   codegen (LLVM IR), driver, cli, testrunner, fmt, lsp, repl, docgen, project (packages).
 - `runtime/`: `mica_rt.c/.h` (RC, strings, collections, panics, threads), `mica_sys.c`.
-- `stdlib/`: prelude, math, fs, window, gl, ecs, memory.
+- `stdlib/`: prelude, math, fs, json, window, gl, ecs, memory.
 
 ## Next actions (in priority order)
 
 1. Generators in methods and lambdas; optionally lower simple generators to a state
    machine (today each step is a thread hand-off, about 2 µs).
-2. JSON module.
+2. Networking (TCP sockets) and time/date in the standard library.
 3. DWARF variable info (`DILocalVariable`, type descriptions) so lldb can print Mica values.
-4. Standard library: JSON, networking, time/date.
+4. Generators inside objects; `yield` inside lambdas.
 5. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name).
 6. Freestanding: run the thumbv7em object on a real board or QEMU; optional fixed-capacity
    collections that work without a heap.

@@ -1,0 +1,7 @@
+Mica 0.1 2
+"safe" false true
+true ["name", "version", "tags", "stable", "nested", "esc"]
+{"name":"Mica","version":0.1,"tags":["fast","safe"],"stable":false,"nested":{"a":[1,2,{"b":null}]},"esc":"line\nnext \"q\" A"}
+true true
+invalid JSON at position 12: unexpected character '}'
+{"score":42,"who":"ada"}

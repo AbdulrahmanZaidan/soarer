@@ -139,6 +139,10 @@ end
 when health < 50 => show "low"                          -- one-line form
 label = when health > 50 => "ok" otherwise "danger"     -- as an expression
 show label
+grade = when health > 90 => "A"                          -- long ones continue on
+    otherwise when health > 30 => "B"                    -- lines that start with
+    otherwise "C"                                        -- `otherwise`
+show grade
 ```
 
 Conditions must be `bool`; `when count` with an `int` is a type error with a hint.
@@ -295,6 +299,13 @@ choices Shape
     Circle(radius: float)
     Square(side: float)
     Dot
+
+    task is_round() -> bool
+        give match me
+            Circle(r) => true
+            default => false
+        end
+    end
 end
 
 trait Named
@@ -316,7 +327,7 @@ area = match s
     Square(a) => a * a
     Dot => 0.0
 end
-show area
+show area, s.is_round()
 h = Hero("Zed")
 show h.shout()
 ```
@@ -331,6 +342,10 @@ show h.shout()
 - Operators are defined with tasks named `+ - * / % == < [] ...`; `!=` and `>`/`<=`/`>=`
   are derived from `==` and `<`.
 - `text()` controls how a value is shown; shapes and choices get one automatically.
+- `choices` types can have tasks too (after the choices); inside them `me` is the value,
+  usually taken apart with `match me`.
+- `==` compares lists, maps, sets, tuples, shapes and choices by their contents; objects
+  are compared by identity unless they define `task ==`.
 - Generic types: `object Stack<T> ... end`, used as `Stack<int>()`.
 
 ## 9. Collections

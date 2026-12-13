@@ -730,12 +730,12 @@ class CodeGen:
             if self.has_me(fi):
                 me = fi.me_var
                 if me is not None:
-                    if is_shape(fi.owner):
+                    if is_shape(fi.owner) or is_enum(fi.owner):
                         f.slots[me.id] = ("ref", self.spill_ptr("%me"))
                     else:
                         f.slots[me.id] = ("direct", self.spill_ptr("%me"))
                     if me.captured:
-                        self.box_param(me, "%me" if not is_shape(fi.owner) else None)
+                        self.box_param(me, "%me" if not (is_shape(fi.owner) or is_enum(fi.owner)) else None)
             if fi.is_lambda:
                 f.env = "%env"
                 for k, v in enumerate(fi.captures):
@@ -2676,7 +2676,51 @@ class CodeGen:
                 self.block(done)
                 res = self.load("i1", r)
             elif isinstance(t, (MapT, SetT)):
-                res = self.compare("==", PtrT(VOID), "%a", "%b")
+                # same size, and every key of a is in b (with an equal value, for maps)
+                hdr = "{ i64, ptr, i64 }"
+                na = self.load("i64", self.gep(hdr, "%a", 0, 2))
+                nb = self.load("i64", self.gep(hdr, "%b", 0, 2))
+                r = self.alloca("i1")
+                same = self.tmp()
+                self.emit(f"{same} = icmp eq i64 {na}, {nb}")
+                self.store("i1", same, r)
+                i = self.alloca("i64")
+                head, body, chkv, nxt, fail_, done = (self.label("h"), self.label("b"), self.label("v"),
+                                                     self.label("n"), self.label("f"), self.label("d"))
+                start = self.label("s")
+                self.cbr(same, start, done)
+                self.block(start)
+                self.store("i64", self.rt("mica_map_next", "i64", ["ptr", "i64"], ["%a", "0"]), i)
+                self.br(head)
+                self.block(head)
+                iv = self.load("i64", i)
+                c = self.tmp()
+                self.emit(f"{c} = icmp sge i64 {iv}, 0")
+                self.cbr(c, body, done)
+                self.block(body)
+                kp = self.rt("mica_map_key_at", "ptr", ["ptr", "i64"], ["%a", iv])
+                vb = self.rt("mica_map_get", "ptr", ["ptr", "ptr"], ["%b", kp])
+                missing = self.tmp()
+                self.emit(f"{missing} = icmp eq ptr {vb}, null")
+                self.cbr(missing, fail_, chkv)
+                self.block(chkv)
+                if isinstance(t, MapT):
+                    vt = zonk(t.v)
+                    va = self.rt("mica_map_val_at", "ptr", ["ptr", "i64"], ["%a", iv])
+                    eq = self.eq_values(vt, self.load(self.lt(vt), va), self.load(self.lt(vt), vb))
+                    self.cbr(eq, nxt, fail_)
+                else:
+                    self.br(nxt)
+                self.block(nxt)
+                n2 = self.tmp()
+                self.emit(f"{n2} = add i64 {iv}, 1")
+                self.store("i64", self.rt("mica_map_next", "i64", ["ptr", "i64"], ["%a", n2]), i)
+                self.br(head)
+                self.block(fail_)
+                self.store("i1", "false", r)
+                self.br(done)
+                self.block(done)
+                res = self.load("i1", r)
             elif isinstance(t, NominalT) and t.info.kind == "trait":
                 x = self.extract(lt, "%a", 0)
                 y = self.extract(lt, "%b", 0)
@@ -2847,7 +2891,7 @@ class CodeGen:
         return r
 
     def method_recv(self, recv_e, rt):
-        if is_shape(rt):
+        if is_shape(rt) or is_enum(rt):
             if self.is_addressable(recv_e):
                 return self.gen_addr(recv_e)
             v = self.gen_borrow(recv_e)
@@ -3858,7 +3902,7 @@ class CodeGen:
         if isinstance(t, PtrT) or t is CSTR:
             self.rt("mica_sb_ptr", "void", ["ptr", "ptr"], [sb, v])
             return
-        if is_enum(t) and not t.info.has_payload:
+        if is_enum(t) and not t.info.has_payload and not self.checker.find_method(t, "text"):
             name = self.enum_name(t, v)
             self.rt("mica_sb_str", "void", ["ptr", "ptr"], [sb, name])
             return
@@ -4000,6 +4044,8 @@ class CodeGen:
             elif isinstance(t, NominalT) and t.info.kind == "trait":
                 obj = self.extract(lt, v, 0)
                 self.sbc(sb, f"<{t}>")
+            elif is_enum(t) and self.user_text(sb, t, v):
+                pass
             elif is_enum(t):
                 p = self.spill(t, v)
                 tag = self.load("i32", self.gep(lt, p, 0, 0))
@@ -4033,6 +4079,12 @@ class CodeGen:
         return name
 
     def tostr_nominal(self, sb, t, v):
+        if self.user_text(sb, t, v):
+            return
+        self.tostr_fields(sb, t, v)
+
+    def user_text(self, sb, t, v):
+        """Append the result of the type's own `text()` task, if it has one."""
         ch = self.checker
         ms = ch.find_method(t, "text")
         if ms:
@@ -4040,7 +4092,7 @@ class CodeGen:
             if not decl.params and not decl.type_params:
                 fi = ch.instantiate(decl, dict(owner.subst), owner)
                 if resolve(fi.ret) is STR:
-                    if is_shape(t):
+                    if is_shape(t) or is_enum(t):
                         recv = self.spill(t, v)
                     else:
                         recv = v
@@ -4055,7 +4107,11 @@ class CodeGen:
                     self.rt("mica_discard_error", "void", [], [])
                     self.rt("mica_sb_str", "void", ["ptr", "ptr"], [sb, s])
                     self.rt("mica_release", "void", ["ptr"], [s])
-                    return
+                    return True
+        return False
+
+    def tostr_fields(self, sb, t, v):
+        ch = self.checker
         ch.ensure_fields(t)
         self.sbc(sb, f"{t.info.name}(")
         if is_object(t):

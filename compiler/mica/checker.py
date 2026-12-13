@@ -352,12 +352,12 @@ class Checker:
                 return
             kind = s.kind if isinstance(s, A.TypeDecl) else "enum"
             info = TypeInfo(kind, s.name, s, mod)
+            for m in s.methods:
+                m.module = mod
+                m.owner = s
+                info.methods.setdefault(m.name, []).append(m)
             if isinstance(s, A.TypeDecl):
                 info.type_params = [tp.name for tp in s.type_params]
-                for m in s.methods:
-                    m.module = mod
-                    m.owner = s
-                    info.methods.setdefault(m.name, []).append(m)
                 info.subs = []
                 info.base_info = None
                 info.attrs = {a.name: a for a in s.attrs}
@@ -3394,7 +3394,7 @@ class Checker:
                 return self.closure_call(e, exp)
             # implicit method call on `me`
             fr = self.fn_root()
-            if fr is not None and fr.owner is not None and fr.owner.info.kind in ("object", "shape", "trait"):
+            if fr is not None and fr.owner is not None and fr.owner.info.kind in ("object", "shape", "trait", "enum"):
                 ms = self.find_method(fr.owner, name)
                 if ms:
                     if fr.static:
@@ -3491,7 +3491,7 @@ class Checker:
 
     def value_method_call(self, e, obj, t, name, exp):
         r = resolve(t)
-        if isinstance(r, NominalT) and r.info.kind in ("object", "shape", "trait"):
+        if isinstance(r, NominalT) and r.info.kind in ("object", "shape", "trait", "enum"):
             self.ensure_fields(r)
             idx = r.field_index(name) if r.info.kind != "trait" else -1
             if idx >= 0 and isinstance(resolve(r.fields[idx][1]), FuncT):

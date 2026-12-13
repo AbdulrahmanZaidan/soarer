@@ -1,0 +1,45 @@
+choices Shape
+    Circle(r: float)
+    Rect(w: float, h: float)
+    Dot
+
+    task area() -> float
+        give match me
+            Circle(r) => 3.0 * r * r
+            Rect(w, h) => w * h
+            Dot => 0.0
+        end
+    end
+
+    task describe() -> str => "shape with area ${area()}"
+end
+
+choices Light
+    Red
+    Green
+    task next() -> Light
+        give match me
+            Red => Light.Green
+            Green => Light.Red
+        end
+    end
+end
+
+shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Dot]
+each s in shapes
+    show s.describe()
+end
+show Light.Red.next(), Light.Red.next().next()
+
+-- structural equality of maps and sets
+m1: {str: int} = {"a": 1, "b": 2}
+m2: {str: int} = {"b": 2, "a": 1}
+show m1 == m2, m1 == {"a": 1, "b": 3}, {1, 2, 3} == {3, 2, 1}
+
+-- multi-line when expressions and parenthesized conditions in one-line `when`
+c = 5
+when true and (c >= 3) => show "paren ok"
+size = when c > 9 => "big"
+    otherwise when c > 3 => "mid"
+    otherwise "small"
+show size

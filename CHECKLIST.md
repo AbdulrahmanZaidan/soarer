@@ -28,7 +28,7 @@ Last updated: 2026-12-13.
 | `ask ... into name: type` | Documented | `tests/run/ask.mica` |
 | Array slicing `xs[a..b]` | Documented | |
 | Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.mica`; leak count 0; not yet in objects/lambdas |
-| `wait` on a list of futures | Not started | |
+| `wait` on a list of futures | Documented | `tests/run/wait_all.mica` |
 | Source-level debug info (DWARF line tables) | Not started | symbols are named, lines are not |
 | Freestanding / no-runtime mode | Not started | design in `docs/memory.md` |
 | Self-hosting compiler | Not started | the bootstrap compiler is Python |

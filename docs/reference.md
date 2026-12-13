@@ -466,7 +466,6 @@ A file's top-level statements are the program. `args()` gives command-line argum
 
 These are planned and produce a clear compiler error today:
 
-- `wait` on a list of futures (wait on each one instead)
 - generators inside objects or lambdas
 - freestanding (no-runtime) compilation
 

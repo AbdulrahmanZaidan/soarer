@@ -53,6 +53,18 @@ show wait f1 + wait f2
 
 `spawn` takes a task value and returns a `Future<T>`; `wait future` blocks until the
 result is ready (an error raised in the spawned task is raised again by `wait`).
+`wait` on a list of futures waits for all of them and gives a list of their results, in
+order:
+
+```mica
+task cube(n: int) -> int => n * n * n
+
+jobs: [Future<int>] = []
+loop i from 1 to 4
+    jobs.push(spawn(() => cube(i)))
+end
+show wait jobs
+```
 `wait seconds` with a number sleeps.
 
 ## Channels

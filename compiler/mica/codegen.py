@@ -3687,7 +3687,23 @@ class CodeGen:
             return v
         if k == "all":
             lst = self.gen_borrow(e.expr)
-            raise CodegenError("waiting on a list of futures is not implemented yet; wait on each one")
+            t = self.ty(e)
+            if t is VOID:
+                self.rt("mica_future_wait_all", "ptr", ["ptr", "i64", "ptr", "ptr"], [lst, "0", "null", "null"])
+                self.err_check()
+                return None
+            et = zonk(resolve(t).elem)
+            if not self.needs_drop(et):
+                ret_fn = "null"
+            elif self.is_managed_ptr(et):
+                self.decl("mica_retain_ptr_elem", "void", "ptr")
+                ret_fn = "@mica_retain_ptr_elem"
+            else:
+                ret_fn = self.helper_retain(et)
+            v = self.rt("mica_future_wait_all", "ptr", ["ptr", "i64", "ptr", "ptr"],
+                        [lst, self.sizeof(self.lt(et)), self.drop_fn_ref(et), ret_fn])
+            self.err_check()
+            return v
         raise CodegenError("internal: wait")
 
     # ---------------------------------------------------------------- to-string

@@ -1,0 +1,21 @@
+task square(n: int) -> int
+    wait 0.001
+    give n * n
+end
+task name_of(n: int) -> str => "job-$n"
+task run()
+    jobs: [Future<int>] = []
+    loop i from 1 to 8
+        jobs.push(spawn(() => square(i)))
+    end
+    results = wait jobs
+    show results, sum(results)
+    names = wait [spawn(() => name_of(1)), spawn(() => name_of(2))]
+    show names
+    quiet: [Future<void>] = [spawn(task()
+        wait 0.001
+    end)]
+    wait quiet
+    show "all done"
+end
+run()

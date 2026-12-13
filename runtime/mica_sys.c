@@ -820,3 +820,21 @@ bool mica_gen_yield(void *gp, const void *elem) {
     pthread_mutex_unlock(&g->mu);
     return !cancelled;
 }
+
+/* wait for every future in a list; results are collected into a new list in order */
+void *mica_future_wait_all(MicaList *fs, int64_t esize, mica_drop_fn edrop, void (*eretain)(void *)) {
+    MicaList *out = esize > 0 ? mica_list_new(esize, edrop, fs->len) : NULL;
+    for (int64_t i = 0; i < fs->len; i++) {
+        void *f = ((void **)fs->data)[i];
+        void *r = mica_future_wait(f);
+        if (mica_err) {
+            if (out) mica_release(out);
+            return NULL;
+        }
+        if (out) {
+            if (eretain) eretain(r);
+            mica_list_push(out, r);
+        }
+    }
+    return out;
+}

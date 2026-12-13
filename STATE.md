@@ -48,7 +48,7 @@ Expected: 31 passed in both modes; "all tool tests passed"; all doc examples ok.
 
 1. Generators in methods and lambdas; optionally lower simple generators to a state
    machine (today each step is a thread hand-off, about 2 µs).
-2. `wait [futures]` returning a list of results.
+2. JSON module.
 3. DWARF line tables (`!DILocation`) so `mica debug` can step by source line.
 4. Standard library: JSON, networking, time/date.
 5. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name).

@@ -33,6 +33,7 @@ class Program:
         self.deps: dict[str, list[str]] = {}
         self.order: list[ModuleInfo] = []
         self.search = [STDLIB]
+        self.packages: dict[str, str] = {}  # dependency name -> library entry file
 
     def parse_file(self, path, name, text=None):
         if text is None:
@@ -50,6 +51,8 @@ class Program:
         if u.file:
             cand = [os.path.join(base, u.file)]
             name = os.path.splitext(os.path.basename(u.file))[0]
+        elif u.path and u.path[0] in self.packages and len(u.path) == 1:
+            return u.path[0], self.packages[u.path[0]]
         else:
             rel = os.path.join(*u.path) + ".mica"
             cand = [os.path.join(base, rel)] + [os.path.join(d, rel) for d in self.search] + \
@@ -140,8 +143,15 @@ def std_index():
     return _STD_INDEX
 
 
+def project_packages(path):
+    from .project import find_root, search_paths
+    root = find_root(os.path.dirname(os.path.abspath(path)))
+    return search_paths(root) if root else {}
+
+
 def frontend(path, reporter, text=None, debug=True, target_os=None):
     prog = Program(reporter)
+    prog.packages = project_packages(path)
     order = prog.load(path, text)
     reporter.check()
     ch = Checker(reporter, target_os=target_os or host_os(), debug=debug)

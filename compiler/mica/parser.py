@@ -35,7 +35,12 @@ class Parser:
         self.r = reporter
         self.p = 0
         self.nl_depth = 0  # newlines at other bracket depths are insignificant
-        self.no_lambda_depth = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
+        self.no_lambda_depth = -1
+        # formatter support: block depth of the first token on every line
+        self.bd = -1
+        self.line_depth: dict[int, int] = {}
+        self.stmt_lines: set[int] = set()
+        self._last_line = -1  # `x => ...` is not a lambda at this depth (when/guard conditions)
         self.in_foreign = None
         self.no_struct_lit = False
 
@@ -69,6 +74,13 @@ class Parser:
 
     def advance(self) -> Token:
         t = self.tok
+        if t.kind not in ("newline", "eof"):
+            line = t.span.line
+            if line != self._last_line:
+                if t.kind == "kw" and t.text in ("end", "otherwise", "recover"):
+                    self.bd -= 1
+                self.line_depth.setdefault(line, max(self.bd, 0))
+            self._last_line = line
         if self.p < len(self.toks) - 1:
             self.p += 1
         return t
@@ -140,6 +152,7 @@ class Parser:
         return A.Module(name, self.src.path, body, self.src)
 
     def parse_block(self, terminators=("end",), top=False) -> list:
+        self.bd += 1
         stmts = []
         self.skip_newlines()
         while True:
@@ -193,6 +206,7 @@ class Parser:
 
     def parse_stmt(self):
         t = self.tok
+        self.stmt_lines.add(t.span.line)
         if t.is_("@"):
             attrs = self.parse_attrs()
             s = self.parse_stmt()
@@ -553,6 +567,7 @@ class Parser:
 
     def parse_type_body(self, decl: A.TypeDecl):
         self.skip_newlines()
+        self.bd += 1
         while not self.at("end"):
             if self.tok.kind == "eof":
                 self.error(f"unexpected end of file inside `{decl.name}`; expected `end`")
@@ -616,6 +631,7 @@ class Parser:
             base = self.parse_type()
         self.skip_newlines()
         variants = []
+        self.bd += 1
         while not self.at("end"):
             if self.tok.kind == "eof":
                 self.error("unexpected end of file; expected `end`")
@@ -733,6 +749,7 @@ class Parser:
         subject = self.parse_expr()
         self.skip_newlines()
         arms = []
+        self.bd += 1
         while not self.at("end"):
             if self.tok.kind == "eof":
                 self.error("unexpected end of file inside `match`; expected `end`")
@@ -832,6 +849,7 @@ class Parser:
         funcs = []
         self.in_foreign = lib or ""
         try:
+            self.bd += 1
             while not self.at("end"):
                 if self.tok.kind == "eof":
                     self.error("unexpected end of file inside `foreign`; expected `end`")
@@ -1302,6 +1320,7 @@ class Parser:
         subject = self.parse_expr()
         self.skip_newlines()
         arms = []
+        self.bd += 1
         while not self.at("end"):
             if self.tok.kind == "eof":
                 self.error("unexpected end of file inside `match`")

@@ -62,7 +62,7 @@ mica new mygame && cd mygame && mica run
 |---|---|
 | Compiler (lexer, parser, type checker, LLVM IR code generator) | [compiler/mica](compiler/mica) |
 | Runtime (reference counting, strings, collections, threads, panics, I/O) | [runtime](runtime) |
-| Standard library (prelude, math, window, gl, ecs, memory) | [stdlib](stdlib) |
+| Standard library (prelude, math, fs, window, gl, ecs, memory) | [stdlib](stdlib) |
 | `mica` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [compiler/mica/cli.py](compiler/mica/cli.py) |
 | Language server and VS Code extension | [compiler/mica/lsp.py](compiler/mica/lsp.py), [editors/vscode](editors/vscode) |
 | Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
@@ -77,6 +77,7 @@ mica new mygame && cd mygame && mica run
 - [Keyword reference](docs/keywords.md)
 - [Memory model and safety](docs/memory.md)
 - [Concurrency](docs/concurrency.md)
+- [Standard library](docs/stdlib.md)
 - [Game development with Mica](docs/gamedev.md)
 - [Toolchain and packages](docs/tooling.md)
 - [Grammar](docs/grammar.md)

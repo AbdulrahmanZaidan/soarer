@@ -1,0 +1,7 @@
+34 34 true true false
+> first line
+> second line
+> third line
+["a.png", "notes.txt"] notes.txt .txt  a/b
+missing file reported: true
+false false

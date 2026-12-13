@@ -21,6 +21,7 @@ PAGES = [  # (source, slug, title)
     ("docs/memory.md", "memory", "Memory and safety"),
     ("docs/concurrency.md", "concurrency", "Concurrency"),
     ("docs/gamedev.md", "gamedev", "Game development"),
+    ("docs/stdlib.md", "stdlib", "Standard library"),
     ("docs/tooling.md", "tooling", "Toolchain and packages"),
     ("docs/grammar.md", "grammar", "Grammar"),
     ("docs/design.md", "design", "Design decisions"),

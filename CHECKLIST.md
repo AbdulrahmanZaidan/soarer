@@ -53,7 +53,8 @@ Last updated: 2026-12-13.
 | `gl` (OpenGL context and functions) | Verified | GPU read-back check on Apple M4 |
 | `ecs` (generational entities, sparse-set stores) | Documented | `tests/run/ecs_memory.mica` |
 | `memory` (Arena, Pool) | Documented | `tests/run/ecs_memory.mica` |
-| File system, networking, JSON | Not started | |
+| File system (`fs`) | Documented | `tests/run/filesystem.mica` |
+| Networking, JSON | Not started | |
 
 ## Toolchain
 

@@ -46,16 +46,16 @@ Expected: 35 passed in both modes; "all tool tests passed"; all doc examples ok.
 
 ## Next actions (in priority order)
 
-1. Generators in methods and lambdas; optionally lower simple generators to a state
+1. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name) and run the
+   CI workflow on GitHub; package the VS Code extension.
+2. Generators inside objects and lambdas; optionally lower simple generators to a state
    machine (today each step is a thread hand-off, about 2 µs).
-2. Networking (TCP sockets) and time/date in the standard library.
-3. DWARF variable info (`DILocalVariable`, type descriptions) so lldb can print Mica values.
-4. Generators inside objects; `yield` inside lambdas.
-5. Test on Linux (paths in `driver.LIB_FLAGS`, `dladdr`, OpenGL library name).
-6. Freestanding: run the thumbv7em object on a real board or QEMU; optional fixed-capacity
+3. Networking (TCP sockets) and time/date in the standard library.
+4. DWARF variable info (`DILocalVariable`, type descriptions) so lldb can print Mica values.
+5. Freestanding: run the thumbv7em object on a real board or QEMU; fixed-capacity
    collections that work without a heap.
-7. Start the self-hosted compiler: port the lexer to Mica first.
-8. Package the VS Code extension and run the CI workflow on GitHub.
+6. Start the self-hosted compiler: port the lexer to Mica first (the `json` module shows the
+   string-processing style that works well today).
 
 ## Known limitations
 

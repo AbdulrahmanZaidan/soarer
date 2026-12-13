@@ -6,12 +6,12 @@ Wall-clock time per program run, median of 5 runs after one warm-up run (Python:
 
 | benchmark | what it measures | Mica (release) | C (clang -O2) | Python 3 | Mica / C |
 |---|---|---:|---:|---:|---:|
-| fib | recursive calls, fib(35) | 0.019 s | 0.019 s | 0.588 s | 0.97x |
-| sieve | sieve of Eratosthenes to 20M (bool list) | 0.061 s | 0.028 s | 1.800 s | 2.17x |
-| nbody | 5-body simulation, 2M steps (f64 math) | 0.135 s | 0.067 s | 5.050 s | 2.01x |
-| sort | sort 2M integers (Mica: prelude quicksort; C: libc qsort; Python: timsort) | 0.219 s | 0.164 s | 0.760 s | 1.34x |
-| strings_maps | 1M string concatenations + hash-map counts; join/split 200k items | 0.140 s | 0.070 s | 0.259 s | 2.00x |
-| entities | 1M entity update, 30 steps (Mica also runs 30 parallel steps) | 0.071 s | 0.041 s | 6.652 s | 1.74x |
+| fib | recursive calls, fib(35) | 0.018 s | 0.020 s | 0.610 s | 0.92x |
+| sieve | sieve of Eratosthenes to 20M (bool list) | 0.062 s | 0.026 s | 1.830 s | 2.40x |
+| nbody | 5-body simulation, 2M steps (f64 math) | 0.140 s | 0.067 s | 5.160 s | 2.10x |
+| sort | sort 2M integers (Mica: prelude quicksort; C: libc qsort; Python: timsort) | 0.219 s | 0.164 s | 0.759 s | 1.33x |
+| strings_maps | 1M string concatenations + hash-map counts; join/split 200k items | 0.144 s | 0.069 s | 0.256 s | 2.10x |
+| entities | 1M entity update, 30 steps (Mica also runs 30 parallel steps) | 0.068 s | 0.038 s | 6.018 s | 1.80x |
 
 Programs print their results so outputs can be compared below; the `entities` programs also report their own per-step timings.
 
@@ -97,17 +97,17 @@ python:
 
 mica:
 ```
-serial:   1.3 ms/step
-parallel: 0.82 ms/step
+serial:   1.15 ms/step
+parallel: 0.78 ms/step
 check: 3.0
 ```
 c:
 ```
-serial:   1.24 ms/step
+serial:   1.05 ms/step
 check: 17
 ```
 python:
 ```
-serial:   231.68 ms/step 
+serial:   192.96 ms/step 
 check: 17
 ```

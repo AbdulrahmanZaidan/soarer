@@ -1,0 +1,57 @@
+task count_up(n: int) -> Generator<int>
+    loop i from 1 to n
+        show "  (producing $i)"
+        yield i
+    end
+    show "  (generator done)"
+end
+
+each v in count_up(3)
+    show "got $v"
+end
+
+task words(text: str)
+    each w in text.split(" ")
+        when w != ""
+            yield w.upper()
+        end
+    end
+end
+each w in words("lazy  coroutine values")
+    show w
+end
+
+task naturals()
+    i = 0
+    loop while true
+        yield i
+        i += 1
+    end
+end
+total = 0
+each n in naturals()
+    when n > 1000 => stop
+    total += n
+end
+show total
+
+g = count_up(2)
+show "created, nothing produced yet"
+each v in g
+    show "first only: $v"
+    stop
+end
+show "end"
+
+-- generators of strings, stopped early, and one that is never started
+task labels(prefix: str) -> Generator<str>
+    loop i from 1 to 3
+        yield "$prefix-$i"
+    end
+end
+each s in labels("item")
+    show s
+    when s == "item-2" => stop
+end
+unused = labels("never")
+show "done"

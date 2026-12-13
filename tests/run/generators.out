@@ -1,0 +1,18 @@
+  (producing 1)
+got 1
+  (producing 2)
+got 2
+  (producing 3)
+got 3
+  (generator done)
+LAZY
+COROUTINE
+VALUES
+500500
+created, nothing produced yet
+  (producing 1)
+first only: 1
+end
+item-1
+item-2
+done

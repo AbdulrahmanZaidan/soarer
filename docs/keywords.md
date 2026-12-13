@@ -55,7 +55,7 @@ name), but they may be used as task names inside a type (`task free()`).
 | `as` | numeric conversion and type casts |
 | `true`, `false` | booleans |
 | `me` | the current instance inside an object's tasks |
-| `yield` | reserved for generators (not supported by the native backend yet) |
+| `yield` | produces the next value of a generator task |
 
 ## Examples
 
@@ -248,6 +248,19 @@ foreign "c"
     @cname("abs") task c_abs(x: i32) -> i32
 end
 show c_abs(-5)
+```
+
+### yield
+
+```mica
+task evens(limit: int)
+    loop i from 0 to limit by 2
+        yield i
+    end
+end
+each e in evens(6)
+    show e
+end
 ```
 
 ### end

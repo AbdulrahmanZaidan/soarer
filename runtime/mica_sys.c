@@ -676,3 +676,147 @@ MicaStr *mica_freadline(void *f, bool *eof) {
 void mica_fwrite(void *f, MicaStr *s) {
     if (f) fwrite(s->data, 1, (size_t)s->len, (FILE *)f);
 }
+
+/* ------------------------------------------------------------------ generators
+ * A generator body runs on its own thread, but strictly alternating with its
+ * consumer (a baton is passed back and forth), so it behaves like a coroutine:
+ * the body runs only while the consumer waits in mica_gen_next, and side effects
+ * happen in the same order as in a single-threaded program.
+ *
+ * States: 0 = paused (not started, or stopped at a yield)   1 = running
+ *         2 = value ready   3 = finished   4 = cancelled by the consumer
+ */
+typedef struct MicaGenCore {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int state, started, refs;
+    void (*thunk)(void *core, void *env);
+    void (*env_free)(void *env);
+    void *env;
+    void *err;
+    int64_t esize;
+    mica_drop_fn edrop;
+    char item[];
+} MicaGenCore;
+
+typedef struct MicaGen {
+    MicaHdr h;
+    MicaGenCore *g;
+} MicaGen;
+
+static void gen_core_unref(MicaGenCore *g) {
+    pthread_mutex_lock(&g->mu);
+    int left = --g->refs;
+    pthread_mutex_unlock(&g->mu);
+    if (left == 0) {
+        if (g->err) mica_release(g->err);
+        pthread_mutex_destroy(&g->mu);
+        pthread_cond_destroy(&g->cv);
+        free(g);
+    }
+}
+
+static void *gen_tramp(void *p) {
+    MicaGenCore *g = (MicaGenCore *)p;
+    g->thunk(g, g->env); /* runs the body, then frees the environment */
+    pthread_mutex_lock(&g->mu);
+    if (mica_err) {
+        if (g->state != 4) g->err = mica_err;
+        else mica_release(mica_err);
+        mica_err = NULL;
+    }
+    g->state = 3;
+    pthread_cond_broadcast(&g->cv);
+    pthread_mutex_unlock(&g->mu);
+    gen_core_unref(g);
+    return NULL;
+}
+
+static void gen_drop(void *p) {
+    MicaGenCore *g = ((MicaGen *)p)->g;
+    pthread_mutex_lock(&g->mu);
+    if (!g->started) {
+        g->state = 3;
+        pthread_mutex_unlock(&g->mu);
+        g->env_free(g->env);
+    } else {
+        if (g->state != 3) {
+            g->state = 4; /* the body's pending yield returns false and the body unwinds */
+            pthread_cond_broadcast(&g->cv);
+            while (g->state != 3) pthread_cond_wait(&g->cv, &g->mu);
+        }
+        pthread_mutex_unlock(&g->mu);
+    }
+    gen_core_unref(g);
+}
+
+void *mica_gen_new(void *thunk, void *env, void *env_free, int64_t esize, mica_drop_fn edrop) {
+    MicaGenCore *g = (MicaGenCore *)calloc(1, sizeof(MicaGenCore) + (size_t)(esize > 0 ? esize : 1));
+    pthread_mutex_init(&g->mu, NULL);
+    pthread_cond_init(&g->cv, NULL);
+    g->thunk = (void (*)(void *, void *))thunk;
+    g->env_free = (void (*)(void *))env_free;
+    g->env = env;
+    g->esize = esize;
+    g->edrop = edrop;
+    g->refs = 2; /* the handle and the body thread */
+    MicaGen *h = (MicaGen *)mica_alloc(sizeof(MicaGen), gen_drop);
+    h->g = g;
+    return h;
+}
+
+/* consumer: run the body until its next yield; false when it has finished */
+bool mica_gen_next(void *hp, void *out) {
+    MicaGenCore *g = ((MicaGen *)hp)->g;
+    pthread_mutex_lock(&g->mu);
+    if (g->state == 3) {
+        pthread_mutex_unlock(&g->mu);
+        return false;
+    }
+    g->state = 1;
+    if (!g->started) {
+        g->started = 1;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&a, 8u << 20);
+        pthread_t t;
+        if (pthread_create(&t, &a, gen_tramp, g) != 0) {
+            pthread_mutex_unlock(&g->mu);
+            mica_panic("could not start a generator thread", NULL);
+        }
+        pthread_attr_destroy(&a);
+    } else {
+        pthread_cond_broadcast(&g->cv);
+    }
+    while (g->state == 1) pthread_cond_wait(&g->cv, &g->mu);
+    if (g->state == 2) {
+        memcpy(out, g->item, (size_t)g->esize);
+        g->state = 0;
+        pthread_mutex_unlock(&g->mu);
+        return true;
+    }
+    void *err = g->err;
+    g->err = NULL;
+    pthread_mutex_unlock(&g->mu);
+    if (err) mica_uncaught(err);
+    return false;
+}
+
+/* producer: hand a value to the consumer and pause; false if the consumer is gone */
+bool mica_gen_yield(void *gp, const void *elem) {
+    MicaGenCore *g = (MicaGenCore *)gp;
+    pthread_mutex_lock(&g->mu);
+    if (g->state == 4) {
+        pthread_mutex_unlock(&g->mu);
+        if (g->edrop) g->edrop((void *)elem);
+        return false;
+    }
+    memcpy(g->item, elem, (size_t)g->esize);
+    g->state = 2;
+    pthread_cond_broadcast(&g->cv);
+    while (g->state == 2 || g->state == 0) pthread_cond_wait(&g->cv, &g->mu);
+    int cancelled = g->state == 4;
+    pthread_mutex_unlock(&g->mu);
+    return !cancelled;
+}

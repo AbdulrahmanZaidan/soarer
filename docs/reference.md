@@ -404,7 +404,47 @@ cores; `channel<T>(n)` passes messages; `Mutex` and `Atomic` are in the prelude.
 compiler rejects writes to shared variables from parallel iterations unless they write to
 distinct list elements by the loop index.
 
-## 13. Foreign functions (C interop)
+## 13. Generators
+
+A task that uses `yield` is a generator: calling it returns a `Generator<T>` without
+running anything, and `each` runs the body step by step, pausing at every `yield`.
+
+```mica
+task countdown(from_n: int) -> Generator<int>
+    loop i from from_n to 1 by -1
+        yield i
+    end
+end
+
+each n in countdown(3)
+    show n
+end
+
+task fibs()                       -- the return type can be inferred
+    a = 0
+    b = 1
+    loop while true               -- infinite generators are fine
+        yield a
+        a, b = b, a + b
+    end
+end
+each f in fibs()
+    when f > 50 => stop           -- stopping early ends the generator cleanly
+    show f
+end
+```
+
+- The body runs only while the consumer is asking for the next value, so side effects
+  interleave exactly as in a single-threaded program.
+- When the consumer stops early or drops the generator, the body is unwound at its paused
+  `yield` (its `defer` statements run and its values are released).
+- A generator can be iterated once; iterating it again produces nothing.
+- An error that the generator body does not recover stops the program.
+- Generators must currently be top-level tasks without `ref` parameters.
+- Each body runs on its own small thread with a strict hand-off; a step costs about 2 µs
+  (measured on an Apple M4), so use lists or plain loops for very hot numeric code.
+
+## 14. Foreign functions (C interop)
 
 ```mica
 foreign "m"
@@ -417,17 +457,17 @@ show cbrt(27.0)
 `"framework:OpenGL"`, or a path to a `.a`/`.dylib`). `@cname("c_name")` maps a different C
 symbol. Pointer and `cstr` arguments must be passed inside `unsafe`.
 
-## 14. Program entry and exit
+## 15. Program entry and exit
 
 A file's top-level statements are the program. `args()` gives command-line arguments,
 `env("NAME")` an environment variable, and `exit(code)` ends the program.
 
-## 15. Not yet supported
+## 16. Not yet supported
 
-These are reserved or planned and produce a clear compiler error today:
+These are planned and produce a clear compiler error today:
 
-- generators (`yield`)
 - `wait` on a list of futures (wait on each one instead)
+- generators inside objects or lambdas
 - freestanding (no-runtime) compilation
 
 The [checklist](../CHECKLIST.md) has the full list of known gaps.

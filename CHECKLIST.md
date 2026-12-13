@@ -27,7 +27,7 @@ Last updated: 2026-12-13.
 | Mandatory keyword set (all 39) | Documented | `docs/keywords.md`, each keyword has a compiled example |
 | `ask ... into name: type` | Documented | `tests/run/ask.mica` |
 | Array slicing `xs[a..b]` | Documented | |
-| Generators (`yield`) | Not started | reserved; clear error today |
+| Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.mica`; leak count 0; not yet in objects/lambdas |
 | `wait` on a list of futures | Not started | |
 | Source-level debug info (DWARF line tables) | Not started | symbols are named, lines are not |
 | Freestanding / no-runtime mode | Not started | design in `docs/memory.md` |
@@ -37,7 +37,7 @@ Last updated: 2026-12-13.
 
 | Item | Status | Notes |
 |---|---|---|
-| Atomic reference counting, deterministic `drop()` | Verified | macOS `leaks --atExit`: 0 leaks on the run tests |
+| Atomic reference counting, deterministic `drop()` | Verified | macOS `leaks --atExit`: 0 leaks on the run tests; `MICA_LEAKCHECK=1` counts live objects |
 | Strings, lists, maps, sets, channels, futures | Documented | |
 | Thread pool for parallel loops, spawn/wait | Documented | |
 | Mutex and Atomic | Documented | |

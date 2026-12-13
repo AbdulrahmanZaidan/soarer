@@ -1,0 +1,8 @@
+-- expect-panic: broken source
+task bad()
+    yield 1
+    fail "broken source"
+end
+each v in bad()
+    show v
+end

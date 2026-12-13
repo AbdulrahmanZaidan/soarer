@@ -24,6 +24,10 @@ Expected: 29 passed in both modes; "all tool tests passed"; all doc examples ok.
 
 ## Environment notes
 
+- `MICA_LEAKCHECK=1 mica run file.mica` reports reference-counted objects still alive at
+  exit (objects held by top-level variables are counted too; wrap code in a task to get
+  an exact leak count). The macOS `leaks` tool can hang on some systems; use `SOARER_LEAKCHECK` instead.
+
 - Compiler runs on Python 3.11+ (developed with 3.13); needs clang and, for windows, SDL2 in
   `/opt/homebrew`.
 - Headless window runs: `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software MICA_FRAMES=N
@@ -42,8 +46,8 @@ Expected: 29 passed in both modes; "all tool tests passed"; all doc examples ok.
 
 ## Next actions (in priority order)
 
-1. Generators: lower `yield` to a thread plus a bounded channel (or a state machine),
-   with the consumer able to stop early; remove the "not supported" error.
+1. Generators in methods and lambdas; optionally lower simple generators to a state
+   machine (today each step is a thread hand-off, about 2 µs).
 2. `wait [futures]` returning a list of results.
 3. DWARF line tables (`!DILocation`) so `mica debug` can step by source line.
 4. Standard library: file system (`read_file`, `write_file`, directory listing), JSON.

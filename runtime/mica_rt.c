@@ -22,9 +22,19 @@ static int g_argc;
 static char **g_argv;
 
 /* ------------------------------------------------------------------ memory */
+/* MICA_LEAKCHECK=1 counts live reference-counted objects and reports them at exit */
+static int g_leakcheck;
+static int64_t g_live;
+
+static void leak_report(void) {
+    fflush(stdout);
+    fprintf(stderr, "mica leakcheck: %lld reference-counted object(s) still alive at exit\n", (long long)g_live);
+}
+
 void *mica_alloc(int64_t size, mica_drop_fn drop) {
     MicaHdr *h = (MicaHdr *)calloc(1, (size_t)size);
     if (!h) mica_panic("out of memory", NULL);
+    if (g_leakcheck) __atomic_fetch_add(&g_live, 1, __ATOMIC_RELAXED);
     h->rc = 1;
     h->drop = drop;
     return h;
@@ -43,6 +53,7 @@ void mica_release(void *p) {
     if (h->rc < 0) return;
     if (__atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL) == 1) {
         if (h->drop) h->drop(p);
+        if (g_leakcheck) __atomic_fetch_sub(&g_live, 1, __ATOMIC_RELAXED);
         free(p);
     }
 }
@@ -178,6 +189,11 @@ void mica_init(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+    const char *lc = getenv("MICA_LEAKCHECK");
+    if (lc && *lc && *lc != '0') {
+        g_leakcheck = 1;
+        atexit(leak_report);
+    }
 }
 
 void mica_exit(int64_t code) {

@@ -66,6 +66,7 @@ class FnState:
         self.loops: list[LoopCtx] = []
         self.attempts = []
         self.slots = {}
+        self.gen = None  # generator handle inside a generator body
         self.env = None
         self.no_err_checks = 0
         self.tmp_slots = {}
@@ -592,11 +593,9 @@ class CodeGen:
         return "@" + qname(f"top.{fi.module.name}")
 
     # ================================================================ functions
-    def gen_function(self, fi: FnInst):
-        if fi.is_generator:
-            self.checker.error("generators (`yield`) are not supported by the native backend yet",
-                               fi.decl.name_span if fi.decl else None,
-                               help="use a list, an iterator object with `next()`, or a channel")
+    def gen_function(self, fi: FnInst, gen_body=False):
+        if fi.is_generator and not gen_body:
+            self.gen_generator(fi)
             return
         is_top = fi.kind in ("main", "init")
         if is_top:
@@ -605,8 +604,11 @@ class CodeGen:
         else:
             name = self.fn_name(fi)
             ret_lt, ps = self.fn_sig(fi)
+        if gen_body:
+            name, ret_lt, ps = self.gen_part(fi, "gen"), "void", [("ptr", "%gen")] + ps
         with self.new_fn(fi, ret_lt):
             f = self.f
+            f.gen = "%gen" if gen_body else None
             f.scopes.append(Scope())
             # parameters
             pi = 0
@@ -662,6 +664,58 @@ class CodeGen:
             header = f"define {link}{ret_lt} {name}({params}) #0{inl}"
             body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
             self.out_funcs.append("\n".join(body))
+
+    # ---------------------------------------------------------------- generators
+    def gen_part(self, fi, part):
+        raw = self.fn_name(fi)[1:].strip('"')
+        return f'@"{raw}.{part}"'
+
+    def gen_generator(self, fi: FnInst):
+        """A generator task compiles to: a body function (the task's statements, with
+        `yield` handing values to the runtime), a constructor with the task's own name
+        that captures the arguments and returns a generator handle, a thread entry
+        thunk, and an environment destructor."""
+        if fi.is_lambda or self.has_me(fi) or any(p.is_ref for p in fi.params):
+            self.checker.error("generators must be top-level tasks without `ref` parameters for now",
+                               fi.decl.name_span if fi.decl else None,
+                               help="move the generator out of the object or lambda and pass what it needs "
+                                    "as parameters")
+            return
+        self.gen_function(fi, gen_body=True)
+        name = self.fn_name(fi)
+        _, ps = self.fn_sig(fi)
+        envt = "{ " + ", ".join(["ptr"] + [lt for lt, _ in ps]) + " }"
+        elem = zonk(resolve(fi.ret).inner)
+        link = "" if (self.debug or fi.exported) else "internal "
+        envfree, thunk = self.gen_part(fi, "genenv"), self.gen_part(fi, "genthunk")
+        # environment destructor
+        with self.new_fn():
+            for i, p in enumerate(fi.params):
+                self.drop_at(p.ty, self.gep(envt, "%env", 0, i + 1))
+            self.rt("free", "void", ["ptr"], ["%env"])
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {envfree}(ptr %env)")
+        # thread entry: unpack the arguments, run the body, free the environment
+        with self.new_fn():
+            args = [("ptr", "%gen")]
+            for i, (lt, _) in enumerate(ps):
+                args.append((lt, self.load(lt, self.gep(envt, "%env", 0, i + 1))))
+            self.call("void", self.gen_part(fi, "gen"), args)
+            self.call("void", envfree, [("ptr", "%env")])
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {thunk}(ptr %gen, ptr %env)")
+        # constructor
+        with self.new_fn():
+            env = self.rt("malloc", "ptr", ["i64"], [self.sizeof(envt)])
+            for i, (lt, n) in enumerate(ps):
+                self.store(lt, n, self.gep(envt, env, 0, i + 1))
+                self.retain(fi.params[i].ty, n)
+            esize = self.sizeof(self.lt(elem)) if elem is not VOID else "0"
+            edrop = self.drop_fn_ref(elem) if elem is not VOID else "null"
+            h = self.rt("mica_gen_new", "ptr", ["ptr", "ptr", "ptr", "i64", "ptr"], [thunk, env, envfree, esize, edrop])
+            self.ret(f"ret ptr {h}")
+            params = ", ".join(f"{t} {n}" for t, n in ps)
+            self.finish_helper(f"define {link}ptr {name}({params}) #0")
 
     def spill_ptr(self, v):
         a = self.alloca("ptr")
@@ -1479,6 +1533,21 @@ class CodeGen:
             self.br(head)
             self.block(done)
             return
+        if kind == "gen":
+            gv = self.gen_borrow(s.iterable)
+            et = zonk(it_t.inner)
+            out = self.alloca(self.lt(et))
+            self.br(head)
+            self.block(head)
+            ok = self.rt("mica_gen_next", "i1", ["ptr", "ptr"], [gv, out])
+            self.cbr(ok, body, done)
+            self.block(body)
+            val = self.load(self.lt(et), out)
+            run_body([val])
+            self.block(latch)
+            self.br(head)
+            self.block(done)
+            return
         if kind == "chan":
             cv = self.gen_borrow(s.iterable)
             et = zonk(it_t.inner)
@@ -1563,7 +1632,18 @@ class CodeGen:
             self.release(t, v)
 
     def s_Yield(self, s):
-        raise CodegenError("generators are not supported by the native backend yet")
+        f = self.f
+        elem = zonk(resolve(f.fi.ret).inner)
+        v = self.gen_expr(s.value)
+        p = self.spill(elem, v)
+        ok = self.rt("mica_gen_yield", "i1", ["ptr", "ptr"], [f.gen, p])
+        cont, stop = self.label("yc"), self.label("ys")
+        self.cbr(ok, cont, stop)
+        self.block(stop)          # the consumer stopped early: unwind the body
+        self.release_temps_from(0)
+        self.cleanup_scopes(0)
+        self.ret("ret void")
+        self.block(cont)
 
     def s_FuncDecl(self, s):
         clo = self.gen_lambda(s.lam)

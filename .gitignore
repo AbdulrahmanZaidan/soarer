@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.ll
+*.o
+/build/
+/out/
+.mica-cache/
+node_modules/
+*.vsix
+.DS_Store

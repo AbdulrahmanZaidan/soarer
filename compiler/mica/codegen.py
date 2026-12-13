@@ -1,0 +1,4200 @@
+"""LLVM IR code generation for checked Mica programs.
+
+Ownership convention
+--------------------
+* `gen_expr` returns an *owned* value: for managed types the caller holds one
+  reference and must either store it (transfer) or release it.
+* `gen_borrow` returns a value the caller may use until the end of the current
+  statement; it registers owned temporaries for release.
+* Parameters are borrowed; locals own their values and are released when their
+  scope ends (on every exit path: fallthrough, give, stop, skip, errors).
+"""
+from __future__ import annotations
+
+import os
+import struct
+from contextlib import contextmanager
+
+from . import syntax as A
+from .layout import Layout
+from .symbols import FnInst, Var
+from .typesys import (
+    BOOL, CHAR, CSTR, F32, FLOAT, I8, I16, I32, INT, NEVER, STR, U8, U16, U32, U64, VOID,
+    ArrayT, ChannelT, FuncT, FutureT, GenT, ListT, MapT, NominalT, OptT, Prim, PtrT, RangeT, SetT, StrT,
+    TupleT, UnionT, ViewT, is_enum, is_object, is_shape, resolve, zonk,
+)
+
+
+class CodegenError(Exception):
+    pass
+
+
+def llstr(s: str) -> str:
+    out = []
+    for b in s.encode("utf-8"):
+        if 32 <= b < 127 and b not in (34, 92):
+            out.append(chr(b))
+        else:
+            out.append(f"\\{b:02X}")
+    return "".join(out)
+
+
+def qname(s: str) -> str:
+    return '"' + s.replace("\\", "\\5C").replace('"', "\\22") + '"'
+
+
+class Scope:
+    def __init__(self):
+        self.items = []  # ('var', Var) | ('defer', Stmt)
+
+
+class LoopCtx:
+    def __init__(self, brk, cont, depth, tdepth):
+        self.brk, self.cont, self.depth, self.tdepth = brk, cont, depth, tdepth
+
+
+class FnState:
+    def __init__(self, fi, ret_lt):
+        self.fi = fi
+        self.ret_lt = ret_lt
+        self.lines = []
+        self.allocas = []
+        self.n = 0
+        self.term = False
+        self.scopes: list[Scope] = []
+        self.temps: list[list] = [[]]
+        self.loops: list[LoopCtx] = []
+        self.attempts = []
+        self.slots = {}
+        self.env = None
+        self.no_err_checks = 0
+        self.tmp_slots = {}
+
+
+class CodeGen:
+    def __init__(self, checker, opts):
+        self.checker = checker
+        self.opts = opts
+        self.debug = opts.get("debug", True)
+        self.layout = Layout(self)
+        self.lt = self.layout.lt
+        self.out_funcs = []
+        self.globals = []
+        self.strings = {}
+        self.cstrings = {}
+        self.decls = {}
+        self.helpers = {}
+        self.fn_names = {}
+        self.global_names = {}
+        self.f: FnState | None = None
+        self.vtables = {}
+        self.itables = {}
+        self.wrappers = {}
+        self.emitted = set()
+        self.label_n = 0
+        self.slots_cache = {}
+
+    # ================================================================ emission helpers
+    def emit(self, s):
+        f = self.f
+        if f.term:
+            f.lines.append(f"dead{self.new_id()}:")
+            f.term = False
+        f.lines.append("  " + s)
+
+    def new_id(self):
+        self.label_n += 1
+        return self.label_n
+
+    def tmp(self):
+        self.f.n += 1
+        return f"%t{self.f.n}"
+
+    def label(self, prefix="L"):
+        return f"{prefix}{self.new_id()}"
+
+    def block(self, lbl):
+        f = self.f
+        if not f.term:
+            f.lines.append(f"  br label %{lbl}")
+        f.lines.append(f"{lbl}:")
+        f.term = False
+
+    def br(self, lbl):
+        if not self.f.term:
+            self.f.lines.append(f"  br label %{lbl}")
+            self.f.term = True
+
+    def cbr(self, c, a, b):
+        self.emit(f"br i1 {c}, label %{a}, label %{b}")
+        self.f.term = True
+
+    def ret(self, s):
+        self.emit(s)
+        self.f.term = True
+
+    def alloca(self, lt, zero=False):
+        self.f.n += 1
+        name = f"%a{self.f.n}"
+        self.f.allocas.append(f"  {name} = alloca {lt}, align 16" if "x i64" in lt or "{" in lt else
+                              f"  {name} = alloca {lt}")
+        if zero:
+            self.f.allocas.append(f"  store {lt} zeroinitializer, ptr {name}")
+        return name
+
+    def decl(self, name, ret, params, extra=""):
+        if name not in self.decls:
+            self.decls[name] = f"declare {ret} @{name}({params}){extra}"
+
+    def call(self, ret, name, args, at=None):
+        """Call a function by name (runtime or generated). args: list of (lt, val)."""
+        a = ", ".join(f"{t} {v}" for t, v in args)
+        callee = name if name.startswith("@") or name.startswith("%") else "@" + name
+        if ret == "void":
+            self.emit(f"call void {callee}({a})")
+            return None
+        t = self.tmp()
+        self.emit(f"{t} = call {ret} {callee}({a})")
+        return t
+
+    def rt(self, name, ret, params, args):
+        """Call a runtime function, declaring it on first use."""
+        self.decl(name, ret, ", ".join(params))
+        return self.call(ret, name, list(zip(params, args)))
+
+    def loc(self, span):
+        if span is None:
+            return "null"
+        try:
+            path = os.path.relpath(span.file.path)
+        except ValueError:
+            path = span.file.path
+        return self.cstr(f"{path}:{span.line}:{span.col}")
+
+    def cstr(self, s):
+        g = self.cstrings.get(s)
+        if g is None:
+            g = f"@.c{len(self.cstrings)}"
+            data = s.encode("utf-8")
+            self.globals.append(f'{g} = private unnamed_addr constant [{len(data) + 1} x i8] c"{llstr(s)}\\00"')
+            self.cstrings[s] = g
+        return g
+
+    def const_str(self, s):
+        g = self.strings.get(s)
+        if g is None:
+            g = f"@.s{len(self.strings)}"
+            n = len(s.encode("utf-8"))
+            self.globals.append(
+                f'{g} = private unnamed_addr constant {{ i64, ptr, i64, [{n + 1} x i8] }} '
+                f'{{ i64 -1, ptr null, i64 {n}, [{n + 1} x i8] c"{llstr(s)}\\00" }}, align 8')
+            self.strings[s] = g
+        return g
+
+    def zero(self, t):
+        lt = self.lt(t)
+        if lt == "ptr":
+            return "null"
+        if lt in ("i1",):
+            return "false"
+        if lt.startswith("i"):
+            return "0"
+        if lt in ("float", "double"):
+            return "0.0"
+        return "zeroinitializer"
+
+    def fconst(self, v, t):
+        r = resolve(t)
+        if r.bits == 32:
+            v = struct.unpack("f", struct.pack("f", v))[0]
+        return "0x%016X" % struct.unpack("<Q", struct.pack("<d", float(v)))[0]
+
+    def iconst(self, v, t):
+        r = resolve(t)
+        bits = r.bits if isinstance(r, Prim) else 64
+        if r is BOOL:
+            return "true" if v else "false"
+        v &= (1 << bits) - 1
+        if v >= 1 << (bits - 1):
+            v -= 1 << bits
+        return str(v)
+
+    # ================================================================ types & sizes
+    def ty(self, e):
+        return zonk(e.ty)
+
+    def sizeof(self, lt):
+        p = self.tmp()
+        self.emit(f"{p} = getelementptr {lt}, ptr null, i32 1")
+        s = self.tmp()
+        self.emit(f"{s} = ptrtoint ptr {p} to i64")
+        return s
+
+    def needs_drop(self, t):
+        return resolve(t).needs_drop()
+
+    def is_managed_ptr(self, t):
+        t = resolve(t)
+        return t.managed and self.lt(t) == "ptr"
+
+    # ================================================================ RC helpers
+    def retain(self, t, v):
+        t = resolve(t)
+        if not self.needs_drop(t):
+            return
+        if self.is_managed_ptr(t):
+            self.rt("mica_retain", "void", ["ptr"], [v])
+            return
+        p = self.spill(t, v)
+        self.call("void", self.helper_retain(t), [("ptr", p)])
+
+    def release(self, t, v):
+        t = resolve(t)
+        if not self.needs_drop(t):
+            return
+        if self.is_managed_ptr(t):
+            self.rt("mica_release", "void", ["ptr"], [v])
+            return
+        p = self.spill(t, v)
+        self.call("void", self.helper_drop(t), [("ptr", p)])
+
+    def drop_at(self, t, p):
+        """Release the value stored at address p."""
+        t = resolve(t)
+        if not self.needs_drop(t):
+            return
+        if self.is_managed_ptr(t):
+            v = self.load("ptr", p)
+            self.rt("mica_release", "void", ["ptr"], [v])
+            return
+        self.call("void", self.helper_drop(t), [("ptr", p)])
+
+    def spill(self, t, v):
+        lt = self.lt(t)
+        p = self.alloca(lt)
+        self.emit(f"store {lt} {v}, ptr {p}")
+        return p
+
+    def load(self, lt, p):
+        t = self.tmp()
+        self.emit(f"{t} = load {lt}, ptr {p}")
+        return t
+
+    def store(self, lt, v, p):
+        self.emit(f"store {lt} {v}, ptr {p}")
+
+    def gep(self, lt, p, *idx):
+        t = self.tmp()
+        ids = ", ".join(f"i32 {i}" if isinstance(i, int) else i for i in idx)
+        self.emit(f"{t} = getelementptr inbounds {lt}, ptr {p}, {ids}")
+        return t
+
+    def extract(self, lt, v, i):
+        t = self.tmp()
+        self.emit(f"{t} = extractvalue {lt} {v}, {i}")
+        return t
+
+    def insert(self, lt, agg, elt_lt, v, i):
+        t = self.tmp()
+        self.emit(f"{t} = insertvalue {lt} {agg}, {elt_lt} {v}, {i}")
+        return t
+
+    def add_temp(self, t, v):
+        if self.needs_drop(t) and v is not None:
+            self.f.temps[-1].append((t, v))
+
+    def flush_temps(self):
+        for t, v in reversed(self.f.temps[-1]):
+            self.release(t, v)
+        self.f.temps[-1] = []
+
+    def release_temps_from(self, depth):
+        for lst in reversed(self.f.temps[depth:]):
+            for t, v in reversed(lst):
+                self.release(t, v)
+
+    @contextmanager
+    def temp_level(self):
+        self.f.temps.append([])
+        try:
+            yield
+        finally:
+            lst = self.f.temps.pop()
+            if not self.f.term:
+                for t, v in reversed(lst):
+                    self.release(t, v)
+
+    def drop_fn_ref(self, t):
+        t = resolve(t)
+        if not self.needs_drop(t):
+            return "null"
+        if self.is_managed_ptr(t):
+            self.decl("mica_drop_ptr_elem", "void", "ptr")
+            return "@mica_drop_ptr_elem"
+        return self.helper_drop(t)
+
+    def retain_fn_ref(self, t):
+        t = resolve(t)
+        if not self.needs_drop(t):
+            return "null"
+        if self.is_managed_ptr(t):
+            self.decl("mica_retain_ptr_elem", "void", "ptr")
+            return "@mica_retain_ptr_elem"
+        return self.helper_retain(t)
+
+    # ================================================================ helper functions
+    @contextmanager
+    def new_fn(self, fi=None, ret_lt="void"):
+        saved = self.f
+        self.f = FnState(fi, ret_lt)
+        try:
+            yield self.f
+        finally:
+            self.f = saved
+
+    def finish_helper(self, header):
+        f = self.f
+        body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
+        self.out_funcs.append("\n".join(body))
+
+    def helper_drop(self, t):
+        t = zonk(t)
+        key = ("drop", t.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"drop.{t}\""
+        self.helpers[key] = name
+        with self.new_fn():
+            self.walk_fields(t, "%p", lambda ft, fp: self.drop_at(ft, fp))
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %p)")
+        return name
+
+    def helper_retain(self, t):
+        t = zonk(t)
+        key = ("retain", t.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"retain.{t}\""
+        self.helpers[key] = name
+        with self.new_fn():
+            def rp(ft, fp):
+                ft = resolve(ft)
+                if not self.needs_drop(ft):
+                    return
+                if self.is_managed_ptr(ft):
+                    self.rt("mica_retain", "void", ["ptr"], [self.load("ptr", fp)])
+                else:
+                    self.call("void", self.helper_retain(ft), [("ptr", fp)])
+            self.walk_fields(t, "%p", rp)
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %p)")
+        return name
+
+    def walk_fields(self, t, p, fn):
+        """Call fn(field_type, field_ptr) for every directly contained field that needs drop."""
+        t = resolve(t)
+        lt = self.lt(t)
+        if isinstance(t, FuncT):
+            fp = self.gep(lt, p, 0, 1)
+            fn(STR, fp)  # env pointer is a managed block
+            return
+        if isinstance(t, ViewT):
+            fn(STR, self.gep(lt, p, 0, 2))
+            return
+        if isinstance(t, NominalT) and t.info.kind == "trait":
+            fn(STR, self.gep(lt, p, 0, 0))
+            return
+        if isinstance(t, TupleT):
+            for i, e in enumerate(t.elems):
+                if self.needs_drop(e):
+                    fn(e, self.gep(lt, p, 0, i))
+            return
+        if isinstance(t, NominalT) and t.info.kind == "shape":
+            self.checker.ensure_fields(t)
+            for i, f in enumerate(t.fields):
+                if self.needs_drop(f[1]):
+                    fn(f[1], self.gep(lt, p, 0, i))
+            return
+        if isinstance(t, OptT):
+            flag = self.load("i1", self.gep(lt, p, 0, 0))
+            yes, no = self.label("some"), self.label("none")
+            self.cbr(flag, yes, no)
+            self.block(yes)
+            fn(t.inner, self.gep(lt, p, 0, 1))
+            self.br(no)
+            self.block(no)
+            return
+        if isinstance(t, ArrayT):
+            if not self.needs_drop(t.elem):
+                return
+            idx = self.alloca("i64", zero=True)
+            head, body, done = self.label("ah"), self.label("ab"), self.label("ad")
+            self.br(head)
+            self.block(head)
+            i = self.load("i64", idx)
+            c = self.tmp()
+            self.emit(f"{c} = icmp ult i64 {i}, {t.n}")
+            self.cbr(c, body, done)
+            self.block(body)
+            ep = self.gep(lt, p, 0, f"i64 {i}")
+            fn(t.elem, ep)
+            n2 = self.tmp()
+            self.emit(f"{n2} = add i64 {i}, 1")
+            self.store("i64", n2, idx)
+            self.br(head)
+            self.block(done)
+            return
+        if isinstance(t, NominalT) and t.info.kind == "enum" or isinstance(t, UnionT):
+            variants = t.info.variant_fields if isinstance(t, NominalT) else [[("v", o)] for o in t.options]
+            tag = self.load("i32", self.gep(lt, p, 0, 0))
+            done = self.label("ed")
+            cases = []
+            for i, fields in enumerate(variants):
+                if fields and any(self.needs_drop(ft) for _, ft in fields):
+                    cases.append((i, fields, self.label("ev")))
+            if not cases:
+                return
+            sw = " ".join(f"i32 {i}, label %{l}" for i, _, l in cases)
+            self.emit(f"switch i32 {tag}, label %{done} [ {sw} ]")
+            self.f.term = True
+            for i, fields, l in cases:
+                self.block(l)
+                pl = self.gep(lt, p, 0, 1)
+                vs = self.layout.variant_struct(fields)
+                for j, (_, ft) in enumerate(fields):
+                    if self.needs_drop(ft):
+                        fn(ft, self.gep(vs, pl, 0, j))
+                self.br(done)
+            self.block(done)
+            return
+
+    # ================================================================ names
+    def fn_name(self, fi: FnInst):
+        n = self.fn_names.get(fi.id)
+        if n is None:
+            if fi.foreign:
+                n = "@" + fi.cname
+            elif fi.exported:
+                n = "@" + (self.export_name(fi))
+            else:
+                n = "@" + qname(f"{fi.name}#{fi.id}")
+            self.fn_names[fi.id] = n
+        return n
+
+    def export_name(self, fi):
+        for a in fi.decl.attrs:
+            if a.name == "export" and a.args and isinstance(a.args[0], A.StrLit):
+                return a.args[0].value
+        return fi.decl.name
+
+    def global_name(self, v: Var):
+        n = self.global_names.get(v.id)
+        if n is None:
+            n = "@" + qname(f"g.{v.module.name}.{v.name}#{v.id}")
+            self.global_names[v.id] = n
+            lt = self.lt(v.ty)
+            self.globals.append(f"{n} = internal global {lt} {self.zero(v.ty)}")
+        return n
+
+    def fn_sig(self, fi: FnInst):
+        ps = []
+        if fi.owner is not None and not fi.static and fi.me_var is not None or \
+                (fi.owner is not None and not fi.static and not fi.is_lambda and fi.decl is not None and fi.decl.body is not None):
+            ps.append(("ptr", "%me"))
+        if fi.is_lambda:
+            ps.append(("ptr", "%env"))
+        for i, p in enumerate(fi.params):
+            lt = "ptr" if p.is_ref else self.lt(p.ty)
+            ps.append((lt, f"%p{i}"))
+        return self.lt(fi.ret) if resolve(fi.ret) not in (NEVER,) else "void", ps
+
+    def has_me(self, fi):
+        return fi.owner is not None and not fi.static and not fi.is_lambda
+
+    # ================================================================ program
+    def generate(self) -> str:
+        ch = self.checker
+        self.decl_tls()
+        # error helpers used by the runtime
+        self.gen_error_glue()
+        i = 0
+        while i < len(ch.all_fns):
+            fi = ch.all_fns[i]
+            i += 1
+            if fi.id in self.emitted:
+                continue
+            if fi.foreign or fi.kind == "new" or fi.body is None:
+                continue
+            if fi.decl is not None and fi.decl.body is None:
+                continue
+            self.emitted.add(fi.id)
+            self.gen_function(fi)
+        self.gen_main()
+        # vtables may request more instances; loop until stable
+        while i < len(ch.all_fns):
+            fi = ch.all_fns[i]
+            i += 1
+            if fi.id in self.emitted or fi.foreign or fi.kind == "new" or fi.body is None:
+                continue
+            if fi.decl is not None and fi.decl.body is None:
+                continue
+            self.emitted.add(fi.id)
+            self.gen_function(fi)
+        self.gen_vtables()
+        self.gen_itables()
+        ch.compute_may_fail()
+        target = self.opts.get("triple")
+        head = ["; Mica generated module", f'source_filename = "{self.opts.get("source", "main.mica")}"']
+        if target:
+            head.append(f'target triple = "{target}"')
+        parts = head + self.layout.defs + [""] + self.globals + [""] + list(self.decls.values()) + [""] + \
+            self.out_funcs + ['attributes #0 = { nounwind "frame-pointer"="all" }']
+        return "\n".join(parts) + "\n"
+
+    def decl_tls(self):
+        self.globals.append("@mica_err = external thread_local global ptr")
+
+    def gen_error_glue(self):
+        ch = self.checker
+        et = ch.error_type
+        if et is None:
+            return
+        ch.ensure_fields(et)
+        # ptr mica_make_error(ptr msg)
+        with self.new_fn(None, "ptr"):
+            obj = self.new_object(et, {0: "%msg_retained"}, pre=lambda: self.rt("mica_retain", "void", ["ptr"], ["%msg"]))
+            self.ret(f"ret ptr {obj}")
+            body = self.f.lines
+            self.f.lines = [l.replace("%msg_retained", "%msg") for l in body]
+            self.finish_helper("define ptr @mica_make_error(ptr %msg)")
+        with self.new_fn(None, "ptr"):
+            st = self.layout.object_struct(et)
+            idx = et.field_index("message")
+            p = self.gep(st, "%e", 0, 3 + idx)
+            v = self.load("ptr", p)
+            self.ret(f"ret ptr {v}")
+            self.finish_helper("define ptr @mica_error_text(ptr %e)")
+
+    def gen_main(self):
+        ch = self.checker
+        with self.new_fn(ch.main_fn, "i32"):
+            f = self.f
+            f.fi = ch.main_fn
+            self.rt("mica_init", "void", ["i32", "ptr"], ["%argc", "%argv"])
+            for ifn in ch.init_fns:
+                self.call("void", self.init_name(ifn), [])
+                self.err_check(force=True)
+            self.call("void", self.init_name(ch.main_fn), [])
+            self.err_check(force=True)
+            self.ret("ret i32 0")
+            self.finish_helper("define i32 @main(i32 %argc, ptr %argv)")
+
+    def init_name(self, fi):
+        return "@" + qname(f"top.{fi.module.name}")
+
+    # ================================================================ functions
+    def gen_function(self, fi: FnInst):
+        if fi.is_generator:
+            self.checker.error("generators (`yield`) are not supported by the native backend yet",
+                               fi.decl.name_span if fi.decl else None,
+                               help="use a list, an iterator object with `next()`, or a channel")
+            return
+        is_top = fi.kind in ("main", "init")
+        if is_top:
+            name = self.init_name(fi)
+            ret_lt, ps = "void", []
+        else:
+            name = self.fn_name(fi)
+            ret_lt, ps = self.fn_sig(fi)
+        with self.new_fn(fi, ret_lt):
+            f = self.f
+            f.scopes.append(Scope())
+            # parameters
+            pi = 0
+            if self.has_me(fi):
+                me = fi.me_var
+                if me is not None:
+                    if is_shape(fi.owner):
+                        f.slots[me.id] = ("ref", self.spill_ptr("%me"))
+                    else:
+                        f.slots[me.id] = ("direct", self.spill_ptr("%me"))
+                    if me.captured:
+                        self.box_param(me, "%me" if not is_shape(fi.owner) else None)
+            if fi.is_lambda:
+                f.env = "%env"
+                for k, v in enumerate(fi.captures):
+                    f.slots[v.id] = ("env", k)
+            for i, p in enumerate(fi.params):
+                if p.is_ref:
+                    f.slots[p.id] = ("ref", self.spill_ptr(f"%p{i}"))
+                else:
+                    lt = self.lt(p.ty)
+                    a = self.alloca(lt)
+                    self.store(lt, f"%p{i}", a)
+                    f.slots[p.id] = ("direct", a)
+                    if p.captured:
+                        self.box_param(p)
+            # locals
+            for v in fi.locals:
+                if v.id in f.slots:
+                    continue
+                if v.captured:
+                    f.slots[v.id] = ("box", self.alloca("ptr", zero=True))
+                else:
+                    lt = self.lt(v.ty)
+                    f.slots[v.id] = ("direct", self.alloca(lt, zero=self.needs_drop(v.ty)))
+            self.gen_stmts(fi.body)
+            if not f.term:
+                self.cleanup_scopes(0)
+                if ret_lt == "void":
+                    self.ret("ret void")
+                else:
+                    self.ret(f"ret {ret_lt} {self.zero(fi.ret)}")
+            link = "" if (self.debug or fi.exported) else "internal "
+            if is_top:
+                link = "internal " if not self.debug else ""
+            params = ", ".join(f"{t} {n}" for t, n in ps)
+            inl = ""
+            if fi.inline is True:
+                inl = " alwaysinline"
+            elif fi.inline is False:
+                inl = " noinline"
+            header = f"define {link}{ret_lt} {name}({params}) #0{inl}"
+            body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
+            self.out_funcs.append("\n".join(body))
+
+    def spill_ptr(self, v):
+        a = self.alloca("ptr")
+        self.store("ptr", v, a)
+        return a
+
+    def box_type(self, t):
+        return "{ i64, ptr, " + self.lt(t) + " }"
+
+    def new_box(self, t, val, owned=True):
+        bt = self.box_type(t)
+        size = self.sizeof(bt)
+        drop = self.box_drop_fn(t)
+        b = self.rt("mica_alloc", "ptr", ["i64", "ptr"], [size, drop])
+        if not owned:
+            self.retain(t, val)
+        vp = self.gep(bt, b, 0, 2)
+        self.store(self.lt(t), val, vp)
+        return b
+
+    def box_drop_fn(self, t):
+        t = zonk(t)
+        if not self.needs_drop(t):
+            return "null"
+        key = ("boxdrop", t.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"boxdrop.{t}\""
+        self.helpers[key] = name
+        with self.new_fn():
+            vp = self.gep(self.box_type(t), "%p", 0, 2)
+            self.drop_at(t, vp)
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %p)")
+        return name
+
+    def box_param(self, v, raw=None):
+        """Move a captured parameter into a heap box (params are borrowed, so retain)."""
+        f = self.f
+        mode, slot = f.slots[v.id]
+        val = self.load("ptr" if mode == "ref" else self.lt(v.ty), slot) if raw is None else raw
+        if mode == "ref":
+            val = self.load(self.lt(v.ty), val)
+        b = self.new_box(v.ty, val, owned=False)
+        bs = self.alloca("ptr")
+        self.store("ptr", b, bs)
+        f.slots[v.id] = ("box", bs)
+        f.scopes[0].items.append(("var", v))
+
+    # ================================================================ variables
+    def var_addr(self, v: Var):
+        if v.kind == "narrow":
+            raise CodegenError("internal: address of narrowed variable")
+        if v.kind == "global":
+            return self.global_name(v)
+        slot = self.f.slots.get(v.id)
+        if slot is None:
+            raise CodegenError(f"internal: no storage for variable `{v.name}` in {self.f.fi}")
+        mode, p = slot
+        if mode == "direct":
+            return p
+        if mode == "ref":
+            return self.load("ptr", p)
+        if mode == "box":
+            b = self.load("ptr", p)
+            return self.gep(self.box_type(v.ty), b, 0, 2)
+        if mode == "env":
+            k = p
+            env_t = self.env_type(len(self.f.fi.captures))
+            bp = self.gep(env_t, self.f.env, 0, 2 + k)
+            b = self.load("ptr", bp)
+            return self.gep(self.box_type(v.ty), b, 0, 2)
+        raise CodegenError("internal: bad slot")
+
+    def env_type(self, n):
+        return "{ i64, ptr" + ", ptr" * n + " }"
+
+    def load_var(self, v: Var):
+        """Borrowed read of a variable."""
+        if v.kind == "narrow":
+            base = self.load_var(v.base)
+            return self.narrow_value(base, v.base.ty, v.ty, v.narrow)
+        return self.load(self.lt(v.ty), self.var_addr(v))
+
+    def narrow_value(self, base, from_t, to_t, kind):
+        ft = resolve(from_t)
+        if isinstance(ft, OptT):
+            inner = self.extract(self.lt(ft), base, 1)
+            it = resolve(ft.inner)
+            if resolve(to_t) == it:
+                return inner
+            return self.narrow_value(inner, it, to_t, kind)
+        if isinstance(ft, NominalT) and ft.info.kind == "trait":
+            return self.extract(self.lt(ft), base, 0)
+        if isinstance(ft, UnionT):
+            p = self.spill(ft, base)
+            pl = self.gep(self.lt(ft), p, 0, 1)
+            return self.load(self.lt(to_t), pl)
+        return base
+
+    def declare_var(self, v: Var, val):
+        """Initialise a freshly declared variable with an owned value."""
+        f = self.f
+        if v.kind == "global":
+            g = self.global_name(v)
+            lt = self.lt(v.ty)
+            if self.needs_drop(v.ty):
+                old = self.load(lt, g)
+                self.store(lt, val, g)
+                self.release(v.ty, old)
+            else:
+                self.store(lt, val, g)
+            return
+        mode, slot = f.slots[v.id]
+        if mode == "box":
+            b = self.new_box(v.ty, val, owned=True)
+            self.store("ptr", b, slot)
+        else:
+            self.store(self.lt(v.ty), val, slot)
+        if mode == "box" or self.needs_drop(v.ty):
+            f.scopes[-1].items.append(("var", v))
+
+    def assign_var(self, v: Var, val):
+        """Store an owned value into an existing variable, releasing the old one."""
+        if v.kind == "narrow":
+            root = v.root()
+            val = self.rewrap(val, v.ty, root.ty)
+            v = root
+        p = self.var_addr(v)
+        lt = self.lt(v.ty)
+        if self.needs_drop(v.ty):
+            old = self.load(lt, p)
+            self.store(lt, val, p)
+            self.release(v.ty, old)
+        else:
+            self.store(lt, val, p)
+
+    def rewrap(self, val, inner_t, outer_t):
+        ot = resolve(outer_t)
+        if isinstance(ot, OptT):
+            lt = self.lt(ot)
+            if resolve(ot.inner) != resolve(inner_t):
+                val = self.rewrap(val, inner_t, ot.inner)
+            a = self.insert(lt, "undef", "i1", "true", 0)
+            return self.insert(lt, a, self.lt(ot.inner), val, 1)
+        if isinstance(ot, NominalT) and ot.info.kind == "trait":
+            return self.to_trait(val, resolve(inner_t), ot)
+        return val
+
+    # ================================================================ scopes & cleanup
+    def push_scope(self):
+        self.f.scopes.append(Scope())
+
+    def pop_scope(self):
+        sc = self.f.scopes.pop()
+        if not self.f.term:
+            self.cleanup_scope(sc)
+
+    def cleanup_scope(self, sc, preserve_error=False):
+        has_defer = any(k == "defer" for k, _ in sc.items)
+        saved = None
+        if has_defer and preserve_error:
+            saved = self.rt("mica_take_error", "ptr", [], [])
+        for kind, x in reversed(sc.items):
+            if self.f.term:
+                break
+            if kind == "var":
+                v = x
+                mode, slot = self.f.slots[v.id]
+                if mode == "box":
+                    b = self.load("ptr", slot)
+                    self.rt("mica_release", "void", ["ptr"], [b])
+                    self.store("ptr", "null", slot)
+                else:
+                    self.drop_at(v.ty, slot)
+                    if self.needs_drop(v.ty):
+                        self.store(self.lt(v.ty), "zeroinitializer" if self.lt(v.ty) not in ("ptr",) else "null", slot)
+            else:
+                self.gen_defer_body(x)
+        if saved is not None and not self.f.term:
+            self.rt("mica_set_error_obj", "void", ["ptr"], [saved])
+
+    def gen_defer_body(self, stmt):
+        f = self.f
+        f.no_err_checks += 1
+        f.temps.append([])
+        saved_scopes = f.scopes
+        saved_loops = f.loops
+        f.scopes = saved_scopes + [Scope()]
+        try:
+            if isinstance(stmt, A.Block):
+                self.gen_stmts(stmt.body)
+            else:
+                self.gen_stmt(stmt)
+            sc = f.scopes.pop()
+            if not f.term:
+                self.cleanup_scope(sc)
+        finally:
+            lst = f.temps.pop()
+            for t, v in reversed(lst):
+                if not f.term:
+                    self.release(t, v)
+            f.scopes = saved_scopes
+            f.loops = saved_loops
+            f.no_err_checks -= 1
+        if not f.term:
+            self.rt("mica_discard_error", "void", [], [])
+
+    def cleanup_scopes(self, down_to, preserve_error=False):
+        """Run cleanups for scopes[down_to:] without popping them (used on jumps)."""
+        for sc in reversed(self.f.scopes[down_to:]):
+            self.cleanup_scope(sc, preserve_error)
+
+    # ================================================================ errors
+    def err_check(self, force=False):
+        f = self.f
+        if f.no_err_checks and not force:
+            return
+        e = self.load("ptr", "@mica_err")
+        c = self.tmp()
+        self.emit(f"{c} = icmp ne ptr {e}, null")
+        bad, ok = self.label("err"), self.label("ok")
+        self.emit(f"br i1 {c}, label %{bad}, label %{ok}, !prof !{self.weights()}")
+        f.term = True
+        self.block(bad)
+        self.error_exit()
+        self.block(ok)
+
+    def weights(self):
+        if not hasattr(self, "_w"):
+            self._w = True
+            self.globals.append('!99 = !{!"branch_weights", i32 1, i32 2000}')
+        return 99
+
+    def error_exit(self):
+        f = self.f
+        if f.attempts:
+            depth, tdepth, lbl = f.attempts[-1]
+            self.release_temps_from(tdepth)
+            self.cleanup_scopes(depth, preserve_error=True)
+            self.br(lbl)
+            return
+        self.release_temps_from(0)
+        self.cleanup_scopes(0, preserve_error=True)
+        if f.fi is not None and f.fi.kind in ("main", "init") or f.fi is None:
+            if f.ret_lt == "i32":
+                e = self.load("ptr", "@mica_err")
+                self.rt("mica_uncaught", "void", ["ptr"], [e])
+                self.emit("unreachable")
+                f.term = True
+                return
+            self.ret("ret void")
+            return
+        if f.ret_lt == "void":
+            self.ret("ret void")
+        else:
+            self.ret(f"ret {f.ret_lt} {self.zero(f.fi.ret)}")
+
+    def may_fail(self, fi):
+        return fi.may_fail or fi.fails_directly or fi.calls_unknown or \
+            (fi.foreign and any(a.name == "fails" for a in fi.decl.attrs))
+
+    # ================================================================ statements
+    def gen_stmts(self, stmts):
+        for s in stmts:
+            if self.f.term:
+                break
+            self.gen_stmt(s)
+
+    def gen_stmt(self, s):
+        m = getattr(self, "s_" + type(s).__name__, None)
+        if m is None:
+            raise CodegenError(f"internal: no codegen for {type(s).__name__}")
+        m(s)
+        if not self.f.term:
+            self.flush_temps()
+
+    def gen_block(self, stmts):
+        self.push_scope()
+        with self.temp_level():
+            self.gen_stmts(stmts)
+        self.pop_scope()
+
+    def s_ExprStmt(self, s):
+        v = self.gen_expr(s.expr)
+        t = self.ty(s.expr)
+        if v is not None and t not in (VOID, NEVER):
+            self.release(t, v)
+        if t is NEVER and not self.f.term:
+            self.emit("unreachable")
+            self.f.term = True
+
+    def s_Show(self, s):
+        if len(s.args) == 1 and isinstance(s.args[0], A.StrLit):
+            v = s.args[0].value
+            n = len(v.encode("utf-8"))
+            self.rt("mica_print_cstr", "void", ["ptr", "i64"], [self.cstr(v), str(n)])
+            return
+        sb = self.alloca("{ ptr, i64, i64 }")
+        self.rt("mica_sb_init", "void", ["ptr"], [sb])
+        for i, a in enumerate(s.args):
+            if i:
+                self.rt("mica_sb_cstr", "void", ["ptr", "ptr", "i64"], [sb, self.cstr(" "), "1"])
+            self.append_expr(sb, a)
+        self.rt("mica_sb_println", "void", ["ptr"], [sb])
+
+    def append_expr(self, sb, e, quoted=False):
+        if isinstance(e, A.StrLit) and not quoted:
+            n = len(e.value.encode("utf-8"))
+            if n:
+                self.rt("mica_sb_cstr", "void", ["ptr", "ptr", "i64"], [sb, self.cstr(e.value), str(n)])
+            return
+        v = self.gen_borrow(e)
+        self.append_value(sb, self.ty(e), v, quoted)
+
+    def s_Ask(self, s):
+        prompt = "null"
+        if s.prompt is not None:
+            pt = self.ty(s.prompt)
+            if pt is STR:
+                prompt = self.gen_borrow(s.prompt)
+            else:
+                prompt = self.to_str(s.prompt)
+                self.add_temp(STR, prompt)
+        tt = self.ty(s.target)
+        if s.kind == "str":
+            v = self.rt("mica_read_line", "ptr", ["ptr"], [prompt])
+        elif s.kind == "int":
+            v = self.rt("mica_ask_int", "i64", ["ptr"], [prompt])
+            v = self.num_convert(v, INT, tt)
+        else:
+            v = self.rt("mica_ask_float", "double", ["ptr"], [prompt])
+            v = self.num_convert(v, FLOAT, tt)
+        self.store_lvalue(s.target, v)
+
+    def s_Assign(self, s):
+        if s.op is not None:
+            return self.gen_compound(s)
+        t = s.target
+        if getattr(s, "declares", False):
+            v = s.var
+            if s.value is None:
+                val = self.zero(v.ty)
+            else:
+                val = self.gen_expr(s.value)
+            self.declare_var(v, val)
+            return
+        val = self.gen_expr(s.value)
+        self.store_lvalue(t, val)
+
+    def store_lvalue(self, t, val):
+        """Store an owned value into an assignable expression."""
+        ty = self.ty(t)
+        if isinstance(t, A.Name):
+            r = t.ref
+            if r[0] == "var":
+                self.assign_var(r[1], val)
+                return
+            if r[0] == "field":
+                p = self.field_addr_me(r[1], r[2], r[3])
+                self.store_at(ty, val, p)
+                return
+        if isinstance(t, A.Index) and getattr(t, "ikind", None) == "map":
+            m = self.gen_borrow(t.obj)
+            mt = resolve(self.ty(t.obj))
+            k = self.gen_expr(t.index)
+            kp = self.spill(mt.k, k)
+            ins = self.alloca("i1")
+            slot = self.rt("mica_map_slot", "ptr", ["ptr", "ptr", "ptr"], [m, kp, ins])
+            inserted = self.load("i1", ins)
+            yes, no, done = self.label("ins"), self.label("upd"), self.label("mset")
+            self.cbr(inserted, yes, no)
+            self.block(no)
+            self.release(mt.k, k)
+            self.drop_at(mt.v, slot)
+            self.br(yes)
+            self.block(yes)
+            self.store(self.lt(mt.v), val, slot)
+            return
+        if isinstance(t, A.Index) and getattr(t, "ikind", None) == "op_set":
+            recv = self.method_recv(t.obj, resolve(self.ty(t.obj)))
+            idx = self.gen_borrow(t.index)
+            fi = t.set_fn
+            args = [("ptr", recv), (self.lt(fi.params[0].ty), idx), (self.lt(fi.params[1].ty), val)]
+            self.call("void", self.fn_name(fi), args)
+            self.add_temp(fi.params[1].ty, val)
+            if self.may_fail(fi):
+                self.err_check()
+            return
+        p = self.gen_addr(t)
+        self.store_at(ty, val, p)
+
+    def store_at(self, ty, val, p):
+        lt = self.lt(ty)
+        if self.needs_drop(ty):
+            old = self.load(lt, p)
+            self.store(lt, val, p)
+            self.release(ty, old)
+        else:
+            self.store(lt, val, p)
+
+    def gen_compound(self, s):
+        t = s.target
+        b = s.bin
+        ty = self.ty(t)
+        rt = zonk(s.result_ty)
+        if isinstance(t, A.Index) and getattr(t, "ikind", None) == "map":
+            m = self.gen_borrow(t.obj)
+            mt = resolve(self.ty(t.obj))
+            k = self.gen_borrow(t.index)
+            kp = self.spill(mt.k, k)
+            p = self.rt("mica_map_get", "ptr", ["ptr", "ptr"], [m, kp])
+            self.null_panic(p, "mica_panic_key", t.span)
+        elif isinstance(t, A.Index) and getattr(t, "ikind", None) == "op_set":
+            cur = self.gen_expr(t)
+            new = self.binop_values(b, cur, self.gen_borrow(b.right), self.ty(t), self.ty(b.right))
+            self.release(ty, cur)
+            self.store_lvalue(t, new)
+            return
+        else:
+            p = self.gen_addr(t)
+        lt = self.lt(ty)
+        cur = self.load(lt, p)
+        lt_l = zonk(b.left.ty)
+        left = cur
+        if lt_l != ty:
+            left = self.convert_value(cur, ty, lt_l)
+        right = self.gen_borrow(b.right)
+        new = self.binop_values(b, left, right, lt_l, self.ty(b.right))
+        if rt != ty:
+            new = self.convert_value(new, rt, ty, cast=True)
+        if self.needs_drop(ty):
+            self.store(lt, new, p)
+            self.release(ty, cur)
+        else:
+            self.store(lt, new, p)
+
+    def null_panic(self, p, fn, span):
+        c = self.tmp()
+        self.emit(f"{c} = icmp eq ptr {p}, null")
+        bad, ok = self.label("np"), self.label("nok")
+        self.cbr(c, bad, ok)
+        self.block(bad)
+        self.rt(fn, "void", ["ptr"], [self.loc(span)])
+        self.emit("unreachable")
+        self.f.term = True
+        self.block(ok)
+
+    def s_Destructure(self, s):
+        tv = self.gen_expr(s.value)
+        tt = s.tuple_ty
+        lt = self.lt(tt)
+        vals = [self.extract(lt, tv, i) for i in range(len(tt.elems))]
+        for i, (entry, et) in enumerate(zip(s.vars, tt.elems)):
+            if entry is None:
+                self.release(et, vals[i])
+                continue
+            kind, target = entry
+            val = vals[i]
+            tty = self.ty(target)
+            if zonk(et) != tty:
+                val = self.convert_value(val, et, tty)
+            if kind == "decl":
+                self.declare_var(target.ref[1], val)
+            else:
+                self.store_lvalue(target, val)
+
+    def gen_cond(self, e):
+        c = self.gen_expr(e)
+        self.flush_temps()
+        return c
+
+    def s_When(self, s):
+        end = self.label("wend")
+        for cond, body in s.branches:
+            c = self.gen_cond(cond)
+            yes, no = self.label("then"), self.label("else")
+            self.cbr(c, yes, no)
+            self.block(yes)
+            self.gen_block(body)
+            self.br(end)
+            self.block(no)
+        if s.otherwise is not None:
+            self.gen_block(s.otherwise)
+        self.br(end)
+        self.block(end)
+
+    def loop_frame(self, brk, cont):
+        f = self.f
+        f.loops.append(LoopCtx(brk, cont, len(f.scopes), len(f.temps)))
+
+    def s_LoopTimes(self, s):
+        n = self.gen_expr(s.count)
+        self.flush_temps()
+        i = self.alloca("i64")
+        self.store("i64", "0", i)
+        head, body, latch, done = self.label("th"), self.label("tb"), self.label("tl"), self.label("td")
+        self.br(head)
+        self.block(head)
+        iv = self.load("i64", i)
+        c = self.tmp()
+        self.emit(f"{c} = icmp slt i64 {iv}, {n}")
+        self.cbr(c, body, done)
+        self.block(body)
+        self.loop_frame(done, latch)
+        self.gen_block(s.body)
+        self.f.loops.pop()
+        self.br(latch)
+        self.block(latch)
+        iv2 = self.load("i64", i)
+        nx = self.tmp()
+        self.emit(f"{nx} = add i64 {iv2}, 1")
+        self.store("i64", nx, i)
+        self.br(head)
+        self.block(done)
+
+    def s_LoopRange(self, s):
+        ty = zonk(s.elem)
+        lt = self.lt(ty)
+        is_f = isinstance(ty, Prim) and ty.is_float
+        signed = isinstance(ty, Prim) and ty.kind in ("int",)
+        lo = self.gen_expr(s.start)
+        hi = self.gen_expr(s.stop)
+        step = self.gen_expr(s.step) if s.step is not None else ("1.0" if is_f else "1")
+        self.flush_temps()
+        hi_s = self.alloca(lt)
+        self.store(lt, hi, hi_s)
+        st_s = self.alloca(lt)
+        self.store(lt, step, st_s)
+        i = self.alloca(lt)
+        self.store(lt, lo, i)
+        head, body, latch, done = self.label("rh"), self.label("rb"), self.label("rl"), self.label("rd")
+        self.br(head)
+        self.block(head)
+        iv = self.load(lt, i)
+        hv = self.load(lt, hi_s)
+        c = self.tmp()
+        sc = s.step_const
+        excl = s.exclusive
+        if sc is None or (isinstance(sc, (int, float)) and sc > 0):
+            if sc is None and s.step is not None:
+                # runtime direction check
+                sv = self.load(lt, st_s)
+                pos = self.tmp()
+                self.emit(f"{pos} = {'fcmp ogt' if is_f else ('icmp sgt' if signed else 'icmp ugt')} {lt} {sv}, {self.zero(ty)}")
+                up, dn = self.tmp(), self.tmp()
+                if is_f:
+                    self.emit(f"{up} = fcmp {'olt' if excl else 'ole'} {lt} {iv}, {hv}")
+                    self.emit(f"{dn} = fcmp {'ogt' if excl else 'oge'} {lt} {iv}, {hv}")
+                else:
+                    pre = "s" if signed else "u"
+                    self.emit(f"{up} = icmp {pre}{'lt' if excl else 'le'} {lt} {iv}, {hv}")
+                    self.emit(f"{dn} = icmp {pre}{'gt' if excl else 'ge'} {lt} {iv}, {hv}")
+                self.emit(f"{c} = select i1 {pos}, i1 {up}, i1 {dn}")
+            elif is_f:
+                self.emit(f"{c} = fcmp {'olt' if excl else 'ole'} {lt} {iv}, {hv}")
+            else:
+                self.emit(f"{c} = icmp {'s' if signed else 'u'}{'lt' if excl else 'le'} {lt} {iv}, {hv}")
+        else:
+            if is_f:
+                self.emit(f"{c} = fcmp {'ogt' if excl else 'oge'} {lt} {iv}, {hv}")
+            else:
+                self.emit(f"{c} = icmp {'s' if signed else 'u'}{'gt' if excl else 'ge'} {lt} {iv}, {hv}")
+        self.cbr(c, body, done)
+        self.block(body)
+        self.loop_frame(done, latch)
+        self.push_scope()
+        with self.temp_level():
+            self.declare_var(s.vvar, iv)
+            self.gen_stmts(s.body)
+        self.pop_scope()
+        self.f.loops.pop()
+        self.br(latch)
+        self.block(latch)
+        iv2 = self.load(lt, i)
+        sv = self.load(lt, st_s)
+        nx = self.tmp()
+        if is_f:
+            self.emit(f"{nx} = fadd {lt} {iv2}, {sv}")
+            self.store(lt, nx, i)
+            self.br(head)
+        else:
+            # stop instead of overflowing past the end value
+            hv2 = self.load(lt, hi_s)
+            last = self.tmp()
+            self.emit(f"{last} = icmp eq {lt} {iv2}, {hv2}")
+            cont = self.label("rc")
+            self.cbr(last, done, cont)
+            self.block(cont)
+            self.emit(f"{nx} = add {lt} {iv2}, {sv}")
+            self.store(lt, nx, i)
+            self.br(head)
+        self.block(done)
+
+    def s_LoopWhile(self, s):
+        head, body, done = self.label("wh"), self.label("wb"), self.label("wd")
+        self.br(head)
+        self.block(head)
+        if s.cond is not None:
+            c = self.gen_cond(s.cond)
+            if s.until:
+                self.cbr(c, done, body)
+            else:
+                self.cbr(c, body, done)
+        else:
+            self.br(body)
+        self.block(body)
+        self.loop_frame(done, head)
+        self.gen_block(s.body)
+        self.f.loops.pop()
+        self.br(head)
+        self.block(done)
+
+    def s_Each(self, s):
+        if s.parallel:
+            return self.gen_parallel_each(s)
+        it_t = resolve(self.ty(s.iterable))
+        kind = s.kind
+        head, body, latch, done = self.label("eh"), self.label("eb"), self.label("el"), self.label("ed")
+        vars_ = s.vvars
+        two = len(vars_) == 2
+
+        def run_body(values):
+            self.loop_frame(done, latch)
+            self.push_scope()
+            with self.temp_level():
+                for v, val in zip(vars_, values):
+                    self.declare_var(v, val)
+                self.gen_stmts(s.body)
+            self.pop_scope()
+            self.f.loops.pop()
+            self.br(latch)
+
+        if kind == "range":
+            rv = self.gen_borrow(s.iterable)
+            et = zonk(it_t.elem)
+            lt = self.lt(et)
+            lo = self.extract(self.lt(it_t), rv, 0)
+            hi = self.extract(self.lt(it_t), rv, 1)
+            i = self.alloca(lt)
+            self.store(lt, lo, i)
+            self.br(head)
+            self.block(head)
+            iv = self.load(lt, i)
+            c = self.tmp()
+            self.emit(f"{c} = icmp slt {lt} {iv}, {hi}" if not (isinstance(et, Prim) and et.kind == "uint") or et is CHAR
+                      else f"{c} = icmp ult {lt} {iv}, {hi}")
+            self.cbr(c, body, done)
+            self.block(body)
+            run_body([iv])
+            self.block(latch)
+            iv2 = self.load(lt, i)
+            nx = self.tmp()
+            self.emit(f"{nx} = add {lt} {iv2}, 1")
+            self.store(lt, nx, i)
+            self.br(head)
+            self.block(done)
+            return
+        if kind in ("list", "view", "array"):
+            et = zonk(it_t.elem)
+            elt = self.lt(et)
+            if kind == "list":
+                lv = self.gen_borrow(s.iterable)
+            elif kind == "view":
+                lv = self.gen_borrow(s.iterable)
+            else:
+                if self.is_addressable(s.iterable):
+                    ap = self.gen_addr(s.iterable)
+                else:
+                    av = self.gen_borrow(s.iterable)
+                    ap = self.spill(it_t, av)
+            i = self.alloca("i64")
+            self.store("i64", "0", i)
+            self.br(head)
+            self.block(head)
+            iv = self.load("i64", i)
+            if kind == "list":
+                n = self.load("i64", self.gep("%MicaList", lv, 0, 2) if self.list_type() else lv)
+            elif kind == "view":
+                n = self.extract("{ ptr, i64, ptr }", lv, 1)
+            else:
+                n = str(it_t.n)
+            c = self.tmp()
+            self.emit(f"{c} = icmp slt i64 {iv}, {n}")
+            self.cbr(c, body, done)
+            self.block(body)
+            if kind == "list":
+                data = self.load("ptr", self.gep("%MicaList", lv, 0, 5))
+                ep = self.gep(elt, data, f"i64 {iv}")
+            elif kind == "view":
+                data = self.extract("{ ptr, i64, ptr }", lv, 0)
+                ep = self.gep(elt, data, f"i64 {iv}")
+            else:
+                ep = self.gep(self.lt(it_t), ap, 0, f"i64 {iv}")
+            ev = self.load(elt, ep)
+            self.retain(et, ev)
+            run_body([iv, ev] if two else [ev])
+            self.block(latch)
+            iv2 = self.load("i64", i)
+            nx = self.tmp()
+            self.emit(f"{nx} = add i64 {iv2}, 1")
+            self.store("i64", nx, i)
+            self.br(head)
+            self.block(done)
+            return
+        if kind == "str":
+            sv = self.gen_borrow(s.iterable)
+            i = self.alloca("i64")
+            self.store("i64", "0", i)
+            ci = self.alloca("i64")
+            self.store("i64", "0", ci)
+            self.br(head)
+            self.block(head)
+            iv = self.load("i64", i)
+            n = self.load("i64", self.gep("{ i64, ptr, i64 }", sv, 0, 2))
+            c = self.tmp()
+            self.emit(f"{c} = icmp slt i64 {iv}, {n}")
+            self.cbr(c, body, done)
+            self.block(body)
+            ch = self.rt("mica_utf8_next", "i32", ["ptr", "ptr"], [sv, i])
+            cidx = self.load("i64", ci)
+            run_body([cidx, ch] if two else [ch])
+            self.block(latch)
+            c2 = self.load("i64", ci)
+            nx = self.tmp()
+            self.emit(f"{nx} = add i64 {c2}, 1")
+            self.store("i64", nx, ci)
+            self.br(head)
+            self.block(done)
+            return
+        if kind in ("map", "set"):
+            mv = self.gen_borrow(s.iterable)
+            kt = zonk(it_t.k if kind == "map" else it_t.elem)
+            vt = zonk(it_t.v) if kind == "map" else None
+            i = self.alloca("i64")
+            first = self.rt("mica_map_next", "i64", ["ptr", "i64"], [mv, "0"])
+            self.store("i64", first, i)
+            self.br(head)
+            self.block(head)
+            iv = self.load("i64", i)
+            c = self.tmp()
+            self.emit(f"{c} = icmp sge i64 {iv}, 0")
+            self.cbr(c, body, done)
+            self.block(body)
+            kp = self.rt("mica_map_key_at", "ptr", ["ptr", "i64"], [mv, iv])
+            kv = self.load(self.lt(kt), kp)
+            self.retain(kt, kv)
+            vals = [kv]
+            if two:
+                vp = self.rt("mica_map_val_at", "ptr", ["ptr", "i64"], [mv, iv])
+                vv = self.load(self.lt(vt), vp)
+                self.retain(vt, vv)
+                vals.append(vv)
+            run_body(vals)
+            self.block(latch)
+            iv2 = self.load("i64", i)
+            n1 = self.tmp()
+            self.emit(f"{n1} = add i64 {iv2}, 1")
+            nx = self.rt("mica_map_next", "i64", ["ptr", "i64"], [mv, n1])
+            self.store("i64", nx, i)
+            self.br(head)
+            self.block(done)
+            return
+        if isinstance(kind, tuple) and kind[0] == "iter":
+            fi = kind[1]
+            it_ty = resolve(self.ty(s.iterable))
+            if is_shape(it_ty):
+                if self.is_addressable(s.iterable):
+                    recv = self.gen_addr(s.iterable)
+                else:
+                    recv = self.spill(it_ty, self.gen_borrow(s.iterable))
+            else:
+                recv = self.gen_borrow(s.iterable)
+            self.br(head)
+            self.block(head)
+            ret_lt, _ = self.fn_sig(fi)
+            ov = self.call(ret_lt, self.fn_name(fi), [("ptr", recv)])
+            if self.may_fail(fi):
+                self.err_check()
+            flag = self.extract(ret_lt, ov, 0)
+            self.cbr(flag, body, done)
+            self.block(body)
+            val = self.extract(ret_lt, ov, 1)
+            run_body([val])
+            self.block(latch)
+            self.br(head)
+            self.block(done)
+            return
+        if kind == "chan":
+            cv = self.gen_borrow(s.iterable)
+            et = zonk(it_t.inner)
+            out = self.alloca(self.lt(et))
+            self.br(head)
+            self.block(head)
+            ok = self.rt("mica_chan_receive", "i1", ["ptr", "ptr"], [cv, out])
+            self.cbr(ok, body, done)
+            self.block(body)
+            val = self.load(self.lt(et), out)
+            run_body([val])
+            self.block(latch)
+            self.br(head)
+            self.block(done)
+            return
+        raise CodegenError(f"internal: cannot iterate {kind}")
+
+    def list_type(self):
+        if not getattr(self, "_listty", False):
+            self._listty = True
+            self.layout.defs.append("%MicaList = type { i64, ptr, i64, i64, i64, ptr, ptr }")
+        return True
+
+    def s_Give(self, s):
+        f = self.f
+        fi = f.fi
+        if fi.kind in ("main", "init"):
+            code = self.gen_expr(s.value) if s.value is not None else "0"
+            self.release_temps_from(0)
+            self.cleanup_scopes(0)
+            self.rt("mica_exit", "void", ["i64"], [code])
+            self.emit("unreachable")
+            f.term = True
+            return
+        if s.value is None or f.ret_lt == "void":
+            if s.value is not None:
+                v = self.gen_expr(s.value)
+                self.release(self.ty(s.value), v)
+            self.release_temps_from(0)
+            self.cleanup_scopes(0)
+            self.ret("ret void")
+            return
+        v = self.gen_expr(s.value)
+        self.release_temps_from(0)
+        self.cleanup_scopes(0)
+        self.ret(f"ret {f.ret_lt} {v}")
+
+    def s_Stop(self, s):
+        lp = self.f.loops[-1]
+        self.release_temps_from(lp.tdepth)
+        self.cleanup_scopes(lp.depth)
+        self.br(lp.brk)
+
+    def s_Skip(self, s):
+        lp = self.f.loops[-1]
+        self.release_temps_from(lp.tdepth)
+        self.cleanup_scopes(lp.depth)
+        self.br(lp.cont)
+
+    def s_Block(self, s):
+        self.gen_block(s.body)
+
+    def s_Unsafe(self, s):
+        self.gen_block(s.body)
+
+    def s_Defer(self, s):
+        self.f.scopes[-1].items.append(("defer", s.stmt))
+
+    def s_Free(self, s):
+        p = self.gen_expr(s.expr)
+        self.rt("mica_raw_free", "void", ["ptr"], [p])
+
+    def s_Fail(self, s):
+        v = self.gen_expr(s.value)
+        self.rt("mica_set_error_obj", "void", ["ptr"], [v])
+        self.error_exit()
+
+    def s_Wait(self, s):
+        v = self.gen_expr(s.wexpr)
+        t = self.ty(s.wexpr)
+        if v is not None and t is not VOID:
+            self.release(t, v)
+
+    def s_Yield(self, s):
+        raise CodegenError("generators are not supported by the native backend yet")
+
+    def s_FuncDecl(self, s):
+        clo = self.gen_lambda(s.lam)
+        self.declare_var(s.var, clo)
+
+    def s_Attempt(self, s):
+        f = self.f
+        rec, end = self.label("recover"), self.label("aend")
+        f.attempts.append((len(f.scopes), len(f.temps), rec))
+        self.gen_block(s.body)
+        f.attempts.pop()
+        self.br(end)
+        self.block(rec)
+        err = self.rt("mica_take_error", "ptr", [], [])
+        self.push_scope()
+        with self.temp_level():
+            if s.err_var is not None:
+                self.declare_var(s.err_var, err)
+            else:
+                self.rt("mica_release", "void", ["ptr"], [err])
+            self.gen_stmts(s.recover)
+        self.pop_scope()
+        self.br(end)
+        self.block(end)
+
+    def s_Match(self, s):
+        st = self.ty(s.subject)
+        sv = self.gen_borrow(s.subject)
+        sp = self.spill(st, sv)
+        end = self.label("mend")
+        for arm in s.arms:
+            nxt = self.label("marm")
+            self.gen_arm_test(arm, st, sp, nxt)
+            self.gen_stmts(arm.body)
+            sc = self.f.scopes.pop()
+            if not self.f.term:
+                self.cleanup_scope(sc)
+            lst = self.f.temps.pop()
+            if not self.f.term:
+                for t, v in reversed(lst):
+                    self.release(t, v)
+            self.br(end)
+            self.block(nxt)
+        self.br(end)
+        self.block(end)
+
+    def gen_arm_test(self, arm, st, sp, nxt):
+        """Emit pattern tests; on success leaves a pushed scope + temp level with bindings."""
+        body = self.label("mbody")
+        if len(arm.patterns) == 1:
+            c = self.pattern_test(arm.patterns[0], st, sp)
+        else:
+            c = None
+            for p in arm.patterns:
+                ci = self.pattern_test(p, st, sp)
+                if c is None:
+                    c = ci
+                else:
+                    t = self.tmp()
+                    self.emit(f"{t} = or i1 {c}, {ci}")
+                    c = t
+        self.cbr(c, body, nxt)
+        self.block(body)
+        self.push_scope()
+        self.f.temps.append([])
+        for p in arm.patterns:
+            self.pattern_bind(p, st, sp)
+        if arm.guard is not None:
+            g = self.gen_expr(arm.guard)
+            ok = self.label("mguard")
+            fail = self.label("mgfail")
+            lst = self.f.temps[-1]
+            self.f.temps[-1] = []
+            for t, v in reversed(lst):
+                self.release(t, v)
+            self.cbr(g, ok, fail)
+            self.block(fail)
+            self.cleanup_scope(self.f.scopes[-1])
+            self.br(nxt)
+            self.block(ok)
+
+    def pattern_test(self, p, t, ptr):
+        t = resolve(t)
+        lt = self.lt(t)
+        if isinstance(p, A.PWild):
+            return "true"
+        if isinstance(p, A.PEmpty):
+            if isinstance(t, PtrT):
+                v = self.load("ptr", ptr)
+                c = self.tmp()
+                self.emit(f"{c} = icmp eq ptr {v}, null")
+                return c
+            flag = self.load("i1", self.gep(lt, ptr, 0, 0))
+            c = self.tmp()
+            self.emit(f"{c} = xor i1 {flag}, true")
+            return c
+        if isinstance(p, A.PBind):
+            if getattr(p, "variant", None) is not None:
+                return self.tag_test(t, ptr, p.variant)
+            if getattr(p, "const", None) is not None:
+                cv = p.const.const_value
+                val = self.load(lt, ptr)
+                return self.eq_values(t, val, self.const_value(cv, t))
+            if p.type is not None:
+                return self.type_test(t, ptr, zonk(p.bind_ty))
+            if getattr(p, "unwrap", False):
+                return self.load("i1", self.gep(lt, ptr, 0, 0))
+            return "true"
+        if isinstance(p, A.PValue):
+            if getattr(p, "unwrap", False):
+                flag = self.load("i1", self.gep(lt, ptr, 0, 0))
+                yes, no, done = self.label("pv"), self.label("pn"), self.label("pd")
+                res = self.alloca("i1")
+                self.store("i1", "false", res)
+                self.cbr(flag, yes, done)
+                self.block(yes)
+                inner = self.load(self.lt(t.inner), self.gep(lt, ptr, 0, 1))
+                pv = self.gen_borrow(p.value)
+                c = self.eq_values(t.inner, inner, pv)
+                self.store("i1", c, res)
+                self.br(done)
+                self.block(done)
+                return self.load("i1", res)
+            v = self.load(lt, ptr)
+            if isinstance(p.value, A.Member) and getattr(p.value, "mkind", None) == "enum" and t.info.has_payload \
+                    if is_enum(t) else False:
+                return self.tag_test(t, ptr, p.value.vindex)
+            pv = self.gen_borrow(p.value)
+            return self.eq_values(t, v, pv)
+        if isinstance(p, A.PRange):
+            v = self.load(lt, ptr)
+            lo = self.gen_borrow(p.lo)
+            hi = self.gen_borrow(p.hi)
+            a, b, c = self.tmp(), self.tmp(), self.tmp()
+            if isinstance(t, Prim) and t.is_float:
+                self.emit(f"{a} = fcmp oge {lt} {v}, {lo}")
+                self.emit(f"{b} = fcmp {'ole' if p.inclusive else 'olt'} {lt} {v}, {hi}")
+            else:
+                s = "u" if (isinstance(t, Prim) and t.kind == "uint") else "s"
+                self.emit(f"{a} = icmp {s}ge {lt} {v}, {lo}")
+                self.emit(f"{b} = icmp {s}{'le' if p.inclusive else 'lt'} {lt} {v}, {hi}")
+            self.emit(f"{c} = and i1 {a}, {b}")
+            return c
+        if isinstance(p, A.PVariant):
+            c = self.tag_test(t, ptr, p.variant)
+            fields = t.info.variants[p.variant][2]
+            if not p.subpats or not fields:
+                return c
+            res = self.alloca("i1")
+            self.store("i1", "false", res)
+            yes, done = self.label("vt"), self.label("vd")
+            self.cbr(c, yes, done)
+            self.block(yes)
+            pl = self.gep(lt, ptr, 0, 1)
+            vs = self.layout.variant_struct(fields)
+            acc = "true"
+            for j, (sp_, (fname, ft)) in enumerate(zip(p.subpats, fields)):
+                fp = self.gep(vs, pl, 0, j)
+                cj = self.pattern_test(sp_, ft, fp)
+                t2 = self.tmp()
+                self.emit(f"{t2} = and i1 {acc}, {cj}")
+                acc = t2
+            self.store("i1", acc, res)
+            self.br(done)
+            self.block(done)
+            return self.load("i1", res)
+        if isinstance(p, A.PTuple):
+            acc = "true"
+            for j, (sp_, et) in enumerate(zip(p.items, t.elems)):
+                cj = self.pattern_test(sp_, et, self.gep(lt, ptr, 0, j))
+                t2 = self.tmp()
+                self.emit(f"{t2} = and i1 {acc}, {cj}")
+                acc = t2
+            return acc
+        raise CodegenError("internal: unknown pattern")
+
+    def tag_test(self, t, ptr, idx):
+        lt = self.lt(t)
+        c = self.tmp()
+        if t.info.has_payload:
+            tag = self.load("i32", self.gep(lt, ptr, 0, 0))
+            self.emit(f"{c} = icmp eq i32 {tag}, {idx}")
+        else:
+            v = self.load(lt, ptr)
+            self.emit(f"{c} = icmp eq {lt} {v}, {t.info.variants[idx][1]}")
+        return c
+
+    def type_test(self, t, ptr, target):
+        t = resolve(t)
+        lt = self.lt(t)
+        if isinstance(t, UnionT):
+            tag = self.load("i32", self.gep(lt, ptr, 0, 0))
+            c = self.tmp()
+            self.emit(f"{c} = icmp eq i32 {tag}, {t.tag_of(target)}")
+            return c
+        if isinstance(t, OptT):
+            flag = self.load("i1", self.gep(lt, ptr, 0, 0))
+            if resolve(t.inner) == target:
+                return flag
+            inner_p = self.gep(lt, ptr, 0, 1)
+            res = self.alloca("i1")
+            self.store("i1", "false", res)
+            yes, done = self.label("tt"), self.label("td")
+            self.cbr(flag, yes, done)
+            self.block(yes)
+            self.store("i1", self.type_test(t.inner, inner_p, target), res)
+            self.br(done)
+            self.block(done)
+            return self.load("i1", res)
+        v = self.load(lt, ptr)
+        obj = self.extract(lt, v, 0) if isinstance(t, NominalT) and t.info.kind == "trait" else v
+        return self.is_instance(obj, target)
+
+    def is_instance(self, obj, target):
+        if not is_object(target):
+            return "false"
+        res = self.alloca("i1")
+        self.store("i1", "false", res)
+        nn, yes, done = self.label("in"), self.label("iy"), self.label("id")
+        c0 = self.tmp()
+        self.emit(f"{c0} = icmp ne ptr {obj}, null")
+        self.cbr(c0, nn, done)
+        self.block(nn)
+        vt = self.load("ptr", self.gep("{ i64, ptr, ptr }", obj, 0, 2))
+        r = self.rt("mica_vt_is", "i1", ["ptr", "ptr"], [vt, self.vtable_ref(target)])
+        self.store("i1", r, res)
+        self.br(done)
+        self.block(done)
+        return self.load("i1", res)
+
+    def pattern_bind(self, p, t, ptr):
+        t = resolve(t)
+        lt = self.lt(t)
+        if isinstance(p, A.PBind) and getattr(p, "var", None) is not None:
+            v = p.var
+            if p.type is not None:
+                target = zonk(p.bind_ty)
+                if isinstance(t, UnionT):
+                    val = self.load(self.lt(target), self.gep(lt, ptr, 0, 1))
+                elif isinstance(t, OptT):
+                    inner = self.load(self.lt(t.inner), self.gep(lt, ptr, 0, 1))
+                    val = inner if resolve(t.inner) == target else (
+                        self.extract(self.lt(t.inner), inner, 0) if is_trait_t(t.inner) else inner)
+                else:
+                    whole = self.load(lt, ptr)
+                    val = self.extract(lt, whole, 0) if is_trait_t(t) else whole
+                self.retain(target, val)
+                self.declare_var(v, val)
+                return
+            if getattr(p, "unwrap", False):
+                val = self.load(self.lt(t.inner), self.gep(lt, ptr, 0, 1))
+                self.retain(t.inner, val)
+            else:
+                val = self.load(lt, ptr)
+                self.retain(t, val)
+            self.declare_var(v, val)
+            return
+        if isinstance(p, A.PVariant) and p.subpats:
+            fields = t.info.variants[p.variant][2]
+            pl = self.gep(lt, ptr, 0, 1)
+            vs = self.layout.variant_struct(fields)
+            for j, (sp_, (fname, ft)) in enumerate(zip(p.subpats, fields)):
+                self.pattern_bind(sp_, ft, self.gep(vs, pl, 0, j))
+            return
+        if isinstance(p, A.PTuple):
+            for j, (sp_, et) in enumerate(zip(p.items, t.elems)):
+                self.pattern_bind(sp_, et, self.gep(lt, ptr, 0, j))
+
+    def s_Parallel(self, s):
+        n = len(s.lambdas)
+        arr = self.alloca(f"[{n} x {{ ptr, ptr }}]")
+        clos = []
+        for i, lam in enumerate(s.lambdas):
+            c = self.gen_lambda(lam)
+            clos.append(c)
+            p = self.gep(f"[{n} x {{ ptr, ptr }}]", arr, 0, i)
+            self.store("{ ptr, ptr }", c, p)
+        self.rt("mica_parallel_run", "void", ["i64", "ptr"], [str(n), arr])
+        for c in clos:
+            self.release(FuncT([], VOID), c)
+        if any(self.may_fail(l.fn) for l in s.lambdas):
+            self.err_check()
+
+    def gen_parallel_each(self, s):
+        lam = s.lam
+        clo = self.gen_lambda(lam)
+        self.add_temp(FuncT([], VOID), clo)
+        it_t = resolve(self.ty(s.iterable))
+        kind = s.kind
+        fn = self.extract("{ ptr, ptr }", clo, 0)
+        env = self.extract("{ ptr, ptr }", clo, 1)
+        lfi = lam.fn
+        ctx_t = "{ ptr, ptr, ptr, i64 }"  # fn, env, data, lo
+        ctx = self.alloca(ctx_t)
+        self.store("ptr", fn, self.gep(ctx_t, ctx, 0, 0))
+        self.store("ptr", env, self.gep(ctx_t, ctx, 0, 1))
+        if kind == "range":
+            rv = self.gen_borrow(s.iterable)
+            lo = self.extract(self.lt(it_t), rv, 0)
+            hi = self.extract(self.lt(it_t), rv, 1)
+            et = zonk(it_t.elem)
+            lo64 = self.num_convert(lo, et, INT)
+            hi64 = self.num_convert(hi, et, INT)
+            n = self.tmp()
+            self.emit(f"{n} = sub i64 {hi64}, {lo64}")
+            self.store("i64", lo64, self.gep(ctx_t, ctx, 0, 3))
+            data = "null"
+        elif kind == "list":
+            lv = self.gen_borrow(s.iterable)
+            self.list_type()
+            n = self.load("i64", self.gep("%MicaList", lv, 0, 2))
+            data = self.load("ptr", self.gep("%MicaList", lv, 0, 5))
+            et = zonk(it_t.elem)
+        elif kind == "view":
+            vv = self.gen_borrow(s.iterable)
+            n = self.extract("{ ptr, i64, ptr }", vv, 1)
+            data = self.extract("{ ptr, i64, ptr }", vv, 0)
+            et = zonk(it_t.elem)
+        else:
+            if self.is_addressable(s.iterable):
+                data = self.gen_addr(s.iterable)
+            else:
+                data = self.spill(it_t, self.gen_borrow(s.iterable))
+            n = str(it_t.n)
+            et = zonk(it_t.elem)
+        self.store("ptr", data, self.gep(ctx_t, ctx, 0, 2))
+        wrapper = self.pfor_wrapper(lfi, kind, et if kind != "range" else zonk(it_t.elem))
+        self.rt("mica_parallel_for", "void", ["i64", "ptr", "ptr"], [n, wrapper, ctx])
+        if self.may_fail(lfi):
+            self.err_check()
+
+    def pfor_wrapper(self, lfi, kind, et):
+        key = ("pfor", lfi.id)
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"pfor#{lfi.id}\""
+        self.helpers[key] = name
+        lname = self.fn_name(lfi)
+        ret_lt, ps = self.fn_sig(lfi)
+        with self.new_fn():
+            ctx_t = "{ ptr, ptr, ptr, i64 }"
+            env = self.load("ptr", self.gep(ctx_t, "%ctx", 0, 1))
+            if kind == "range":
+                lo = self.load("i64", self.gep(ctx_t, "%ctx", 0, 3))
+                iv = self.tmp()
+                self.emit(f"{iv} = add i64 {lo}, %i")
+                v = self.num_convert(iv, INT, et)
+                self.call("void", lname, [("ptr", env), (self.lt(et), v)])
+            else:
+                data = self.load("ptr", self.gep(ctx_t, "%ctx", 0, 2))
+                elt = self.lt(et)
+                ep = self.gep(elt, data, "i64 %i")
+                ev = self.load(elt, ep)
+                if len(lfi.params) == 2:
+                    self.call("void", lname, [("ptr", env), ("i64", "%i"), (elt, ev)])
+                else:
+                    self.call("void", lname, [("ptr", env), (elt, ev)])
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %ctx, i64 %i)")
+        return name
+
+    # ================================================================ expressions
+    def gen_expr(self, e):
+        m = getattr(self, "g_" + type(e).__name__, None)
+        if m is None:
+            raise CodegenError(f"internal: no codegen for expression {type(e).__name__}")
+        return m(e)
+
+    def borrowable_var(self, e):
+        if isinstance(e, (A.Name, A.Me)):
+            r = getattr(e, "ref", None)
+            if r and r[0] == "var":
+                v = r[1]
+                root = v.root()
+                if root.kind in ("local", "param", "me") and not root.captured and not root.is_ref:
+                    return v
+        return None
+
+    def gen_borrow(self, e):
+        v = self.borrowable_var(e)
+        if v is not None and not getattr(self, "_no_borrow", False):
+            if getattr(e, "const", None) is not None:
+                return self.const_value(e.const, self.ty(e))
+            return self.load_var(v)
+        val = self.gen_expr(e)
+        self.add_temp(self.ty(e), val)
+        return val
+
+    def const_value(self, c, t):
+        t = resolve(t)
+        if isinstance(c, bool):
+            return "true" if c else "false"
+        if isinstance(t, Prim) and t.is_float:
+            return self.fconst(c, t)
+        if isinstance(c, int):
+            return self.iconst(c, t)
+        if isinstance(c, float):
+            return self.fconst(c, FLOAT)
+        if isinstance(c, str) and t is CHAR:
+            return str(ord(c))
+        return str(c)
+
+    def g_IntLit(self, e):
+        t = self.ty(e)
+        if isinstance(t, Prim) and t.is_float:
+            return self.fconst(e.value, t)
+        return self.iconst(e.value, t)
+
+    def g_FloatLit(self, e):
+        return self.fconst(e.value, self.ty(e))
+
+    def g_BoolLit(self, e):
+        return "true" if e.value else "false"
+
+    def g_CharLit(self, e):
+        return str(ord(e.value))
+
+    def g_StrLit(self, e):
+        return self.const_str(e.value)
+
+    def g_Interp(self, e):
+        sb = self.alloca("{ ptr, i64, i64 }")
+        self.rt("mica_sb_init", "void", ["ptr"], [sb])
+        for p in e.parts:
+            if isinstance(p, str):
+                if p:
+                    n = len(p.encode("utf-8"))
+                    self.rt("mica_sb_cstr", "void", ["ptr", "ptr", "i64"], [sb, self.cstr(p), str(n)])
+            else:
+                self.append_expr(sb, p)
+        return self.rt("mica_sb_finish", "ptr", ["ptr"], [sb])
+
+    def g_EmptyLit(self, e):
+        return self.zero(self.ty(e))
+
+    def g_Me(self, e):
+        v = e.ref[1]
+        val = self.load_var(v)
+        self.retain(v.ty, val)
+        return val
+
+    def g_Name(self, e):
+        r = e.ref
+        t = self.ty(e)
+        if getattr(e, "const", None) is not None:
+            return self.const_value(e.const, t)
+        if r[0] == "var":
+            v = r[1]
+            val = self.load_var(v)
+            self.retain(t, val)
+            return val
+        if r[0] == "field":
+            p = self.field_addr_me(r[1], r[2], r[3])
+            val = self.load(self.lt(t), p)
+            self.retain(t, val)
+            return val
+        if r[0] == "fn":
+            return self.fn_value(r[1])
+        if r[0] == "enum":
+            return self.enum_const(r[1], r[2])
+        raise CodegenError("internal: bad name ref")
+
+    def field_addr_me(self, me, nt, idx):
+        mp = self.load_var(me)
+        if nt.info.kind == "object":
+            return self.gep(self.layout.object_struct(nt), mp, 0, 3 + idx)
+        return self.gep(self.lt(nt), mp, 0, idx)
+
+    def enum_const(self, nt, idx):
+        if nt.info.has_payload:
+            lt = self.lt(nt)
+            return self.insert(lt, "zeroinitializer", "i32", str(idx), 0)
+        return self.iconst(nt.info.variants[idx][1], nt.info.base_int)
+
+    def fn_value(self, fi):
+        w = self.wrapper_fn(fi)
+        v = self.insert("{ ptr, ptr }", "undef", "ptr", w, 0)
+        return self.insert("{ ptr, ptr }", v, "ptr", "null", 1)
+
+    def wrapper_fn(self, fi):
+        if fi.id in self.wrappers:
+            return self.wrappers[fi.id]
+        name = f"@\"wrap#{fi.id}\""
+        self.wrappers[fi.id] = name
+        ret_lt, ps = self.fn_sig(fi)
+        with self.new_fn():
+            args = [(t, n) for t, n in ps]
+            r = self.call(ret_lt, self.fn_name(fi), args)
+            self.ret(f"ret {ret_lt} {r}" if ret_lt != "void" else "ret void")
+            params = ", ".join(["ptr %env"] + [f"{t} {n}" for t, n in ps])
+            self.finish_helper(f"define internal {ret_lt} {name}({params})")
+        return name
+
+    def g_ListLit(self, e):
+        t = self.ty(e)
+        if getattr(e, "is_array", False):
+            lt = self.lt(t)
+            acc = "zeroinitializer" if not e.items else "undef"
+            for i, it in enumerate(e.items):
+                v = self.gen_expr(it)
+                acc = self.insert(lt, acc, self.lt(t.elem), v, i)
+            return acc
+        et = zonk(t.elem)
+        elt = self.lt(et)
+        esize = self.sizeof(elt)
+        l = self.rt("mica_list_new", "ptr", ["i64", "ptr", "i64"], [esize, self.drop_fn_ref(et), str(len(e.items))])
+        if e.items:
+            tmp = self.alloca(elt)
+            for it in e.items:
+                v = self.gen_expr(it)
+                self.store(elt, v, tmp)
+                self.rt("mica_list_push", "void", ["ptr", "ptr"], [l, tmp])
+        return l
+
+    def new_map(self, kt, vt):
+        kt = zonk(kt)
+        kkind = "1" if kt is STR else "0"
+        ksize = self.sizeof(self.lt(kt))
+        vsize = self.sizeof(self.lt(vt)) if vt is not None else "0"
+        return self.rt("mica_map_new", "ptr", ["i32", "i64", "i64", "ptr", "ptr"],
+                       [kkind, ksize, vsize, self.drop_fn_ref(kt), self.drop_fn_ref(vt) if vt is not None else "null"])
+
+    def g_MapLit(self, e):
+        t = self.ty(e)
+        if isinstance(t, SetT):
+            return self.new_map(t.elem, None)
+        m = self.new_map(t.k, t.v)
+        for k, v in zip(e.keys, e.vals):
+            self.map_set(m, t, self.gen_expr(k), self.gen_expr(v))
+        return m
+
+    def map_set(self, m, t, k, v):
+        kp = self.spill(t.k, k)
+        ins = self.alloca("i1")
+        slot = self.rt("mica_map_slot", "ptr", ["ptr", "ptr", "ptr"], [m, kp, ins])
+        inserted = self.load("i1", ins)
+        yes, no = self.label("ins"), self.label("upd")
+        self.cbr(inserted, yes, no)
+        self.block(no)
+        self.release(t.k, k)
+        self.drop_at(t.v, slot)
+        self.br(yes)
+        self.block(yes)
+        self.store(self.lt(t.v), v, slot)
+
+    def set_add(self, m, et, k):
+        kp = self.spill(et, k)
+        ins = self.alloca("i1")
+        self.rt("mica_map_slot", "ptr", ["ptr", "ptr", "ptr"], [m, kp, ins])
+        inserted = self.load("i1", ins)
+        yes, no = self.label("sins"), self.label("sdup")
+        self.cbr(inserted, yes, no)
+        self.block(no)
+        self.release(et, k)
+        self.br(yes)
+        self.block(yes)
+
+    def g_SetLit(self, e):
+        t = self.ty(e)
+        m = self.new_map(t.elem, None)
+        for it in e.items:
+            self.set_add(m, t.elem, self.gen_expr(it))
+        return m
+
+    def g_TupleLit(self, e):
+        t = self.ty(e)
+        lt = self.lt(t)
+        if not e.items:
+            return "zeroinitializer"
+        acc = "undef"
+        for i, it in enumerate(e.items):
+            v = self.gen_expr(it)
+            acc = self.insert(lt, acc, self.lt(t.elems[i]), v, i)
+        return acc
+
+    def g_RangeExpr(self, e):
+        t = self.ty(e)
+        lt = self.lt(t)
+        et = zonk(t.elem)
+        elt = self.lt(et)
+        lo = self.gen_expr(e.lo)
+        hi = self.gen_expr(e.hi)
+        if e.inclusive:
+            h2 = self.tmp()
+            self.emit(f"{h2} = add {elt} {hi}, 1")
+            hi = h2
+        a = self.insert(lt, "undef", elt, lo, 0)
+        return self.insert(lt, a, elt, hi, 1)
+
+    def g_Unary(self, e):
+        t = self.ty(e)
+        if getattr(e, "method", None) is not None:
+            return self.call_method_values(e.method, e.operand, [])
+        if e.op == "not":
+            v = self.gen_expr(e.operand)
+            r = self.tmp()
+            self.emit(f"{r} = xor i1 {v}, true")
+            return r
+        v = self.gen_expr(e.operand)
+        lt = self.lt(t)
+        r = self.tmp()
+        if e.op == "-":
+            if isinstance(t, Prim) and t.is_float:
+                self.emit(f"{r} = fneg {lt} {v}")
+            else:
+                if self.debug:
+                    return self.checked_arith("sub", lt, "0", v, t, e.span)
+                self.emit(f"{r} = sub {lt} 0, {v}")
+            return r
+        if e.op == "~":
+            self.emit(f"{r} = xor {lt} {v}, -1")
+            return r
+        raise CodegenError("internal: unary")
+
+    def checked_arith(self, op, lt, a, b, t, span):
+        s = "s" if t.kind == "int" else "u"
+        intr = f"llvm.{s}{op}.with.overflow.{lt}"
+        self.decl(intr, f"{{ {lt}, i1 }}", f"{lt}, {lt}")
+        r = self.tmp()
+        self.emit(f"{r} = call {{ {lt}, i1 }} @{intr}({lt} {a}, {lt} {b})")
+        v = self.extract(f"{{ {lt}, i1 }}", r, 0)
+        o = self.extract(f"{{ {lt}, i1 }}", r, 1)
+        bad, ok = self.label("ovf"), self.label("nov")
+        self.emit(f"br i1 {o}, label %{bad}, label %{ok}, !prof !{self.weights()}")
+        self.f.term = True
+        self.block(bad)
+        self.rt("mica_panic_overflow", "void", ["ptr"], [self.loc(span)])
+        self.emit("unreachable")
+        self.f.term = True
+        self.block(ok)
+        return v
+
+    def g_Binary(self, e):
+        op = e.op
+        if op in ("and", "or"):
+            return self.gen_logic(e)
+        if op == "??":
+            return self.gen_coalesce(e)
+        if getattr(e, "method", None) is not None:
+            return self.gen_overloaded(e)
+        lt_t = self.ty(e.left)
+        rt_t = self.ty(e.right)
+        if getattr(e, "cmp", None) == "empty":
+            other, ot = (e.left, lt_t) if isinstance(e.right, A.EmptyLit) else (e.right, rt_t)
+            v = self.gen_borrow(other)
+            c = self.tmp()
+            if isinstance(resolve(ot), PtrT):
+                self.emit(f"{c} = icmp {'eq' if op == '==' else 'ne'} ptr {v}, null")
+            else:
+                flag = self.extract(self.lt(ot), v, 0)
+                if op == "==":
+                    self.emit(f"{c} = xor i1 {flag}, true")
+                else:
+                    return flag
+            return c
+        if op == "in":
+            return self.gen_in(e)
+        a = self.gen_borrow(e.left)
+        b = self.gen_borrow(e.right)
+        return self.binop_values(e, a, b, lt_t, rt_t)
+
+    def binop_values(self, e, a, b, lt_t, rt_t):
+        op = e.op
+        t = resolve(lt_t)
+        lt = self.lt(t)
+        r = self.tmp()
+        if op in ("==", "!=", "<", ">", "<=", ">="):
+            return self.compare(op, t, a, b, e.span)
+        if t is STR and op == "+":
+            return self.rt("mica_str_concat", "ptr", ["ptr", "ptr"], [a, b])
+        if isinstance(t, ListT) and op == "+":
+            return self.rt("mica_list_concat", "ptr", ["ptr", "ptr", "ptr"], [a, b, self.retain_fn_ref(t.elem)])
+        if isinstance(t, SetT):
+            raise CodegenError("set operators are not implemented yet")
+        if isinstance(t, PtrT):
+            pt = resolve(t.pointee)
+            plt = "i8" if pt is VOID else self.lt(pt)
+            idx = b
+            if op == "-":
+                n = self.tmp()
+                self.emit(f"{n} = sub i64 0, {b}")
+                idx = n
+            self.emit(f"{r} = getelementptr {plt}, ptr {a}, i64 {idx}")
+            return r
+        if t is BOOL:
+            m = {"&": "and", "|": "or", "^": "xor"}[op]
+            self.emit(f"{r} = {m} i1 {a}, {b}")
+            return r
+        is_f = isinstance(t, Prim) and t.is_float
+        signed = isinstance(t, Prim) and t.kind == "int"
+        if op == "**":
+            if is_f:
+                intr = f"llvm.pow.{'f32' if t.bits == 32 else 'f64'}"
+                self.decl(intr, lt, f"{lt}, {lt}")
+                self.emit(f"{r} = call {lt} @{intr}({lt} {a}, {lt} {b})")
+                return r
+            a64 = self.num_convert(a, t, INT)
+            b64 = self.num_convert(b, t, INT)
+            p = self.rt("mica_ipow", "i64", ["i64", "i64", "ptr"], [a64, b64, self.loc(e.span)])
+            return self.num_convert(p, INT, t)
+        if is_f:
+            m = {"+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv", "%": "frem"}[op]
+            self.emit(f"{r} = {m} {lt} {a}, {b}")
+            return r
+        if op in ("+", "-", "*"):
+            m = {"+": "add", "-": "sub", "*": "mul"}[op]
+            if self.debug:
+                return self.checked_arith(m, lt, a, b, t, e.span)
+            self.emit(f"{r} = {m} {lt} {a}, {b}")
+            return r
+        if op in ("/", "%"):
+            z = self.tmp()
+            self.emit(f"{z} = icmp eq {lt} {b}, 0")
+            bad, ok = self.label("dz"), self.label("dok")
+            self.emit(f"br i1 {z}, label %{bad}, label %{ok}, !prof !{self.weights()}")
+            self.f.term = True
+            self.block(bad)
+            self.rt("mica_panic_div", "void", ["ptr"], [self.loc(e.span)])
+            self.emit("unreachable")
+            self.f.term = True
+            self.block(ok)
+            if signed:
+                # INT_MIN / -1 overflows (and traps on x86): make it defined
+                m1 = self.tmp()
+                self.emit(f"{m1} = icmp eq {lt} {b}, -1")
+                safe_b = self.tmp()
+                self.emit(f"{safe_b} = select i1 {m1}, {lt} 1, {lt} {b}")
+                q = self.tmp()
+                self.emit(f"{q} = {'sdiv' if op == '/' else 'srem'} {lt} {a}, {safe_b}")
+                if op == "/":
+                    neg = self.tmp()
+                    self.emit(f"{neg} = sub {lt} 0, {a}")
+                    self.emit(f"{r} = select i1 {m1}, {lt} {neg}, {lt} {q}")
+                else:
+                    self.emit(f"{r} = select i1 {m1}, {lt} 0, {lt} {q}")
+                return r
+            self.emit(f"{r} = {'udiv' if op == '/' else 'urem'} {lt} {a}, {b}")
+            return r
+        if op in ("&", "|", "^"):
+            m = {"&": "and", "|": "or", "^": "xor"}[op]
+            self.emit(f"{r} = {m} {lt} {a}, {b}")
+            return r
+        if op in ("<<", ">>"):
+            bits = t.bits
+            mb = self.tmp()
+            self.emit(f"{mb} = and {lt} {b}, {bits - 1}")
+            if op == "<<":
+                self.emit(f"{r} = shl {lt} {a}, {mb}")
+            else:
+                self.emit(f"{r} = {'ashr' if signed else 'lshr'} {lt} {a}, {mb}")
+            return r
+        raise CodegenError(f"internal: binary {op} on {t}")
+
+    def compare(self, op, t, a, b, span=None):
+        t = resolve(t)
+        lt = self.lt(t)
+        r = self.tmp()
+        if isinstance(t, Prim) and t.is_float:
+            m = {"==": "oeq", "!=": "une", "<": "olt", ">": "ogt", "<=": "ole", ">=": "oge"}[op]
+            self.emit(f"{r} = fcmp {m} {lt} {a}, {b}")
+            return r
+        if isinstance(t, Prim) or (is_enum(t) and not t.info.has_payload) or isinstance(t, PtrT) or is_object(t):
+            signed = isinstance(t, Prim) and t.kind == "int" or is_enum(t)
+            if t is CHAR:
+                signed = False
+            pre = "s" if signed else "u"
+            m = {"==": "eq", "!=": "ne", "<": f"{pre}lt", ">": f"{pre}gt", "<=": f"{pre}le", ">=": f"{pre}ge"}[op]
+            self.emit(f"{r} = icmp {m} {lt} {a}, {b}")
+            return r
+        if t is STR:
+            if op in ("==", "!="):
+                eq = self.rt("mica_str_eq", "i1", ["ptr", "ptr"], [a, b])
+                if op == "==":
+                    return eq
+                self.emit(f"{r} = xor i1 {eq}, true")
+                return r
+            c = self.rt("mica_str_cmp", "i64", ["ptr", "ptr"], [a, b])
+            m = {"<": "slt", ">": "sgt", "<=": "sle", ">=": "sge"}[op]
+            self.emit(f"{r} = icmp {m} i64 {c}, 0")
+            return r
+        if op in ("==", "!="):
+            eq = self.eq_values(t, a, b)
+            if op == "==":
+                return eq
+            self.emit(f"{r} = xor i1 {eq}, true")
+            return r
+        raise CodegenError(f"internal: compare {op} on {t}")
+
+    def eq_values(self, t, a, b):
+        t = resolve(t)
+        if isinstance(t, Prim) or t is STR or (is_enum(t) and not t.info.has_payload) or isinstance(t, PtrT) \
+                or is_object(t):
+            return self.compare("==", t, a, b)
+        return self.call("i1", self.helper_eq(t), [(self.lt(t), a), (self.lt(t), b)])
+
+    def helper_eq(self, t):
+        t = zonk(t)
+        key = ("eq", t.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"eq.{t}\""
+        self.helpers[key] = name
+        lt = self.lt(t)
+        with self.new_fn(None, "i1"):
+            res = "true"
+            if isinstance(t, TupleT) or is_shape(t):
+                fts = t.elems if isinstance(t, TupleT) else [f[1] for f in t.fields]
+                acc = "true"
+                for i, ft in enumerate(fts):
+                    x = self.extract(lt, "%a", i)
+                    y = self.extract(lt, "%b", i)
+                    c = self.eq_values(ft, x, y)
+                    t2 = self.tmp()
+                    self.emit(f"{t2} = and i1 {acc}, {c}")
+                    acc = t2
+                res = acc
+            elif isinstance(t, OptT):
+                fa = self.extract(lt, "%a", 0)
+                fb = self.extract(lt, "%b", 0)
+                same = self.tmp()
+                self.emit(f"{same} = icmp eq i1 {fa}, {fb}")
+                both, done = self.label("both"), self.label("done")
+                r = self.alloca("i1")
+                self.store("i1", same, r)
+                c = self.tmp()
+                self.emit(f"{c} = and i1 {same}, {fa}")
+                self.cbr(c, both, done)
+                self.block(both)
+                x = self.extract(lt, "%a", 1)
+                y = self.extract(lt, "%b", 1)
+                self.store("i1", self.eq_values(t.inner, x, y), r)
+                self.br(done)
+                self.block(done)
+                res = self.load("i1", r)
+            elif isinstance(t, (ListT, ArrayT, ViewT)):
+                et = zonk(t.elem)
+                elt = self.lt(et)
+                if isinstance(t, ListT):
+                    self.list_type()
+                    na = self.load("i64", self.gep("%MicaList", "%a", 0, 2))
+                    nb = self.load("i64", self.gep("%MicaList", "%b", 0, 2))
+                    da = self.load("ptr", self.gep("%MicaList", "%a", 0, 5))
+                    db = self.load("ptr", self.gep("%MicaList", "%b", 0, 5))
+                elif isinstance(t, ViewT):
+                    na = self.extract(lt, "%a", 1)
+                    nb = self.extract(lt, "%b", 1)
+                    da = self.extract(lt, "%a", 0)
+                    db = self.extract(lt, "%b", 0)
+                else:
+                    na = nb = str(t.n)
+                    da = self.spill(t, "%a")
+                    db = self.spill(t, "%b")
+                r = self.alloca("i1")
+                same = self.tmp()
+                self.emit(f"{same} = icmp eq i64 {na}, {nb}")
+                self.store("i1", same, r)
+                i = self.alloca("i64")
+                self.store("i64", "0", i)
+                head, body, nxt, done = self.label("h"), self.label("b"), self.label("n"), self.label("d")
+                self.cbr(same, head, done)
+                self.block(head)
+                iv = self.load("i64", i)
+                c = self.tmp()
+                self.emit(f"{c} = icmp slt i64 {iv}, {na}")
+                self.cbr(c, body, done)
+                self.block(body)
+                x = self.load(elt, self.gep(elt, da, f"i64 {iv}"))
+                y = self.load(elt, self.gep(elt, db, f"i64 {iv}"))
+                eq = self.eq_values(et, x, y)
+                self.store("i1", eq, r)
+                self.cbr(eq, nxt, done)
+                self.block(nxt)
+                n2 = self.tmp()
+                self.emit(f"{n2} = add i64 {iv}, 1")
+                self.store("i64", n2, i)
+                self.br(head)
+                self.block(done)
+                res = self.load("i1", r)
+            elif is_enum(t) or isinstance(t, UnionT):
+                pa = self.spill(t, "%a")
+                pb = self.spill(t, "%b")
+                ta = self.load("i32", self.gep(lt, pa, 0, 0))
+                tb = self.load("i32", self.gep(lt, pb, 0, 0))
+                same = self.tmp()
+                self.emit(f"{same} = icmp eq i32 {ta}, {tb}")
+                r = self.alloca("i1")
+                self.store("i1", same, r)
+                variants = t.info.variant_fields if is_enum(t) else [[("v", o)] for o in t.options]
+                cases = [(i, flds, self.label("c")) for i, flds in enumerate(variants) if flds]
+                chk, done = self.label("chk"), self.label("done")
+                self.cbr(same, chk, done)
+                self.block(chk)
+                if cases:
+                    sw = " ".join(f"i32 {i}, label %{l}" for i, _, l in cases)
+                    self.emit(f"switch i32 {ta}, label %{done} [ {sw} ]")
+                    self.f.term = True
+                    for i, flds, l in cases:
+                        self.block(l)
+                        vs = self.layout.variant_struct(flds)
+                        acc = "true"
+                        for j, (_, ft) in enumerate(flds):
+                            x = self.load(self.lt(ft), self.gep(vs, self.gep(lt, pa, 0, 1), 0, j))
+                            y = self.load(self.lt(ft), self.gep(vs, self.gep(lt, pb, 0, 1), 0, j))
+                            c = self.eq_values(ft, x, y)
+                            t2 = self.tmp()
+                            self.emit(f"{t2} = and i1 {acc}, {c}")
+                            acc = t2
+                        self.store("i1", acc, r)
+                        self.br(done)
+                self.br(done)
+                self.block(done)
+                res = self.load("i1", r)
+            elif isinstance(t, (MapT, SetT)):
+                res = self.compare("==", PtrT(VOID), "%a", "%b")
+            elif isinstance(t, NominalT) and t.info.kind == "trait":
+                x = self.extract(lt, "%a", 0)
+                y = self.extract(lt, "%b", 0)
+                res = self.compare("==", PtrT(VOID), x, y)
+            else:
+                res = "false"
+            self.ret(f"ret i1 {res}")
+            self.finish_helper(f"define internal i1 {name}({lt} %a, {lt} %b)")
+        return name
+
+    def gen_logic(self, e):
+        a = self.gen_expr(e.left)
+        self.flush_temps_branch()
+        res = self.alloca("i1")
+        self.store("i1", a, res)
+        rhs, done = self.label("lr"), self.label("ld")
+        if e.op == "and":
+            self.cbr(a, rhs, done)
+        else:
+            self.cbr(a, done, rhs)
+        self.block(rhs)
+        with self.temp_level():
+            b = self.gen_expr(e.right)
+        self.store("i1", b, res)
+        self.br(done)
+        self.block(done)
+        return self.load("i1", res)
+
+    def flush_temps_branch(self):
+        pass
+
+    def gen_coalesce(self, e):
+        t = self.ty(e)
+        lt_t = self.ty(e.left)
+        a = self.gen_expr(e.left)
+        flag = self.extract(self.lt(lt_t), a, 0)
+        res = self.alloca(self.lt(t))
+        yes, no, done = self.label("cy"), self.label("cn"), self.label("cd")
+        self.cbr(flag, yes, no)
+        self.block(yes)
+        if isinstance(resolve(t), OptT):
+            self.store(self.lt(t), a, res)
+        else:
+            inner = self.extract(self.lt(lt_t), a, 1)
+            self.store(self.lt(t), inner, res)
+        self.br(done)
+        self.block(no)
+        with self.temp_level():
+            b = self.gen_expr(e.right)
+        self.store(self.lt(t), b, res)
+        self.br(done)
+        self.block(done)
+        return self.load(self.lt(t), res)
+
+    def gen_in(self, e):
+        rt_t = resolve(self.ty(e.right))
+        coll = self.gen_borrow(e.right)
+        x = self.gen_borrow(e.left)
+        if isinstance(rt_t, ListT):
+            idx = self.call("i64", self.helper_index_of(rt_t.elem), [("ptr", coll), (self.lt(rt_t.elem), x)])
+            c = self.tmp()
+            self.emit(f"{c} = icmp sge i64 {idx}, 0")
+            return c
+        if isinstance(rt_t, (SetT, MapT)):
+            kt = rt_t.elem if isinstance(rt_t, SetT) else rt_t.k
+            kp = self.spill(kt, x)
+            p = self.rt("mica_map_get", "ptr", ["ptr", "ptr"], [coll, kp])
+            c = self.tmp()
+            self.emit(f"{c} = icmp ne ptr {p}, null")
+            return c
+        if isinstance(rt_t, RangeT):
+            lt = self.lt(rt_t)
+            et = zonk(rt_t.elem)
+            elt = self.lt(et)
+            lo = self.extract(lt, coll, 0)
+            hi = self.extract(lt, coll, 1)
+            a, b, c = self.tmp(), self.tmp(), self.tmp()
+            s = "u" if et is CHAR or (isinstance(et, Prim) and et.kind == "uint") else "s"
+            self.emit(f"{a} = icmp {s}ge {elt} {x}, {lo}")
+            self.emit(f"{b} = icmp {s}lt {elt} {x}, {hi}")
+            self.emit(f"{c} = and i1 {a}, {b}")
+            return c
+        if rt_t is STR:
+            lt_t = resolve(self.ty(e.left))
+            if lt_t is CHAR:
+                return self.rt("mica_str_contains_char", "i1", ["ptr", "i32"], [coll, x])
+            return self.rt("mica_str_contains", "i1", ["ptr", "ptr"], [coll, x])
+        if isinstance(rt_t, ArrayT):
+            p = self.spill(rt_t, coll)
+            res = self.alloca("i1")
+            self.store("i1", "false", res)
+            for i in range(rt_t.n):
+                v = self.load(self.lt(rt_t.elem), self.gep(self.lt(rt_t), p, 0, i))
+                c = self.eq_values(rt_t.elem, v, x)
+                r0 = self.load("i1", res)
+                r1 = self.tmp()
+                self.emit(f"{r1} = or i1 {r0}, {c}")
+                self.store("i1", r1, res)
+            return self.load("i1", res)
+        raise CodegenError(f"internal: `in` on {rt_t}")
+
+    def helper_index_of(self, et):
+        et = zonk(et)
+        key = ("indexof", et.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"indexof.{et}\""
+        self.helpers[key] = name
+        elt = self.lt(et)
+        with self.new_fn(None, "i64"):
+            self.list_type()
+            n = self.load("i64", self.gep("%MicaList", "%l", 0, 2))
+            data = self.load("ptr", self.gep("%MicaList", "%l", 0, 5))
+            i = self.alloca("i64")
+            self.store("i64", "0", i)
+            head, body, nxt, found, done = (self.label(x) for x in ("h", "b", "n", "f", "d"))
+            self.br(head)
+            self.block(head)
+            iv = self.load("i64", i)
+            c = self.tmp()
+            self.emit(f"{c} = icmp slt i64 {iv}, {n}")
+            self.cbr(c, body, done)
+            self.block(body)
+            v = self.load(elt, self.gep(elt, data, f"i64 {iv}"))
+            eq = self.eq_values(et, v, "%x")
+            self.cbr(eq, found, nxt)
+            self.block(found)
+            self.ret(f"ret i64 {iv}")
+            self.block(nxt)
+            n2 = self.tmp()
+            self.emit(f"{n2} = add i64 {iv}, 1")
+            self.store("i64", n2, i)
+            self.br(head)
+            self.block(done)
+            self.ret("ret i64 -1")
+            self.finish_helper(f"define internal i64 {name}(ptr %l, {elt} %x)")
+        return name
+
+    def gen_overloaded(self, e):
+        fi = e.method
+        swap = getattr(e, "swap", False)
+        recv_e, arg_e = (e.right, e.left) if swap else (e.left, e.right)
+        if getattr(e, "free_op", False):
+            a = self.gen_borrow(recv_e)
+            b = self.gen_borrow(arg_e)
+            ret_lt, ps = self.fn_sig(fi)
+            r = self.call(ret_lt, self.fn_name(fi), [(ps[0][0], a), (ps[1][0], b)])
+            if self.may_fail(fi):
+                self.err_check()
+        else:
+            r = self.call_method_values(fi, recv_e, [arg_e])
+        if getattr(e, "negate", False):
+            n = self.tmp()
+            self.emit(f"{n} = xor i1 {r}, true")
+            return n
+        return r
+
+    def call_method_values(self, fi, recv_e, arg_es):
+        rt = resolve(self.ty(recv_e))
+        recv = self.method_recv(recv_e, rt)
+        ret_lt, ps = self.fn_sig(fi)
+        args = [("ptr", recv)]
+        for (plt, _), a in zip(ps[1:], arg_es):
+            args.append((plt, self.gen_borrow(a)))
+        r = self.call(ret_lt, self.fn_name(fi), args)
+        if self.may_fail(fi):
+            self.err_check()
+        return r
+
+    def method_recv(self, recv_e, rt):
+        if is_shape(rt):
+            if self.is_addressable(recv_e):
+                return self.gen_addr(recv_e)
+            v = self.gen_borrow(recv_e)
+            return self.spill(rt, v)
+        return self.gen_borrow(recv_e)
+
+    # ---------------------------------------------------------------- calls
+    def g_Call(self, e):
+        k = getattr(e, "ckind", None)
+        if k in ("fn", "foreign"):
+            return self.gen_direct_call(e, e.fn, None)
+        if k == "method":
+            return self.gen_direct_call(e, e.fn, e.recv)
+        if k == "vmethod":
+            return self.gen_virtual_call(e)
+        if k == "tmethod":
+            return self.gen_trait_call(e)
+        if k == "closure":
+            return self.gen_closure_call(e)
+        if k == "builtin":
+            return self.gen_builtin(e)
+        if k == "prop_call":
+            return self.gen_prop(e.recv, e.bname)
+        if k == "ctor":
+            return self.gen_ctor(e)
+        if k == "variant":
+            return self.gen_variant(e)
+        raise CodegenError(f"internal: call kind {k}")
+
+    def gen_args(self, fi, cargs, refs, params_lt):
+        args = []
+        has_ref = any(refs)
+        saved = getattr(self, "_no_borrow", False)
+        if has_ref:
+            self._no_borrow = True
+        try:
+            for i, a in enumerate(cargs):
+                plt = params_lt[i] if i < len(params_lt) else None
+                if i < len(refs) and refs[i]:
+                    args.append(("ptr", self.gen_addr(a)))
+                    continue
+                v = self.gen_borrow(a)
+                at = self.ty(a)
+                lt = self.lt(at) if plt is None else plt
+                if at is CSTR or (fi is not None and fi.foreign and resolve(at) is STR and plt == "ptr"):
+                    pass
+                if plt is None:
+                    # C variadic promotion
+                    r = resolve(at)
+                    if isinstance(r, Prim) and r.is_int and r.bits < 32:
+                        v = self.num_convert(v, r, I32)
+                        lt = "i32"
+                    elif r is BOOL:
+                        v = self.num_convert(v, r, I32)
+                        lt = "i32"
+                    elif isinstance(r, Prim) and r.is_float and r.bits == 32:
+                        v = self.num_convert(v, r, FLOAT)
+                        lt = "double"
+                args.append((lt, v))
+        finally:
+            self._no_borrow = saved
+        return args
+
+    def gen_direct_call(self, e, fi, recv):
+        ret_lt, ps = self.fn_sig(fi)
+        if fi.foreign:
+            ret_lt = self.lt(fi.ret)
+            ps = [("ptr" if p.is_ref else self.lt(p.ty), f"%p{i}") for i, p in enumerate(fi.params)]
+            plts = [t for t, _ in ps]
+            args = self.gen_args(fi, e.cargs, e.refs, plts)
+            sig_params = ", ".join(plts) + (", ..." if fi.c_variadic else "")
+            if fi.cname not in self.decls:
+                self.decls[fi.cname] = f"declare {ret_lt} @{fi.cname}({sig_params})"
+            a = ", ".join(f"{t} {v}" for t, v in args)
+            if fi.c_variadic:
+                callee = f"({sig_params}) @{fi.cname}"
+            else:
+                callee = f"@{fi.cname}"
+            if ret_lt == "void":
+                self.emit(f"call void {callee}({a})")
+                r = None
+            else:
+                r = self.tmp()
+                self.emit(f"{r} = call {ret_lt} {callee}({a})")
+            if self.may_fail(fi):
+                self.err_check()
+            return r
+        args = []
+        offset = 0
+        if self.has_me(fi):
+            rt = resolve(self.ty(recv)) if recv is not None else fi.owner
+            args.append(("ptr", self.method_recv(recv, rt)))
+            offset = 1
+        plts = [t for t, _ in ps[offset:]]
+        args += self.gen_args(fi, e.cargs, e.refs, plts)
+        r = self.call(ret_lt, self.fn_name(fi), args)
+        if self.may_fail(fi):
+            self.err_check()
+        if resolve(fi.ret) is NEVER:
+            self.emit("unreachable")
+            self.f.term = True
+        return r
+
+    def gen_virtual_call(self, e):
+        fi = e.fn
+        nt = resolve(self.ty(e.recv))
+        recv = self.gen_borrow(e.recv)
+        slot = self.vtable_slot(nt, e.callee.name if isinstance(e.callee, A.Member) else e.callee.name)
+        ret_lt, ps = self.fn_sig(fi)
+        args = [("ptr", recv)] + self.gen_args(fi, e.cargs, e.refs, [t for t, _ in ps[1:]])
+        vt = self.load("ptr", self.gep("{ i64, ptr, ptr }", recv, 0, 2))
+        fp = self.gep("{ i64, ptr, ptr, [0 x ptr] }", vt, 0, 3, slot)
+        fn = self.load("ptr", fp)
+        r = self.call(ret_lt, fn, args)
+        self.err_check()
+        return r
+
+    def gen_trait_call(self, e):
+        tt = resolve(self.ty(e.recv))
+        tv = self.gen_borrow(e.recv)
+        obj = self.extract("{ ptr, ptr }", tv, 0)
+        it = self.extract("{ ptr, ptr }", tv, 1)
+        reqs = self.checker.trait_requirements(tt)
+        name, decl, owner_tr = reqs[e.slot]
+        ret_t = self.checker.resolve_type(decl.ret, dict(owner_tr.subst), decl.module) if decl.ret else VOID
+        ret_lt = self.lt(ret_t)
+        plts = ["ptr" if p.is_ref else self.lt(self.checker.resolve_type(p.type, dict(owner_tr.subst), decl.module))
+                for p in decl.params]
+        args = [("ptr", obj)] + self.gen_args(None, e.cargs, e.refs, plts)
+        fp = self.gep("[0 x ptr]", it, 0, e.slot)
+        fn = self.load("ptr", fp)
+        r = self.call(ret_lt, fn, args)
+        self.err_check()
+        return r
+
+    def gen_closure_call(self, e):
+        ft = resolve(self.ty(e.callee))
+        clo = self.gen_borrow(e.callee)
+        fn = self.extract("{ ptr, ptr }", clo, 0)
+        env = self.extract("{ ptr, ptr }", clo, 1)
+        plts = [self.lt(p) for p in ft.params]
+        args = [("ptr", env)] + self.gen_args(None, e.cargs, e.refs, plts)
+        ret_lt = self.lt(ft.ret)
+        r = self.call(ret_lt, fn, args)
+        self.err_check()
+        if resolve(ft.ret) is NEVER:
+            self.emit("unreachable")
+            self.f.term = True
+        return r
+
+    # ---------------------------------------------------------------- objects
+    def new_object(self, nt, given, pre=None):
+        """Allocate and initialise an object; `given` maps field index -> owned value."""
+        st = self.layout.object_struct(nt)
+        size = self.sizeof(st)
+        drop = self.object_drop_fn(nt)
+        if pre:
+            pre()
+        p = self.rt("mica_alloc", "ptr", ["i64", "ptr"], [size, drop])
+        self.store("ptr", self.vtable_ref(nt), self.gep(st, p, 0, 2))
+        for i, f in enumerate(nt.fields):
+            if i in given:
+                v = given[i]
+            elif f[2] is not None:
+                with self.temp_level():
+                    v = self.gen_expr(f[2])
+            else:
+                continue
+            self.store(self.lt(f[1]), v, self.gep(st, p, 0, 3 + i))
+        return p
+
+    def gen_ctor(self, e):
+        nt = resolve(self.ty(e))
+        self.checker.ensure_fields(nt)
+        if nt.info.kind == "object":
+            given = {}
+            if e.init is None:
+                for i, v in enumerate(e.field_vals):
+                    if v is not None:
+                        given[i] = self.gen_expr(v)
+            p = self.new_object(nt, given)
+            if e.init is not None:
+                fi = e.init
+                ret_lt, ps = self.fn_sig(fi)
+                args = [("ptr", p)] + self.gen_args(fi, e.cargs, e.refs, [t for t, _ in ps[1:]])
+                self.call("void", self.fn_name(fi), args)
+                if self.may_fail(fi):
+                    self.add_temp(nt, p)
+                    self.err_check()
+                    self.f.temps[-1].pop()
+            return p
+        # shape (value type)
+        lt = self.lt(nt)
+        if e.init is not None:
+            a = self.alloca(lt)
+            acc = self.shape_defaults(nt, {})
+            self.store(lt, acc, a)
+            fi = e.init
+            ret_lt, ps = self.fn_sig(fi)
+            args = [("ptr", a)] + self.gen_args(fi, e.cargs, e.refs, [t for t, _ in ps[1:]])
+            self.call("void", self.fn_name(fi), args)
+            if self.may_fail(fi):
+                self.err_check()
+            return self.load(lt, a)
+        given = {}
+        for i, v in enumerate(e.field_vals):
+            if v is not None:
+                given[i] = self.gen_expr(v)
+        return self.shape_defaults(nt, given)
+
+    def shape_defaults(self, nt, given):
+        lt = self.lt(nt)
+        acc = "zeroinitializer"
+        for i, f in enumerate(nt.fields):
+            if i in given:
+                v = given[i]
+            elif f[2] is not None:
+                with self.temp_level():
+                    v = self.gen_expr(f[2])
+            else:
+                continue
+            acc = self.insert(lt, acc, self.lt(f[1]), v, i)
+        return acc
+
+    def object_drop_fn(self, nt):
+        key = ("objdrop", nt.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"objdrop.{nt}\""
+        self.helpers[key] = name
+        drop_fi = getattr(nt, "drop_fn", None)
+        if drop_fi is None:
+            self.checker.instantiate_drop(nt)
+            drop_fi = getattr(nt, "drop_fn", None)
+        with self.new_fn():
+            st = self.layout.object_struct(nt)
+            if drop_fi is not None:
+                # keep the object alive while user code runs
+                self.store("i64", "1", self.gep(st, "%p", 0, 0))
+                self.call("void", self.fn_name(drop_fi), [("ptr", "%p")])
+                self.rt("mica_discard_error", "void", [], [])
+            for i, f in enumerate(nt.fields):
+                if self.needs_drop(f[1]):
+                    self.drop_at(f[1], self.gep(st, "%p", 0, 3 + i))
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %p)")
+        return name
+
+    def gen_variant(self, e):
+        nt = resolve(self.ty(e))
+        lt = self.lt(nt)
+        fields = nt.info.variants[e.vindex][2]
+        a = self.alloca(lt)
+        self.store(lt, "zeroinitializer", a)
+        self.store("i32", str(e.vindex), self.gep(lt, a, 0, 0))
+        pl = self.gep(lt, a, 0, 1)
+        vs = self.layout.variant_struct(fields)
+        for j, ((fname, ft), v) in enumerate(zip(fields, e.cargs)):
+            val = self.gen_expr(v)
+            self.store(self.lt(ft), val, self.gep(vs, pl, 0, j))
+        return self.load(lt, a)
+
+    # ---------------------------------------------------------------- vtables
+    def vtable_slots(self, nt):
+        chain = []
+        c = nt
+        while c is not None:
+            chain.append(c)
+            c = c.base
+        slots = []
+        for c in reversed(chain):
+            names = sorted(self.checker.virtual.get(c.info.id, ()))
+            for n in names:
+                if n not in slots:
+                    slots.append(n)
+        return slots
+
+    def vtable_slot(self, nt, name):
+        slots = self.vtable_slots(nt)
+        if name not in slots:
+            raise CodegenError(f"internal: no vtable slot {name} for {nt}")
+        return slots.index(name)
+
+    def vtable_ref(self, nt):
+        key = nt.key()
+        if key not in self.vtables:
+            self.vtables[key] = (f"@{qname('vt.' + str(nt))}", nt)
+        return self.vtables[key][0]
+
+    def gen_vtables(self):
+        done = set()
+        while True:
+            pending = [(k, v) for k, v in self.vtables.items() if k not in done]
+            if not pending:
+                break
+            for key, (name, nt) in pending:
+                done.add(key)
+                slots = self.vtable_slots(nt)
+                parent = self.vtable_ref(nt.base) if nt.base is not None else "null"
+                fns = []
+                for s in slots:
+                    fi = self.checker.vtable_impl(nt, s)
+                    if fi is None:
+                        fns.append("ptr null")
+                        continue
+                    if fi.id not in self.emitted:
+                        self.emitted.add(fi.id)
+                        self.gen_function(fi)
+                    fns.append(f"ptr {self.fn_name(fi)}")
+                nm = self.const_str(str(nt))
+                arr = f"[{len(fns)} x ptr] [{', '.join(fns)}]" if fns else "[0 x ptr] zeroinitializer"
+                self.globals.append(
+                    f"{name} = internal constant {{ i64, ptr, ptr, [{len(fns)} x ptr] }} "
+                    f"{{ i64 {nt.info.id}, ptr {parent}, ptr {nm}, {arr} }}")
+
+    def itable_ref(self, cls, trait):
+        key = (cls.key(), trait.key())
+        if key not in self.itables:
+            self.itables[key] = (f"@{qname('it.' + str(cls) + '.' + str(trait))}", cls, trait)
+        return self.itables[key][0]
+
+    def gen_itables(self):
+        for key, (name, cls, trait) in list(self.itables.items()):
+            entry = self.checker.trait_impls.get(key)
+            impls = entry[2] if entry else []
+            fns = []
+            for fi in impls or []:
+                if fi is None:
+                    fns.append("ptr null")
+                    continue
+                if fi.id not in self.emitted:
+                    self.emitted.add(fi.id)
+                    self.gen_function(fi)
+                fns.append(f"ptr {self.fn_name(fi)}")
+            arr = f"[{len(fns)} x ptr] [{', '.join(fns)}]" if fns else "[0 x ptr] zeroinitializer"
+            self.globals.append(f"{name} = internal constant {arr}")
+
+    def to_trait(self, obj, cls, trait):
+        it = self.itable_ref(cls, trait)
+        v = self.insert("{ ptr, ptr }", "undef", "ptr", obj, 0)
+        return self.insert("{ ptr, ptr }", v, "ptr", it, 1)
+
+    # ---------------------------------------------------------------- lambdas
+    def g_Lambda(self, e):
+        return self.gen_lambda(e)
+
+    def gen_lambda(self, e):
+        fi = e.fn
+        if fi.id not in self.emitted:
+            self.emitted.add(fi.id)
+            saved = self.f
+            self.gen_function(fi)
+            self.f = saved
+        fname = self.fn_name(fi)
+        n = len(fi.captures)
+        if n == 0:
+            env = "null"
+        else:
+            et = self.env_type(n)
+            size = self.sizeof(et)
+            env = self.rt("mica_alloc", "ptr", ["i64", "ptr"], [size, self.env_drop_fn(n)])
+            for k, v in enumerate(fi.captures):
+                bp = self.box_ptr_of(v)
+                self.rt("mica_retain", "void", ["ptr"], [bp])
+                self.store("ptr", bp, self.gep(et, env, 0, 2 + k))
+        c = self.insert("{ ptr, ptr }", "undef", "ptr", fname, 0)
+        return self.insert("{ ptr, ptr }", c, "ptr", env, 1)
+
+    def box_ptr_of(self, v):
+        mode, p = self.f.slots[v.id]
+        if mode == "box":
+            return self.load("ptr", p)
+        if mode == "env":
+            et = self.env_type(len(self.f.fi.captures))
+            return self.load("ptr", self.gep(et, self.f.env, 0, 2 + p))
+        raise CodegenError(f"internal: captured variable `{v.name}` is not boxed ({mode})")
+
+    def env_drop_fn(self, n):
+        key = ("envdrop", n)
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"envdrop.{n}\""
+        self.helpers[key] = name
+        with self.new_fn():
+            et = self.env_type(n)
+            for k in range(n):
+                b = self.load("ptr", self.gep(et, "%p", 0, 2 + k))
+                self.rt("mica_release", "void", ["ptr"], [b])
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %p)")
+        return name
+
+    # ---------------------------------------------------------------- members
+    def g_Member(self, e):
+        k = getattr(e, "mkind", None)
+        t = self.ty(e)
+        if k == "field":
+            ot = e.owner_type
+            if ot.info.kind == "object":
+                obj = self.gen_borrow(e.obj)
+                p = self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
+                v = self.load(self.lt(t), p)
+                self.retain(t, v)
+                return v
+            if self.is_addressable(e.obj):
+                p = self.gen_addr(e)
+                v = self.load(self.lt(t), p)
+                self.retain(t, v)
+                return v
+            sv = self.gen_borrow(e.obj)
+            v = self.extract(self.lt(ot), sv, e.index)
+            self.retain(t, v)
+            return v
+        if k == "tuple":
+            tt = resolve(self.ty(e.obj))
+            if self.is_addressable(e.obj):
+                p = self.gen_addr(e)
+                v = self.load(self.lt(t), p)
+            else:
+                tv = self.gen_borrow(e.obj)
+                v = self.extract(self.lt(tt), tv, e.index)
+            self.retain(t, v)
+            return v
+        if k == "prop":
+            return self.gen_prop(e.obj, e.prop)
+        if k == "enum":
+            return self.enum_const(e.etype, e.vindex)
+        if k == "gvar":
+            v = self.load(self.lt(t), self.global_name(e.var))
+            self.retain(t, v)
+            return v
+        if k == "gfn":
+            return self.gen_expr(e.fnref)
+        raise CodegenError(f"internal: member kind {k}")
+
+    def gen_prop(self, obj_e, prop):
+        ot = resolve(self.ty(obj_e))
+        if prop in ("len", "isEmpty"):
+            if isinstance(ot, ArrayT):
+                n = str(ot.n)
+            else:
+                o = self.gen_borrow(obj_e)
+                if isinstance(ot, ViewT):
+                    n = self.extract("{ ptr, i64, ptr }", o, 1)
+                else:
+                    n = self.load("i64", self.gep("{ i64, ptr, i64 }", o, 0, 2))
+            if prop == "len":
+                return n
+            c = self.tmp()
+            self.emit(f"{c} = icmp eq i64 {n}, 0")
+            return c
+        if prop == "cap":
+            o = self.gen_borrow(obj_e)
+            self.list_type()
+            return self.load("i64", self.gep("%MicaList", o, 0, 3))
+        if isinstance(ot, RangeT):
+            o = self.gen_borrow(obj_e)
+            if prop in ("lo", "start"):
+                return self.extract(self.lt(ot), o, 0)
+            return self.extract(self.lt(ot), o, 1)
+        if is_enum(ot) and prop == "name":
+            o = self.gen_borrow(obj_e)
+            return self.enum_name(ot, o)
+        if is_enum(ot) and prop == "index":
+            o = self.gen_borrow(obj_e)
+            if ot.info.has_payload:
+                tg = self.extract(self.lt(ot), o, 0)
+                return self.num_convert(tg, I32, INT)
+            return self.num_convert(o, ot.info.base_int, INT)
+        if isinstance(ot, Prim) and prop in ("min", "max"):
+            if ot.is_float:
+                import sys
+                v = sys.float_info.max if ot.bits == 64 else 3.4028234663852886e38
+                return self.fconst(v if prop == "max" else -v, ot)
+            from .typesys import int_range
+            lo, hi = int_range(ot)
+            return self.iconst(hi if prop == "max" else lo, ot)
+        raise CodegenError(f"internal: property {prop} on {ot}")
+
+    def enum_name(self, t, v):
+        res = self.alloca("ptr")
+        self.store("ptr", self.const_str("?"), res)
+        done = self.label("en")
+        lt = self.lt(t)
+        if t.info.has_payload:
+            tag = self.extract(lt, v, 0)
+            cases = [(str(i), name) for i, (name, _, _) in enumerate(t.info.variants)]
+            tlt = "i32"
+        else:
+            tag = v
+            cases = [(str(val), name) for (name, val, _) in t.info.variants]
+            tlt = lt
+        labels = []
+        seen = set()
+        for val, name in cases:
+            if val in seen:
+                continue
+            seen.add(val)
+            labels.append((val, name, self.label("ec")))
+        sw = " ".join(f"{tlt} {val}, label %{l}" for val, _, l in labels)
+        self.emit(f"switch {tlt} {tag}, label %{done} [ {sw} ]")
+        self.f.term = True
+        for val, name, l in labels:
+            self.block(l)
+            self.store("ptr", self.const_str(name), res)
+            self.br(done)
+        self.block(done)
+        return self.load("ptr", res)
+
+    # ---------------------------------------------------------------- indexing & addresses
+    def is_addressable(self, e):
+        if isinstance(e, A.Name):
+            r = getattr(e, "ref", None)
+            return r is not None and (r[0] == "field" or (r[0] == "var" and r[1].kind != "narrow"))
+        if isinstance(e, A.Me):
+            return True
+        if isinstance(e, A.Member):
+            k = getattr(e, "mkind", None)
+            if k == "field":
+                return e.owner_type.info.kind == "object" or self.is_addressable(e.obj)
+            if k == "tuple":
+                return self.is_addressable(e.obj)
+            return k == "gvar"
+        if isinstance(e, A.Index):
+            k = getattr(e, "ikind", None)
+            if k == "array":
+                return self.is_addressable(e.obj)
+            return k in ("list", "view", "ptr")
+        if isinstance(e, A.Deref):
+            return True
+        return False
+
+    def gen_addr(self, e):
+        if isinstance(e, A.Name):
+            r = e.ref
+            if r[0] == "var":
+                return self.var_addr(r[1])
+            if r[0] == "field":
+                return self.field_addr_me(r[1], r[2], r[3])
+        if isinstance(e, A.Me):
+            v = e.ref[1]
+            mode, p = self.f.slots[v.id]
+            if mode == "ref":
+                return self.load("ptr", p)
+            return self.var_addr(v)
+        if isinstance(e, A.Member):
+            k = e.mkind
+            if k == "field":
+                ot = e.owner_type
+                if ot.info.kind == "object":
+                    obj = self.gen_borrow(e.obj)
+                    return self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
+                base = self.gen_addr(e.obj) if self.is_addressable(e.obj) else self.spill(ot, self.gen_borrow(e.obj))
+                return self.gep(self.lt(ot), base, 0, e.index)
+            if k == "tuple":
+                tt = resolve(self.ty(e.obj))
+                base = self.gen_addr(e.obj) if self.is_addressable(e.obj) else self.spill(tt, self.gen_borrow(e.obj))
+                return self.gep(self.lt(tt), base, 0, e.index)
+            if k == "gvar":
+                return self.global_name(e.var)
+        if isinstance(e, A.Index):
+            k = e.ikind
+            ot = resolve(self.ty(e.obj))
+            if k == "list":
+                l = self.gen_borrow(e.obj)
+                i = self.gen_borrow(e.index)
+                return self.list_elem_addr(l, i, ot.elem, e.span)
+            if k == "array":
+                base = self.gen_addr(e.obj) if self.is_addressable(e.obj) else self.spill(ot, self.gen_borrow(e.obj))
+                i = self.gen_borrow(e.index)
+                self.bounds_check(i, str(ot.n), e.span)
+                return self.gep(self.lt(ot), base, 0, f"i64 {i}")
+            if k == "view":
+                v = self.gen_borrow(e.obj)
+                i = self.gen_borrow(e.index)
+                n = self.extract("{ ptr, i64, ptr }", v, 1)
+                self.bounds_check(i, n, e.span)
+                d = self.extract("{ ptr, i64, ptr }", v, 0)
+                return self.gep(self.lt(ot.elem), d, f"i64 {i}")
+            if k == "ptr":
+                p = self.gen_borrow(e.obj)
+                i = self.gen_borrow(e.index)
+                pt = resolve(ot.pointee)
+                t = self.tmp()
+                self.emit(f"{t} = getelementptr {self.lt(pt) if pt is not VOID else 'i8'}, ptr {p}, i64 {i}")
+                return t
+            if k == "map":
+                m = self.gen_borrow(e.obj)
+                key = self.gen_borrow(e.index)
+                kp = self.spill(ot.k, key)
+                p = self.rt("mica_map_get", "ptr", ["ptr", "ptr"], [m, kp])
+                self.null_panic(p, "mica_panic_key", e.span)
+                return p
+        if isinstance(e, A.Deref):
+            return self.gen_borrow(e.expr)
+        # temporary: materialise
+        t = self.ty(e)
+        v = self.gen_borrow(e)
+        return self.spill(t, v)
+
+    def bounds_check(self, i, n, span):
+        if self.f.fi is not None and self.f.fi.unsafe and False:
+            return
+        c = self.tmp()
+        self.emit(f"{c} = icmp uge i64 {i}, {n}")
+        bad, ok = self.label("oob"), self.label("inb")
+        self.emit(f"br i1 {c}, label %{bad}, label %{ok}, !prof !{self.weights()}")
+        self.f.term = True
+        self.block(bad)
+        self.rt("mica_panic_index", "void", ["i64", "i64", "ptr"], [i, n, self.loc(span)])
+        self.emit("unreachable")
+        self.f.term = True
+        self.block(ok)
+
+    def list_elem_addr(self, l, i, et, span):
+        self.list_type()
+        n = self.load("i64", self.gep("%MicaList", l, 0, 2))
+        self.bounds_check(i, n, span)
+        data = self.load("ptr", self.gep("%MicaList", l, 0, 5))
+        return self.gep(self.lt(et), data, f"i64 {i}")
+
+    def g_Index(self, e):
+        k = e.ikind
+        t = self.ty(e)
+        ot = resolve(self.ty(e.obj))
+        if k in ("list", "array", "view", "ptr", "map"):
+            if k == "array" and not self.is_addressable(e.obj):
+                av = self.gen_borrow(e.obj)
+                c = None
+                if isinstance(e.index, A.IntLit):
+                    c = e.index.value
+                if c is not None:
+                    v = self.extract(self.lt(ot), av, c)
+                    self.retain(t, v)
+                    return v
+            p = self.gen_addr(e)
+            v = self.load(self.lt(t), p)
+            self.retain(t, v)
+            return v
+        if k == "str":
+            s = self.gen_borrow(e.obj)
+            i = self.gen_borrow(e.index)
+            return self.rt("mica_str_byte", "i8", ["ptr", "i64", "ptr"], [s, i, self.loc(e.span)])
+        if k in ("slice_list", "slice_str", "slice_view", "slice_array"):
+            rng = self.gen_borrow(e.index)
+            rt_ = resolve(self.ty(e.index))
+            lo = self.extract(self.lt(rt_), rng, 0)
+            hi = self.extract(self.lt(rt_), rng, 1)
+            if k == "slice_list":
+                l = self.gen_borrow(e.obj)
+                return self.rt("mica_list_slice", "ptr", ["ptr", "i64", "i64", "ptr", "ptr"],
+                               [l, lo, hi, self.retain_fn_ref(ot.elem), self.loc(e.span)])
+            if k == "slice_str":
+                s = self.gen_borrow(e.obj)
+                return self.rt("mica_str_slice", "ptr", ["ptr", "i64", "i64", "ptr"], [s, lo, hi, self.loc(e.span)])
+            if k == "slice_array":
+                base = self.gen_addr(e.obj)
+                lst = self.rt("mica_list_new", "ptr", ["i64", "ptr", "i64"],
+                              [self.sizeof(self.lt(ot.elem)), self.drop_fn_ref(ot.elem), "0"])
+                view = self.make_view(base, str(ot.n), "null")
+                raise CodegenError("array slicing is not implemented yet; use .view() or .toList()")
+            v = self.gen_borrow(e.obj)
+            n = self.extract("{ ptr, i64, ptr }", v, 1)
+            c1, c2, c3, c4 = self.tmp(), self.tmp(), self.tmp(), self.tmp()
+            self.emit(f"{c1} = icmp slt i64 {lo}, 0")
+            self.emit(f"{c2} = icmp sgt i64 {hi}, {n}")
+            self.emit(f"{c3} = icmp sgt i64 {lo}, {hi}")
+            self.emit(f"{c4} = or i1 {c1}, {c2}")
+            c5 = self.tmp()
+            self.emit(f"{c5} = or i1 {c4}, {c3}")
+            bad, ok = self.label("vs"), self.label("vok")
+            self.cbr(c5, bad, ok)
+            self.block(bad)
+            self.rt("mica_panic_index", "void", ["i64", "i64", "ptr"], [hi, n, self.loc(e.span)])
+            self.emit("unreachable")
+            self.f.term = True
+            self.block(ok)
+            d = self.extract("{ ptr, i64, ptr }", v, 0)
+            nd = self.gep(self.lt(ot.elem), d, f"i64 {lo}")
+            ln = self.tmp()
+            self.emit(f"{ln} = sub i64 {hi}, {lo}")
+            owner = self.extract("{ ptr, i64, ptr }", v, 2)
+            self.rt("mica_retain", "void", ["ptr"], [owner])
+            return self.make_view(nd, ln, owner)
+        if k == "op":
+            return self.call_method_values(e.method, e.obj, [e.index])
+        raise CodegenError(f"internal: index kind {k}")
+
+    def make_view(self, data, n, owner):
+        lt = "{ ptr, i64, ptr }"
+        a = self.insert(lt, "undef", "ptr", data, 0)
+        b = self.insert(lt, a, "i64", n, 1)
+        return self.insert(lt, b, "ptr", owner, 2)
+
+    # ---------------------------------------------------------------- casts & conversions
+    def num_convert(self, v, src, dst):
+        s, d = resolve(src), resolve(dst)
+        slt, dlt = self.lt(s), self.lt(d)
+        if slt == dlt:
+            return v
+        r = self.tmp()
+        sk = "float" if s.kind == "float" else ("uint" if s.kind in ("uint", "char", "bool") else "int")
+        dk = "float" if d.kind == "float" else "int"
+        sb = s.bits
+        db = d.bits
+        if sk != "float" and dk == "int":
+            if db > sb:
+                self.emit(f"{r} = {'sext' if sk == 'int' else 'zext'} {slt} {v} to {dlt}")
+            else:
+                self.emit(f"{r} = trunc {slt} {v} to {dlt}")
+            return r
+        if sk != "float" and dk == "float":
+            self.emit(f"{r} = {'sitofp' if sk == 'int' else 'uitofp'} {slt} {v} to {dlt}")
+            return r
+        if sk == "float" and dk == "int":
+            signed = d.kind == "int"
+            if d is BOOL:
+                self.emit(f"{r} = fcmp une {slt} {v}, 0.0")
+                return r
+            intr = f"llvm.fpto{'s' if signed else 'u'}i.sat.{dlt}.{'f32' if sb == 32 else 'f64'}"
+            self.decl(intr, dlt, slt)
+            self.emit(f"{r} = call {dlt} @{intr}({slt} {v})")
+            return r
+        if sk == "float" and dk == "float":
+            self.emit(f"{r} = {'fpext' if db > sb else 'fptrunc'} {slt} {v} to {dlt}")
+            return r
+        raise CodegenError(f"internal: convert {s} -> {d}")
+
+    def g_Cast(self, e):
+        k = e.ckind
+        st = self.ty(e.expr)
+        t = self.ty(e)
+        if k == "same" or k == "upcast":
+            return self.gen_expr(e.expr)
+        v = self.gen_expr(e.expr)
+        if k == "num":
+            if resolve(t) is BOOL:
+                r = self.tmp()
+                if resolve(st).is_float:
+                    self.emit(f"{r} = fcmp une {self.lt(st)} {v}, 0.0")
+                else:
+                    self.emit(f"{r} = icmp ne {self.lt(st)} {v}, 0")
+                return r
+            return self.num_convert(v, st, t)
+        if k == "enum2int":
+            return self.num_convert(v, resolve(st).info.base_int, t)
+        if k == "int2enum":
+            return self.num_convert(v, st, resolve(t).info.base_int)
+        if k == "ptr":
+            return v
+        if k == "ptrint":
+            r = self.tmp()
+            if isinstance(resolve(st), PtrT):
+                self.emit(f"{r} = ptrtoint ptr {v} to {self.lt(t)}")
+            else:
+                self.emit(f"{r} = inttoptr {self.lt(st)} {v} to ptr")
+            return r
+        if k == "downcast":
+            target = resolve(resolve(t).inner)
+            s = resolve(st)
+            obj = self.extract(self.lt(s), v, 0) if isinstance(s, NominalT) and s.info.kind == "trait" else v
+            ok = self.is_instance(obj, target)
+            lt = self.lt(t)
+            res = self.alloca(lt)
+            self.store(lt, "zeroinitializer", res)
+            yes, no, done = self.label("dy"), self.label("dn"), self.label("dd")
+            self.cbr(ok, yes, no)
+            self.block(yes)
+            a = self.insert(lt, "undef", "i1", "true", 0)
+            b = self.insert(lt, a, "ptr", obj, 1)
+            self.store(lt, b, res)
+            self.br(done)
+            self.block(no)
+            self.release(st, v)
+            self.br(done)
+            self.block(done)
+            return self.load(lt, res)
+        if k == "implicit":
+            for kind, ty2 in e.steps:
+                v = self.apply_conversion(kind, v, st, ty2)
+                st = ty2
+            return v
+        raise CodegenError(f"internal: cast {k}")
+
+    def g_Convert(self, e):
+        v = self.gen_expr(e.expr)
+        return self.apply_conversion(e.kind, v, self.ty(e.expr), self.ty(e))
+
+    def convert_value(self, v, src, dst, cast=False):
+        s, d = resolve(src), resolve(dst)
+        if s == d:
+            return v
+        if isinstance(s, Prim) and isinstance(d, Prim):
+            return self.num_convert(v, s, d)
+        if isinstance(d, OptT):
+            return self.apply_conversion("opt", self.convert_value(v, s, d.inner), d.inner, d)
+        return v
+
+    def apply_conversion(self, kind, v, src, dst):
+        s, d = resolve(src), resolve(dst)
+        if kind == "num":
+            return self.num_convert(v, s, d)
+        if kind == "opt":
+            lt = self.lt(d)
+            a = self.insert(lt, "undef", "i1", "true", 0)
+            return self.insert(lt, a, self.lt(d.inner), v, 1)
+        if kind in ("upcast", "ptrcast"):
+            return v
+        if kind == "trait":
+            return self.to_trait(v, s, d)
+        if kind == "cstr":
+            r = self.tmp()
+            self.emit(f"{r} = getelementptr inbounds {{ i64, ptr, i64, [0 x i8] }}, ptr {v}, i32 0, i32 3")
+            self.add_temp(STR, v)
+            return r
+        if kind == "view":
+            self.list_type()
+            n = self.load("i64", self.gep("%MicaList", v, 0, 2))
+            data = self.load("ptr", self.gep("%MicaList", v, 0, 5))
+            return self.make_view(data, n, v)
+        if kind == "union":
+            lt = self.lt(d)
+            a = self.alloca(lt)
+            self.store(lt, "zeroinitializer", a)
+            self.store("i32", str(d.tag_of(s)), self.gep(lt, a, 0, 0))
+            self.store(self.lt(s), v, self.gep(lt, a, 0, 1))
+            return self.load(lt, a)
+        raise CodegenError(f"internal: conversion {kind}")
+
+    def g_IsExpr(self, e):
+        st = self.ty(e.expr)
+        v = self.gen_borrow(e.expr)
+        if e.target is None:
+            if isinstance(resolve(st), PtrT):
+                c = self.tmp()
+                self.emit(f"{c} = icmp eq ptr {v}, null")
+                return c
+            flag = self.extract(self.lt(st), v, 0)
+            c = self.tmp()
+            self.emit(f"{c} = xor i1 {flag}, true")
+            return c
+        p = self.spill(st, v)
+        return self.type_test(st, p, zonk(e.target_ty))
+
+    def g_AddressOf(self, e):
+        x = e.expr
+        if isinstance(x, A.Name) and x.ref[0] == "fn":
+            return self.fn_name(x.ref[1])
+        return self.gen_addr(x)
+
+    def g_Deref(self, e):
+        p = self.gen_borrow(e.expr)
+        t = self.ty(e)
+        v = self.load(self.lt(t), p)
+        self.retain(t, v)
+        return v
+
+    def g_Alloc(self, e):
+        et = zonk(e.elem_ty)
+        size = self.sizeof(self.lt(et))
+        if e.count is not None:
+            n = self.gen_expr(e.count)
+            s2 = self.tmp()
+            self.emit(f"{s2} = mul i64 {size}, {n}")
+            size = s2
+        return self.rt("mica_raw_alloc", "ptr", ["i64"], [size])
+
+    def g_SizeOf(self, e):
+        return self.sizeof(self.lt(zonk(e.size_ty)))
+
+    def g_WhenExpr(self, e):
+        t = self.ty(e)
+        c = self.gen_expr(e.cond)
+        res = self.alloca(self.lt(t))
+        yes, no, done = self.label("wy"), self.label("wn"), self.label("wd")
+        self.cbr(c, yes, no)
+        self.block(yes)
+        with self.temp_level():
+            a = self.gen_expr(e.then)
+        self.store(self.lt(t), a, res)
+        self.br(done)
+        self.block(no)
+        with self.temp_level():
+            b = self.gen_expr(e.other)
+        self.store(self.lt(t), b, res)
+        self.br(done)
+        self.block(done)
+        return self.load(self.lt(t), res)
+
+    def g_MatchExpr(self, e):
+        t = self.ty(e)
+        lt = self.lt(t)
+        st = self.ty(e.subject)
+        sv = self.gen_borrow(e.subject)
+        sp = self.spill(st, sv)
+        res = self.alloca(lt)
+        end = self.label("mxe")
+        for arm in e.arms:
+            nxt = self.label("mxa")
+            self.gen_arm_test(arm, st, sp, nxt)
+            v = self.gen_expr(arm.body)
+            self.store(lt, v, res)
+            sc = self.f.scopes.pop()
+            if not self.f.term:
+                self.cleanup_scope(sc)
+            lst = self.f.temps.pop()
+            if not self.f.term:
+                for tt, vv in reversed(lst):
+                    self.release(tt, vv)
+            self.br(end)
+            self.block(nxt)
+        self.rt("mica_panic", "void", ["ptr", "ptr"], [self.cstr("no match arm matched"), self.loc(e.span)])
+        self.emit("unreachable")
+        self.f.term = True
+        self.block(end)
+        return self.load(lt, res)
+
+    def g_WaitExpr(self, e):
+        k = e.wkind
+        if k == "sleep":
+            v = self.gen_expr(e.expr)
+            self.rt("mica_sleep", "void", ["double"], [v])
+            return None
+        if k == "future":
+            f = self.gen_borrow(e.expr)
+            t = self.ty(e)
+            p = self.rt("mica_future_wait", "ptr", ["ptr"], [f])
+            self.err_check()
+            if t is VOID:
+                return None
+            v = self.load(self.lt(t), p)
+            self.retain(t, v)
+            return v
+        if k == "all":
+            lst = self.gen_borrow(e.expr)
+            raise CodegenError("waiting on a list of futures is not implemented yet; wait on each one")
+        raise CodegenError("internal: wait")
+
+    # ---------------------------------------------------------------- to-string
+    def to_str(self, e):
+        sb = self.alloca("{ ptr, i64, i64 }")
+        self.rt("mica_sb_init", "void", ["ptr"], [sb])
+        self.append_expr(sb, e)
+        return self.rt("mica_sb_finish", "ptr", ["ptr"], [sb])
+
+    def append_value(self, sb, t, v, quoted=False):
+        t = resolve(t)
+        if t is STR:
+            if quoted:
+                self.rt("mica_sb_str_quoted", "void", ["ptr", "ptr"], [sb, v])
+            else:
+                self.rt("mica_sb_str", "void", ["ptr", "ptr"], [sb, v])
+            return
+        if t is CHAR:
+            self.rt("mica_sb_char_quoted" if quoted else "mica_sb_char", "void", ["ptr", "i32"], [sb, v])
+            return
+        if t is BOOL:
+            self.rt("mica_sb_bool", "void", ["ptr", "i1"], [sb, v])
+            return
+        if isinstance(t, Prim) and t.is_float:
+            if t.bits == 32:
+                self.rt("mica_sb_f32", "void", ["ptr", "float"], [sb, v])
+            else:
+                self.rt("mica_sb_f64", "void", ["ptr", "double"], [sb, v])
+            return
+        if isinstance(t, Prim) and t.is_int:
+            if t.kind == "int":
+                self.rt("mica_sb_i64", "void", ["ptr", "i64"], [sb, self.num_convert(v, t, INT)])
+            else:
+                self.rt("mica_sb_u64", "void", ["ptr", "i64"], [sb, self.num_convert(v, t, U64)])
+            return
+        if isinstance(t, PtrT) or t is CSTR:
+            self.rt("mica_sb_ptr", "void", ["ptr", "ptr"], [sb, v])
+            return
+        if is_enum(t) and not t.info.has_payload:
+            name = self.enum_name(t, v)
+            self.rt("mica_sb_str", "void", ["ptr", "ptr"], [sb, name])
+            return
+        self.call("void", self.helper_tostr(t), [("ptr", sb), (self.lt(t), v)])
+
+    def sbc(self, sb, s):
+        if s:
+            self.rt("mica_sb_cstr", "void", ["ptr", "ptr", "i64"], [sb, self.cstr(s), str(len(s.encode("utf-8")))])
+
+    def helper_tostr(self, t):
+        t = zonk(t)
+        key = ("tostr", t.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"tostr.{t}\""
+        self.helpers[key] = name
+        lt = self.lt(t)
+        with self.new_fn():
+            sb, v = "%sb", "%v"
+            if isinstance(t, (ListT, ArrayT, ViewT)):
+                et = zonk(t.elem)
+                elt = self.lt(et)
+                if isinstance(t, ListT):
+                    self.list_type()
+                    n = self.load("i64", self.gep("%MicaList", v, 0, 2))
+                    data = self.load("ptr", self.gep("%MicaList", v, 0, 5))
+                elif isinstance(t, ViewT):
+                    n = self.extract(lt, v, 1)
+                    data = self.extract(lt, v, 0)
+                else:
+                    n = str(t.n)
+                    data = self.spill(t, v)
+                self.sbc(sb, "[")
+                i = self.alloca("i64")
+                self.store("i64", "0", i)
+                head, body, done = self.label("h"), self.label("b"), self.label("d")
+                self.br(head)
+                self.block(head)
+                iv = self.load("i64", i)
+                c = self.tmp()
+                self.emit(f"{c} = icmp slt i64 {iv}, {n}")
+                self.cbr(c, body, done)
+                self.block(body)
+                first = self.tmp()
+                self.emit(f"{first} = icmp eq i64 {iv}, 0")
+                sep, nosep = self.label("s"), self.label("ns")
+                self.cbr(first, nosep, sep)
+                self.block(sep)
+                self.sbc(sb, ", ")
+                self.br(nosep)
+                self.block(nosep)
+                ev = self.load(elt, self.gep(elt, data, f"i64 {iv}"))
+                self.append_value(sb, et, ev, quoted=True)
+                n2 = self.tmp()
+                self.emit(f"{n2} = add i64 {iv}, 1")
+                self.store("i64", n2, i)
+                self.br(head)
+                self.block(done)
+                self.sbc(sb, "]")
+            elif isinstance(t, (MapT, SetT)):
+                is_map = isinstance(t, MapT)
+                kt = zonk(t.k if is_map else t.elem)
+                self.sbc(sb, "{")
+                i = self.alloca("i64")
+                firstp = self.alloca("i1")
+                self.store("i1", "true", firstp)
+                f0 = self.rt("mica_map_next", "i64", ["ptr", "i64"], [v, "0"])
+                self.store("i64", f0, i)
+                head, body, done = self.label("h"), self.label("b"), self.label("d")
+                self.br(head)
+                self.block(head)
+                iv = self.load("i64", i)
+                c = self.tmp()
+                self.emit(f"{c} = icmp sge i64 {iv}, 0")
+                self.cbr(c, body, done)
+                self.block(body)
+                fst = self.load("i1", firstp)
+                sep, nosep = self.label("s"), self.label("ns")
+                self.cbr(fst, nosep, sep)
+                self.block(sep)
+                self.sbc(sb, ", ")
+                self.br(nosep)
+                self.block(nosep)
+                self.store("i1", "false", firstp)
+                kp = self.rt("mica_map_key_at", "ptr", ["ptr", "i64"], [v, iv])
+                self.append_value(sb, kt, self.load(self.lt(kt), kp), quoted=True)
+                if is_map:
+                    self.sbc(sb, ": ")
+                    vt = zonk(t.v)
+                    vp = self.rt("mica_map_val_at", "ptr", ["ptr", "i64"], [v, iv])
+                    self.append_value(sb, vt, self.load(self.lt(vt), vp), quoted=True)
+                n1 = self.tmp()
+                self.emit(f"{n1} = add i64 {iv}, 1")
+                nx = self.rt("mica_map_next", "i64", ["ptr", "i64"], [v, n1])
+                self.store("i64", nx, i)
+                self.br(head)
+                self.block(done)
+                self.sbc(sb, "}")
+            elif isinstance(t, TupleT):
+                self.sbc(sb, "(")
+                for i, et in enumerate(t.elems):
+                    if i:
+                        self.sbc(sb, ", ")
+                    self.append_value(sb, et, self.extract(lt, v, i), quoted=True)
+                self.sbc(sb, ")")
+            elif isinstance(t, OptT):
+                flag = self.extract(lt, v, 0)
+                yes, no, done = self.label("y"), self.label("n"), self.label("d")
+                self.cbr(flag, yes, no)
+                self.block(yes)
+                self.append_value(sb, t.inner, self.extract(lt, v, 1), quoted=False)
+                self.br(done)
+                self.block(no)
+                self.sbc(sb, "empty")
+                self.br(done)
+                self.block(done)
+            elif isinstance(t, RangeT):
+                self.append_value(sb, t.elem, self.extract(lt, v, 0))
+                self.sbc(sb, "..<")
+                self.append_value(sb, t.elem, self.extract(lt, v, 1))
+            elif isinstance(t, FuncT):
+                self.sbc(sb, "<task>")
+            elif isinstance(t, (FutureT, ChannelT, GenT)):
+                self.sbc(sb, f"<{t}>")
+            elif isinstance(t, UnionT):
+                p = self.spill(t, v)
+                tag = self.load("i32", self.gep(lt, p, 0, 0))
+                done = self.label("d")
+                cases = [(i, o, self.label("c")) for i, o in enumerate(t.options)]
+                sw = " ".join(f"i32 {i}, label %{l}" for i, _, l in cases)
+                self.emit(f"switch i32 {tag}, label %{done} [ {sw} ]")
+                self.f.term = True
+                for i, o, l in cases:
+                    self.block(l)
+                    ov = self.load(self.lt(o), self.gep(lt, p, 0, 1))
+                    self.append_value(sb, o, ov)
+                    self.br(done)
+                self.block(done)
+            elif isinstance(t, NominalT) and t.info.kind == "trait":
+                obj = self.extract(lt, v, 0)
+                self.sbc(sb, f"<{t}>")
+            elif is_enum(t):
+                p = self.spill(t, v)
+                tag = self.load("i32", self.gep(lt, p, 0, 0))
+                done = self.label("d")
+                cases = [(i, var, self.label("c")) for i, var in enumerate(t.info.variants)]
+                sw = " ".join(f"i32 {i}, label %{l}" for i, _, l in cases)
+                self.emit(f"switch i32 {tag}, label %{done} [ {sw} ]")
+                self.f.term = True
+                for i, (vname, _, fields), l in cases:
+                    self.block(l)
+                    self.sbc(sb, vname)
+                    if fields:
+                        self.sbc(sb, "(")
+                        vs = self.layout.variant_struct(fields)
+                        pl = self.gep(lt, p, 0, 1)
+                        for j, (fname, ft) in enumerate(fields):
+                            if j:
+                                self.sbc(sb, ", ")
+                            self.sbc(sb, f"{fname}: ")
+                            fv = self.load(self.lt(ft), self.gep(vs, pl, 0, j))
+                            self.append_value(sb, ft, fv, quoted=True)
+                        self.sbc(sb, ")")
+                    self.br(done)
+                self.block(done)
+            elif isinstance(t, NominalT) and t.info.kind in ("object", "shape"):
+                self.tostr_nominal(sb, t, v)
+            else:
+                self.sbc(sb, f"<{t}>")
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %sb, {lt} %v)")
+        return name
+
+    def tostr_nominal(self, sb, t, v):
+        ch = self.checker
+        ms = ch.find_method(t, "text")
+        if ms:
+            decl, owner = ms[0]
+            if not decl.params and not decl.type_params:
+                fi = ch.instantiate(decl, dict(owner.subst), owner)
+                if resolve(fi.ret) is STR:
+                    if is_shape(t):
+                        recv = self.spill(t, v)
+                    else:
+                        recv = v
+                    if is_object(t) and ch.is_virtual(t, "text"):
+                        ch.record_virtual(t, "text", [])
+                        vt = self.load("ptr", self.gep("{ i64, ptr, ptr }", recv, 0, 2))
+                        fp = self.gep("{ i64, ptr, ptr, [0 x ptr] }", vt, 0, 3, self.vtable_slot(t, "text"))
+                        fn = self.load("ptr", fp)
+                        s = self.call("ptr", fn, [("ptr", recv)])
+                    else:
+                        s = self.call("ptr", self.fn_name(fi), [("ptr", recv)])
+                    self.rt("mica_discard_error", "void", [], [])
+                    self.rt("mica_sb_str", "void", ["ptr", "ptr"], [sb, s])
+                    self.rt("mica_release", "void", ["ptr"], [s])
+                    return
+        ch.ensure_fields(t)
+        self.sbc(sb, f"{t.info.name}(")
+        if is_object(t):
+            st = self.layout.object_struct(t)
+            null = self.tmp()
+            self.emit(f"{null} = icmp eq ptr {v}, null")
+            for i, f in enumerate(t.fields):
+                if i:
+                    self.sbc(sb, ", ")
+                self.sbc(sb, f"{f[0]}: ")
+                fv = self.load(self.lt(f[1]), self.gep(st, v, 0, 3 + i))
+                ft = resolve(f[1])
+                if is_object(ft) and ft.is_subclass_of(t) or is_object(ft) and t.is_subclass_of(ft):
+                    self.sbc(sb, f"<{ft}>")
+                else:
+                    self.append_value(sb, f[1], fv, quoted=True)
+        else:
+            lt = self.lt(t)
+            for i, f in enumerate(t.fields):
+                if i:
+                    self.sbc(sb, ", ")
+                self.sbc(sb, f"{f[0]}: ")
+                self.append_value(sb, f[1], self.extract(lt, v, i), quoted=True)
+        self.sbc(sb, ")")
+
+    # ---------------------------------------------------------------- builtins
+    def gen_builtin(self, e):
+        b = e.bname
+        t = self.ty(e)
+        args = e.cargs
+        if b == "len":
+            return self.gen_prop(args[0], "len")
+        if b == "str":
+            return self.to_str(args[0])
+        if b == "numconv":
+            src = self.ty(args[0])
+            v = self.gen_expr(args[0])
+            if resolve(e.target) is BOOL:
+                r = self.tmp()
+                self.emit(f"{r} = icmp ne {self.lt(src)} {v}, 0")
+                return r
+            return self.num_convert(v, src, e.target)
+        if b == "enum2int":
+            src = resolve(self.ty(args[0]))
+            v = self.gen_expr(args[0])
+            return self.num_convert(v, src.info.base_int, e.target)
+        if b == "parse":
+            s = self.gen_borrow(args[0])
+            target = resolve(e.target)
+            if target.is_float:
+                v = self.rt("mica_str_toFloat", "double", ["ptr"], [s])
+                self.err_check()
+                return self.num_convert(v, FLOAT, target)
+            v = self.rt("mica_str_toInt", "i64", ["ptr"], [s])
+            self.err_check()
+            return self.num_convert(v, INT, target)
+        if b == "typeof":
+            return self.const_str(str(self.ty(args[0])))
+        if b == "panic":
+            m = self.gen_borrow(args[0])
+            self.rt("mica_panic_str", "void", ["ptr", "ptr"], [m, self.loc(e.span)])
+            self.emit("unreachable")
+            self.f.term = True
+            return None
+        if b == "unreachable":
+            self.rt("mica_panic", "void", ["ptr", "ptr"], [self.cstr("reached code marked unreachable"), self.loc(e.span)])
+            self.emit("unreachable")
+            self.f.term = True
+            return None
+        if b == "assert":
+            c = self.gen_expr(args[0])
+            bad, ok = self.label("af"), self.label("aok")
+            self.cbr(c, ok, bad)
+            self.block(bad)
+            m = self.gen_borrow(args[1]) if len(args) > 1 else "null"
+            self.rt("mica_panic_assert", "void", ["ptr", "ptr"], [m, self.loc(e.span)])
+            self.emit("unreachable")
+            self.f.term = True
+            self.block(ok)
+            return None
+        if b == "exit":
+            c = self.gen_expr(args[0])
+            self.rt("mica_exit", "void", ["i64"], [c])
+            self.emit("unreachable")
+            self.f.term = True
+            return None
+        if b == "spawn":
+            ft = resolve(self.ty(args[0]))
+            clo = self.gen_expr(args[0])
+            rt_ = zonk(ft.ret)
+            cp = self.spill(ft, clo)
+            thunk = self.spawn_thunk(rt_)
+            size = self.sizeof(self.lt(rt_)) if rt_ is not VOID else "0"
+            return self.rt("mica_spawn", "ptr", ["ptr", "ptr", "i64", "ptr"],
+                           [thunk, cp, size, self.drop_fn_ref(rt_) if rt_ is not VOID else "null"])
+        if b == "channel":
+            ct = resolve(t)
+            et = zonk(ct.inner)
+            cap = self.gen_expr(args[0]) if args else "64"
+            return self.rt("mica_chan_new", "ptr", ["i64", "ptr", "i64"],
+                           [self.sizeof(self.lt(et)), self.drop_fn_ref(et), cap])
+        if b is None:
+            raise CodegenError("internal: unnamed builtin")
+        if "." in b:
+            return self.gen_builtin_method(e, b, t, args)
+        if b in ("isEmpty",):
+            return self.gen_prop(e.recv, b)
+        raise CodegenError(f"internal: builtin {b}")
+
+    def spawn_thunk(self, rt_):
+        key = ("spawn", rt_.key())
+        if key in self.helpers:
+            return self.helpers[key]
+        name = f"@\"spawn.{rt_}\""
+        self.helpers[key] = name
+        with self.new_fn():
+            fn = self.load("ptr", self.gep("{ ptr, ptr }", "%c", 0, 0))
+            env = self.load("ptr", self.gep("{ ptr, ptr }", "%c", 0, 1))
+            if rt_ is VOID:
+                self.call("void", fn, [("ptr", env)])
+            else:
+                r = self.call(self.lt(rt_), fn, [("ptr", env)])
+                self.store(self.lt(rt_), r, "%out")
+            self.ret("ret void")
+            self.finish_helper(f"define internal void {name}(ptr %c, ptr %out)")
+        return name
+
+    def gen_builtin_method(self, e, b, t, args):
+        recv_e = e.recv
+        rt_ = resolve(self.ty(recv_e))
+        kind, name = b.split(".", 1)
+        loc = self.loc(e.span)
+        if kind == "list":
+            l = self.gen_borrow(recv_e)
+            et = zonk(rt_.elem)
+            elt = self.lt(et)
+            self.list_type()
+            if name == "push":
+                v = self.gen_expr(args[0])
+                p = self.spill(et, v)
+                self.rt("mica_list_push", "void", ["ptr", "ptr"], [l, p])
+                return None
+            if name == "pop":
+                out = self.alloca(elt)
+                self.rt("mica_list_pop", "void", ["ptr", "ptr", "ptr"], [l, out, loc])
+                return self.load(elt, out)
+            if name == "insert":
+                i = self.gen_borrow(args[0])
+                v = self.gen_expr(args[1])
+                p = self.spill(et, v)
+                self.rt("mica_list_insert", "void", ["ptr", "i64", "ptr", "ptr"], [l, i, p, loc])
+                return None
+            if name == "remove":
+                i = self.gen_borrow(args[0])
+                out = self.alloca(elt)
+                self.rt("mica_list_remove", "void", ["ptr", "i64", "ptr", "ptr"], [l, i, out, loc])
+                return self.load(elt, out)
+            if name == "clear":
+                self.rt("mica_list_clear", "void", ["ptr"], [l])
+                return None
+            if name == "reserve":
+                n = self.gen_borrow(args[0])
+                self.rt("mica_list_reserve", "void", ["ptr", "i64"], [l, n])
+                return None
+            if name == "resize":
+                n = self.gen_borrow(args[0])
+                fp = "null"
+                if len(args) > 1:
+                    fv = self.gen_borrow(args[1])
+                    fp = self.spill(et, fv)
+                self.rt("mica_list_resize", "void", ["ptr", "i64", "ptr", "ptr"], [l, n, fp, self.retain_fn_ref(et)])
+                return None
+            if name == "copy":
+                return self.rt("mica_list_copy", "ptr", ["ptr", "ptr"], [l, self.retain_fn_ref(et)])
+            if name == "extend":
+                o = self.gen_borrow(args[0])
+                self.rt("mica_list_extend", "void", ["ptr", "ptr", "ptr"], [l, o, self.retain_fn_ref(et)])
+                return None
+            if name == "reverse":
+                self.rt("mica_list_reverse", "void", ["ptr"], [l])
+                return None
+            if name in ("contains", "indexOf"):
+                x = self.gen_borrow(args[0])
+                idx = self.call("i64", self.helper_index_of(et), [("ptr", l), (elt, x)])
+                if name == "indexOf":
+                    return idx
+                c = self.tmp()
+                self.emit(f"{c} = icmp sge i64 {idx}, 0")
+                return c
+            if name in ("last", "first"):
+                n = self.load("i64", self.gep("%MicaList", l, 0, 2))
+                self.rt("mica_list_check", "void", ["ptr", "ptr"], [l, loc])
+                if name == "last":
+                    i = self.tmp()
+                    self.emit(f"{i} = sub i64 {n}, 1")
+                else:
+                    i = "0"
+                data = self.load("ptr", self.gep("%MicaList", l, 0, 5))
+                v = self.load(elt, self.gep(elt, data, f"i64 {i}"))
+                self.retain(et, v)
+                return v
+            if name == "swap":
+                i = self.gen_borrow(args[0])
+                j = self.gen_borrow(args[1])
+                self.rt("mica_list_swap", "void", ["ptr", "i64", "i64", "ptr"], [l, i, j, loc])
+                return None
+            if name == "view":
+                n = self.load("i64", self.gep("%MicaList", l, 0, 2))
+                data = self.load("ptr", self.gep("%MicaList", l, 0, 5))
+                self.rt("mica_retain", "void", ["ptr"], [l])
+                return self.make_view(data, n, l)
+            if name == "data":
+                return self.load("ptr", self.gep("%MicaList", l, 0, 5))
+        if kind == "array":
+            et = zonk(rt_.elem)
+            if name == "view":
+                base = self.gen_addr(recv_e)
+                return self.make_view(base, str(rt_.n), "null")
+            if name == "data":
+                return self.gen_addr(recv_e)
+            if name == "toList":
+                av = self.gen_borrow(recv_e)
+                p = self.spill(rt_, av)
+                l = self.rt("mica_list_new", "ptr", ["i64", "ptr", "i64"],
+                            [self.sizeof(self.lt(et)), self.drop_fn_ref(et), str(rt_.n)])
+                for i in range(rt_.n):
+                    ep = self.gep(self.lt(rt_), p, 0, i)
+                    self.retain_ptr_val(et, ep)
+                    self.rt("mica_list_push", "void", ["ptr", "ptr"], [l, ep])
+                return l
+            if name == "fill":
+                base = self.gen_addr(recv_e)
+                v = self.gen_borrow(args[0])
+                for i in range(rt_.n):
+                    ep = self.gep(self.lt(rt_), base, 0, i)
+                    nv = v
+                    self.retain(et, nv)
+                    self.store_at(et, nv, ep)
+                return None
+        if kind == "view":
+            vv = self.gen_borrow(recv_e)
+            et = zonk(rt_.elem)
+            if name == "data":
+                return self.extract("{ ptr, i64, ptr }", vv, 0)
+            if name == "toList":
+                n = self.extract("{ ptr, i64, ptr }", vv, 1)
+                d = self.extract("{ ptr, i64, ptr }", vv, 0)
+                l = self.rt("mica_list_new", "ptr", ["i64", "ptr", "i64"],
+                            [self.sizeof(self.lt(et)), self.drop_fn_ref(et), n])
+                i = self.alloca("i64")
+                self.store("i64", "0", i)
+                head, body, done = self.label("h"), self.label("b"), self.label("d")
+                self.br(head)
+                self.block(head)
+                iv = self.load("i64", i)
+                c = self.tmp()
+                self.emit(f"{c} = icmp slt i64 {iv}, {n}")
+                self.cbr(c, body, done)
+                self.block(body)
+                ep = self.gep(self.lt(et), d, f"i64 {iv}")
+                self.retain_ptr_val(et, ep)
+                self.rt("mica_list_push", "void", ["ptr", "ptr"], [l, ep])
+                n2 = self.tmp()
+                self.emit(f"{n2} = add i64 {iv}, 1")
+                self.store("i64", n2, i)
+                self.br(head)
+                self.block(done)
+                return l
+        if kind == "str":
+            s = self.gen_borrow(recv_e)
+            sigs = {
+                "upper": ("ptr", []), "lower": ("ptr", []), "trim": ("ptr", []), "trimStart": ("ptr", []),
+                "trimEnd": ("ptr", []), "contains": ("i1", ["ptr"]), "startsWith": ("i1", ["ptr"]),
+                "endsWith": ("i1", ["ptr"]), "find": ("i64", ["ptr"]), "replace": ("ptr", ["ptr", "ptr"]),
+                "split": ("ptr", ["ptr"]), "repeat": ("ptr", ["i64"]), "chars": ("ptr", []),
+                "bytes": ("ptr", []), "toInt": ("i64", []), "toFloat": ("double", []), "lines": ("ptr", []),
+                "charCount": ("i64", []), "padLeft": ("ptr", ["i64"]), "padRight": ("ptr", ["i64"]),
+                "reverse": ("ptr", []), "hash": ("i64", []),
+            }
+            ret, ps = sigs[name]
+            vals = [self.gen_borrow(a) for a in args]
+            fname = "mica_str_" + name if name != "hash" else "mica_str_hash"
+            r = self.rt(fname, ret, ["ptr"] + ps, [s] + vals)
+            if name in ("toInt", "toFloat"):
+                self.err_check()
+            return r
+        if kind == "map":
+            m = self.gen_borrow(recv_e)
+            kt, vt = zonk(rt_.k), zonk(rt_.v)
+            if name in ("get", "has"):
+                k = self.gen_borrow(args[0])
+                kp = self.spill(kt, k)
+                p = self.rt("mica_map_get", "ptr", ["ptr", "ptr"], [m, kp])
+                c = self.tmp()
+                self.emit(f"{c} = icmp ne ptr {p}, null")
+                if name == "has":
+                    return c
+                ot = OptT(vt)
+                olt = self.lt(ot)
+                res = self.alloca(olt)
+                self.store(olt, "zeroinitializer", res)
+                yes, done = self.label("mg"), self.label("md")
+                self.cbr(c, yes, done)
+                self.block(yes)
+                v = self.load(self.lt(vt), p)
+                self.retain(vt, v)
+                a = self.insert(olt, "undef", "i1", "true", 0)
+                b2 = self.insert(olt, a, self.lt(vt), v, 1)
+                self.store(olt, b2, res)
+                self.br(done)
+                self.block(done)
+                return self.load(olt, res)
+            if name == "remove":
+                k = self.gen_borrow(args[0])
+                kp = self.spill(kt, k)
+                return self.rt("mica_map_remove", "i1", ["ptr", "ptr"], [m, kp])
+            if name == "keys":
+                return self.rt("mica_map_keys", "ptr", ["ptr", "ptr"], [m, self.retain_fn_ref(kt)])
+            if name == "values":
+                return self.rt("mica_map_values", "ptr", ["ptr", "ptr"], [m, self.retain_fn_ref(vt)])
+            if name == "clear":
+                self.rt("mica_map_clear", "void", ["ptr"], [m])
+                return None
+            if name == "set":
+                self.map_set(m, rt_, self.gen_expr(args[0]), self.gen_expr(args[1]))
+                return None
+        if kind == "set":
+            m = self.gen_borrow(recv_e)
+            et = zonk(rt_.elem)
+            if name == "add":
+                self.set_add(m, et, self.gen_expr(args[0]))
+                return None
+            if name == "has":
+                k = self.gen_borrow(args[0])
+                kp = self.spill(et, k)
+                p = self.rt("mica_map_get", "ptr", ["ptr", "ptr"], [m, kp])
+                c = self.tmp()
+                self.emit(f"{c} = icmp ne ptr {p}, null")
+                return c
+            if name == "remove":
+                k = self.gen_borrow(args[0])
+                kp = self.spill(et, k)
+                return self.rt("mica_map_remove", "i1", ["ptr", "ptr"], [m, kp])
+            if name == "items":
+                return self.rt("mica_map_keys", "ptr", ["ptr", "ptr"], [m, self.retain_fn_ref(et)])
+            if name == "clear":
+                self.rt("mica_map_clear", "void", ["ptr"], [m])
+                return None
+        if kind == "future":
+            f = self.gen_borrow(recv_e)
+            if name == "done":
+                return self.rt("mica_future_done", "i1", ["ptr"], [f])
+            if name == "wait":
+                p = self.rt("mica_future_wait", "ptr", ["ptr"], [f])
+                self.err_check()
+                it = zonk(rt_.inner)
+                if it is VOID:
+                    return None
+                v = self.load(self.lt(it), p)
+                self.retain(it, v)
+                return v
+        if kind == "chan":
+            c = self.gen_borrow(recv_e)
+            it = zonk(rt_.inner)
+            if name == "send":
+                v = self.gen_expr(args[0])
+                p = self.spill(it, v)
+                self.rt("mica_chan_send", "void", ["ptr", "ptr"], [c, p])
+                self.err_check()
+                return None
+            if name == "receive":
+                out = self.alloca(self.lt(it))
+                ok = self.rt("mica_chan_receive", "i1", ["ptr", "ptr"], [c, out])
+                ot = OptT(it)
+                olt = self.lt(ot)
+                v = self.load(self.lt(it), out)
+                a = self.insert(olt, "zeroinitializer", "i1", ok, 0)
+                res = self.alloca(olt)
+                self.store(olt, "zeroinitializer", res)
+                yes, done = self.label("cr"), self.label("cd")
+                self.cbr(ok, yes, done)
+                self.block(yes)
+                b2 = self.insert(olt, a, self.lt(it), v, 1)
+                self.store(olt, b2, res)
+                self.br(done)
+                self.block(done)
+                return self.load(olt, res)
+            if name == "close":
+                self.rt("mica_chan_close", "void", ["ptr"], [c])
+                return None
+        raise CodegenError(f"internal: builtin method {b}")
+
+    def retain_ptr_val(self, t, p):
+        t = resolve(t)
+        if not self.needs_drop(t):
+            return
+        if self.is_managed_ptr(t):
+            self.rt("mica_retain", "void", ["ptr"], [self.load("ptr", p)])
+        else:
+            self.call("void", self.helper_retain(t), [("ptr", p)])
+
+
+def is_trait_t(t):
+    t = resolve(t)
+    return isinstance(t, NominalT) and t.info.kind == "trait"

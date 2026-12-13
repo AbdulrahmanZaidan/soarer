@@ -1,0 +1,5 @@
+#!/bin/sh
+# Launcher for the Mica toolchain.
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${MICA_PYTHON:-python3}"
+PYTHONPATH="$HERE/compiler${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m mica.cli "$@"

@@ -1,0 +1,10 @@
+-- The Mica prelude: imported automatically into every module.
+
+-- Base type of every error raised with `fail`.
+object Error
+    message: str
+
+    task text() -> str
+        give message
+    end
+end

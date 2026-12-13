@@ -7,6 +7,14 @@ SOARER="$ROOT/bin/soarer"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass() { echo "ok   $1"; }
+# `timeout` is not on every macOS (GitHub's runners lack it): fall back to gtimeout, then perl
+limit() {
+  secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$secs" "$@"
+  else perl -e 'alarm shift; exec @ARGV or die "cannot run $ARGV[0]: $!\n"' "$secs" "$@"
+  fi
+}
 
 # formatter: golden output and idempotence
 cp "$ROOT/tests/tools/format_input.soar" "$TMP/f.soar"
@@ -79,12 +87,12 @@ show play(level)
 SOAR
 "$SOARER" build -g -q "$TMP/vars.soar" -o "$TMP/vars"
 if command -v lldb >/dev/null; then
-  timeout 120 lldb --batch -o "image lookup -v -r -n ^play" -o "target variable level" "$TMP/vars" > "$TMP/lldb.txt" 2>&1 || true
+  limit 120 lldb --batch -o "image lookup -v -r -n ^play" -o "target variable level" "$TMP/vars" > "$TMP/lldb.txt" 2>&1 || true
   for v in 'name = "rounds", type = "int"' 'name = "h", type = "Hero \*"' 'name = "label", type = "str \*"' \
            'name = "best", type = "int?"' '(long) level'; do
     grep -q "$v" "$TMP/lldb.txt" || { echo "missing in lldb output: $v"; cat "$TMP/lldb.txt"; exit 1; }
   done
-  timeout 120 lldb --batch -o "command script import \"$ROOT/tools/lldb/soarer_lldb.py\"" \
+  limit 120 lldb --batch -o "command script import \"$ROOT/tools/lldb/soarer_lldb.py\"" \
       -o "command script import \"$ROOT/tests/tools/lldb_formatters.py\"" -o "check_str $TMP/vars" 2>&1 \
       | grep -q "lldb formatters: ok"
 fi

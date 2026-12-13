@@ -33,8 +33,7 @@ jobs:
       - name: Benchmarks (smoke, 1 run, no Python)
         run: python benchmarks/run.py --runs 1 --no-python --out /tmp/bench.md
 
-  # Same checks on Linux, x86_64 and arm64. Verified locally in an Ubuntu 26.04 arm64 VM
-  # (Lima) and as x86_64 through Rosetta; these hosted-runner jobs have not run yet.
+  # Same checks on Linux, x86_64 and arm64 (GitHub-hosted Ubuntu runners).
   linux:
     strategy:
       fail-fast: false

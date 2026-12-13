@@ -47,6 +47,10 @@ Requirements: macOS or Linux (x86_64 or arm64), Python 3.11+, clang, and SDL2 fo
 programs (`brew install sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
 
 ```bash
+git clone https://github.com/AbdulrahmanZaidan/soarer && cd soarer
+```
+
+```bash
 export PATH="$PWD/bin:$PATH"
 ```
 
@@ -70,7 +74,7 @@ soarer new mygame && cd mygame && soarer run
 | Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
 | Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
-| Benchmarks against C and Python, with measured results | [benchmarks](benchmarks) |
+| Benchmarks against C, C++, Rust, Go and Python, with measured results | [benchmarks](benchmarks) |
 | Documentation and website | [docs](docs), [website](website) |
 
 ## Documentation

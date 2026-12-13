@@ -1,0 +1,7 @@
+# The C, C++, Rust, Go and Python programs in benchmarks/ are comparison baselines, not
+# part of Soarer: keep them out of GitHub's language statistics.
+benchmarks/c/** linguist-vendored
+benchmarks/cpp/** linguist-vendored
+benchmarks/rust/** linguist-vendored
+benchmarks/go/** linguist-vendored
+benchmarks/python/** linguist-vendored

@@ -1,0 +1,7 @@
+-- expect-panic: stack overflow (probably endless recursion)
+-- debug-only (release builds turn this recursion into a loop)
+task down(n: int) -> int
+    when n == 0 => give 0
+    give down(n - 1) + 1
+end
+show down(1000000000)

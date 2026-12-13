@@ -6,6 +6,12 @@
   environment variables `SOARER_*`, package registry `~/.soarer/registry`.
   Slogan: *Simple by design. Fast by nature.*
 - Tasks on `choices` types; structural `==` for maps and sets; `json` module.
+- Generators are now LLVM stackless coroutines: about 2.6 ns per value instead of about
+  2.3 µs (a thread hand-off), with no generator code left in the runtime. Generators work
+  in object, shape and `choices` tasks and in block lambdas; an error inside a generator
+  can be caught at the consuming loop; generators may move between threads between values.
+- Stack overflows and invalid memory accesses report a panic with a stack trace instead of
+  a bare "Segmentation fault" (handler on an alternate signal stack, one per thread).
 
 ## 0.1.0 (unreleased, 2026-12-13)
 

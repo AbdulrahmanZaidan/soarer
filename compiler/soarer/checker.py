@@ -2182,6 +2182,23 @@ class Checker:
 
     def st_Yield(self, s):
         fi = self.fn
+        if fi.is_lambda and not fi.parallel and not getattr(fi, "expr_lambda", False):
+            if not fi.is_generator:
+                fi.is_generator = True
+                rt = resolve(fi.ret)
+                if isinstance(rt, GenT):
+                    fi.yield_type = rt.inner
+                elif isinstance(rt, TypeVar):
+                    fi.yield_type = TypeVar(origin=s.span)
+                    self.unify(rt, GenT(fi.yield_type))
+                else:
+                    fi.yield_type = TypeVar(origin=s.span)
+                    self.error("a task that uses `yield` must declare `-> Generator<T>` or omit the return type",
+                               s.span)
+            t = self.check_expr(s.value, fi.yield_type)
+            self.default_type(t)
+            s.value = self.coerce(s.value, fi.yield_type)
+            return
         if fi.kind != "fn" or fi.is_lambda:
             self.error("`yield` can only be used inside a task", s.span)
             self.check_expr(s.value)
@@ -3130,7 +3147,8 @@ class Checker:
                 rr = resolve(fi.ret)
                 if isinstance(rr, TypeVar):
                     self.unify(rr, VOID)
-                elif rr is not VOID and not isinstance(rr, ErrorT) and not self.terminates(body):
+                elif rr is not VOID and not isinstance(rr, ErrorT) and not fi.is_generator and \
+                        not self.terminates(body):
                     self.error(f"this task can reach its end without giving a value of type `{rr}`", e.span)
             else:
                 rr = resolve(fi.ret)

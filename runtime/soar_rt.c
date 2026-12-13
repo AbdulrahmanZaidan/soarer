@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <math.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,7 +109,8 @@ static void print_trace(void) {
         /* return addresses point after the call; step back into the calling function */
         if (dladdr((char *)frames[i] - 1, &info) && info.dli_sname) {
             const char *s = info.dli_sname;
-            if (strncmp(s, "soar_", 5) == 0 || strncmp(s, "drop.", 5) == 0 || strcmp(s, "start") == 0) continue;
+            if (strncmp(s, "soar_", 5) == 0 || strncmp(s, "drop.", 5) == 0 || strcmp(s, "start") == 0 ||
+                strcmp(s, "crash_handler") == 0 || strcmp(s, "_sigtramp") == 0) continue;
             if (strcmp(s, "main") == 0) break;
             char name[256];
             pretty_name(s, name, sizeof name);
@@ -185,7 +188,83 @@ void soar_uncaught(void *err) {
     exit(1);
 }
 
+/* ------------------------------------------------------------------ crashes
+ * A stack overflow or bad memory access would otherwise end the program with a
+ * bare "Segmentation fault". The handler runs on a small alternate stack (one per
+ * thread), says what happened and prints the stack trace. */
+#include <sys/ucontext.h>
+static char *fault_sp(void *ctx) {
+    ucontext_t *uc = (ucontext_t *)ctx;
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    return (char *)uc->uc_mcontext->__ss.__sp;
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return (char *)uc->uc_mcontext->__ss.__rsp;
+#elif defined(__linux__) && defined(__aarch64__)
+    return (char *)uc->uc_mcontext.sp;
+#elif defined(__linux__) && defined(__x86_64__)
+    return (char *)uc->uc_mcontext.gregs[REG_RSP];
+#else
+    (void)uc;
+    return NULL;
+#endif
+}
+
+static int near_thread_stack_end(char *addr) {
+    char *lo;
+#if defined(__APPLE__)
+    pthread_t self = pthread_self();
+    lo = (char *)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+#else
+    pthread_attr_t a;
+    void *base;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &a) != 0) return 0;
+    pthread_attr_getstack(&a, &base, &size);
+    pthread_attr_destroy(&a);
+    lo = (char *)base;
+#endif
+    return addr >= lo - (256 << 10) && addr < lo + (64 << 10);
+}
+
+static void crash_handler(int sig, siginfo_t *si, void *ctx) {
+    char *addr = (char *)si->si_addr;
+    char *sp = fault_sp(ctx);
+    const char *what;
+    if (near_thread_stack_end(addr))
+        what = "stack overflow (probably endless recursion)";
+    else if (sp && addr < sp + 4096 && addr > sp - (64 << 10))
+        what = "stack overflow (probably endless recursion)";
+    else
+        what = sig == SIGBUS ? "invalid memory access (bus error)" : "invalid memory access (segmentation fault)";
+    fflush(stdout);
+    fprintf(stderr, "\npanic: %s\n", what);
+    print_trace();
+    _exit(101);
+}
+
+void soar_thread_setup(void) {
+    static const size_t sz = 64 << 10;
+    stack_t ss;
+    ss.ss_sp = malloc(sz);
+    ss.ss_size = sz;
+    ss.ss_flags = 0;
+    if (ss.ss_sp) sigaltstack(&ss, NULL);
+}
+
+static void install_crash_handler(void) {
+    if (getenv("SOARER_NO_CRASH_HANDLER")) return;
+    soar_thread_setup();
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+
 void soar_init(int argc, char **argv) {
+    install_crash_handler();
     g_argc = argc;
     g_argv = argv;
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);

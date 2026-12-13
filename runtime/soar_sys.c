@@ -29,6 +29,7 @@ static int pool_threads = 0;
 static pthread_once_t pool_once = PTHREAD_ONCE_INIT;
 
 static void *worker_main(void *unused) {
+    soar_thread_setup();
     (void)unused;
     for (;;) {
         pthread_mutex_lock(&pool_mu);
@@ -468,6 +469,7 @@ typedef struct ThreadArg {
 } ThreadArg;
 static void *thread_tramp(void *p) {
     ThreadArg *a = (ThreadArg *)p;
+    soar_thread_setup();
     ((void (*)(void *))a->c.fn)(a->c.env);
     if (a->c.env) soar_release(a->c.env);
     if (soar_err) { soar_release(soar_err); soar_err = NULL; }
@@ -675,150 +677,6 @@ SoarStr *soar_freadline(void *f, bool *eof) {
 }
 void soar_fwrite(void *f, SoarStr *s) {
     if (f) fwrite(s->data, 1, (size_t)s->len, (FILE *)f);
-}
-
-/* ------------------------------------------------------------------ generators
- * A generator body runs on its own thread, but strictly alternating with its
- * consumer (a baton is passed back and forth), so it behaves like a coroutine:
- * the body runs only while the consumer waits in soar_gen_next, and side effects
- * happen in the same order as in a single-threaded program.
- *
- * States: 0 = paused (not started, or stopped at a yield)   1 = running
- *         2 = value ready   3 = finished   4 = cancelled by the consumer
- */
-typedef struct SoarGenCore {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-    int state, started, refs;
-    void (*thunk)(void *core, void *env);
-    void (*env_free)(void *env);
-    void *env;
-    void *err;
-    int64_t esize;
-    soar_drop_fn edrop;
-    char item[];
-} SoarGenCore;
-
-typedef struct SoarGen {
-    SoarHdr h;
-    SoarGenCore *g;
-} SoarGen;
-
-static void gen_core_unref(SoarGenCore *g) {
-    pthread_mutex_lock(&g->mu);
-    int left = --g->refs;
-    pthread_mutex_unlock(&g->mu);
-    if (left == 0) {
-        if (g->err) soar_release(g->err);
-        pthread_mutex_destroy(&g->mu);
-        pthread_cond_destroy(&g->cv);
-        free(g);
-    }
-}
-
-static void *gen_tramp(void *p) {
-    SoarGenCore *g = (SoarGenCore *)p;
-    g->thunk(g, g->env); /* runs the body, then frees the environment */
-    pthread_mutex_lock(&g->mu);
-    if (soar_err) {
-        if (g->state != 4) g->err = soar_err;
-        else soar_release(soar_err);
-        soar_err = NULL;
-    }
-    g->state = 3;
-    pthread_cond_broadcast(&g->cv);
-    pthread_mutex_unlock(&g->mu);
-    gen_core_unref(g);
-    return NULL;
-}
-
-static void gen_drop(void *p) {
-    SoarGenCore *g = ((SoarGen *)p)->g;
-    pthread_mutex_lock(&g->mu);
-    if (!g->started) {
-        g->state = 3;
-        pthread_mutex_unlock(&g->mu);
-        g->env_free(g->env);
-    } else {
-        if (g->state != 3) {
-            g->state = 4; /* the body's pending yield returns false and the body unwinds */
-            pthread_cond_broadcast(&g->cv);
-            while (g->state != 3) pthread_cond_wait(&g->cv, &g->mu);
-        }
-        pthread_mutex_unlock(&g->mu);
-    }
-    gen_core_unref(g);
-}
-
-void *soar_gen_new(void *thunk, void *env, void *env_free, int64_t esize, soar_drop_fn edrop) {
-    SoarGenCore *g = (SoarGenCore *)calloc(1, sizeof(SoarGenCore) + (size_t)(esize > 0 ? esize : 1));
-    pthread_mutex_init(&g->mu, NULL);
-    pthread_cond_init(&g->cv, NULL);
-    g->thunk = (void (*)(void *, void *))thunk;
-    g->env_free = (void (*)(void *))env_free;
-    g->env = env;
-    g->esize = esize;
-    g->edrop = edrop;
-    g->refs = 2; /* the handle and the body thread */
-    SoarGen *h = (SoarGen *)soar_alloc(sizeof(SoarGen), gen_drop);
-    h->g = g;
-    return h;
-}
-
-/* consumer: run the body until its next yield; false when it has finished */
-bool soar_gen_next(void *hp, void *out) {
-    SoarGenCore *g = ((SoarGen *)hp)->g;
-    pthread_mutex_lock(&g->mu);
-    if (g->state == 3) {
-        pthread_mutex_unlock(&g->mu);
-        return false;
-    }
-    g->state = 1;
-    if (!g->started) {
-        g->started = 1;
-        pthread_attr_t a;
-        pthread_attr_init(&a);
-        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-        pthread_attr_setstacksize(&a, 8u << 20);
-        pthread_t t;
-        if (pthread_create(&t, &a, gen_tramp, g) != 0) {
-            pthread_mutex_unlock(&g->mu);
-            soar_panic("could not start a generator thread", NULL);
-        }
-        pthread_attr_destroy(&a);
-    } else {
-        pthread_cond_broadcast(&g->cv);
-    }
-    while (g->state == 1) pthread_cond_wait(&g->cv, &g->mu);
-    if (g->state == 2) {
-        memcpy(out, g->item, (size_t)g->esize);
-        g->state = 0;
-        pthread_mutex_unlock(&g->mu);
-        return true;
-    }
-    void *err = g->err;
-    g->err = NULL;
-    pthread_mutex_unlock(&g->mu);
-    if (err) soar_uncaught(err);
-    return false;
-}
-
-/* producer: hand a value to the consumer and pause; false if the consumer is gone */
-bool soar_gen_yield(void *gp, const void *elem) {
-    SoarGenCore *g = (SoarGenCore *)gp;
-    pthread_mutex_lock(&g->mu);
-    if (g->state == 4) {
-        pthread_mutex_unlock(&g->mu);
-        if (g->edrop) g->edrop((void *)elem);
-        return false;
-    }
-    memcpy(g->item, elem, (size_t)g->esize);
-    g->state = 2;
-    pthread_cond_broadcast(&g->cv);
-    while (g->state == 2 || g->state == 0) pthread_cond_wait(&g->cv, &g->mu);
-    int cancelled = g->state == 4;
-    pthread_mutex_unlock(&g->mu);
-    return !cancelled;
 }
 
 /* wait for every future in a list; results are collected into a new list in order */

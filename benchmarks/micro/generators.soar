@@ -1,0 +1,13 @@
+task count_up(n: int) -> Generator<int>
+    i = 0
+    loop while i < n
+        yield i
+        i += 1
+    end
+end
+total = 0
+t0 = clock()
+each v in count_up(100000000)
+    total += v
+end
+show total, "per item ns:", (clock() - t0) * 1e9 / 100000000.0

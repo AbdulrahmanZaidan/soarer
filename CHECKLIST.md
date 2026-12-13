@@ -29,7 +29,7 @@ Last updated: 2026-12-13.
 | Mandatory keyword set (all 39) | Documented | `docs/keywords.md`, each keyword has a compiled example |
 | `ask ... into name: type` | Documented | `tests/run/ask.soar` |
 | Array slicing `xs[a..b]` | Documented | |
-| Generators (`yield`) | Documented | coroutine semantics on a hand-off thread; `tests/run/generators.soar`; leak count 0; not yet in objects/lambdas |
+| Generators (`yield`) | Documented | LLVM stackless coroutines, ~2.6 ns per value; in objects, shapes, choices and lambdas; errors catchable at the loop; `tests/run/generators*.soar`; leak count 0 |
 | `wait` on a list of futures | Documented | `tests/run/wait_all.soar` |
 | Source-level debug info (DWARF line tables) | Tested | `soarer build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
 | Freestanding / no-runtime mode | Verified | object with no undefined symbols, linked into a C host; cross-compiled for aarch64, x86-64, thumbv7em (not run on real boards) |

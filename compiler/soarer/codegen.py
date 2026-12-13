@@ -67,6 +67,9 @@ class FnState:
         self.attempts = []
         self.slots = {}
         self.gen = None  # generator handle inside a generator body
+        self.gen_me_copy = None
+        self.gen_pre = []
+        self.coro_tail = []
         self.dbg_sp = None  # DISubprogram of this function (debug info builds)
         self.dbg_loc = None  # current DILocation
         self.env = None
@@ -192,7 +195,10 @@ class CodeGen:
         self.f.term = True
 
     def ret(self, s):
-        self.emit(s)
+        if self.f.gen is not None:
+            self.emit("br label %g.final")  # a generator body ends at its final suspend point
+        else:
+            self.emit(s)
         self.f.term = True
 
     def alloca(self, lt, zero=False):
@@ -715,7 +721,7 @@ class CodeGen:
             name = self.fn_name(fi)
             ret_lt, ps = self.fn_sig(fi)
         if gen_body:
-            name, ret_lt, ps = self.gen_part(fi, "gen"), "void", [("ptr", "%gen")] + ps
+            name, ret_lt, ps = self.gen_part(fi, "gen"), "ptr", [("ptr", "%gen")] + ps
         with self.new_fn(fi, ret_lt):
             f = self.f
             f.gen = "%gen" if gen_body else None
@@ -730,7 +736,18 @@ class CodeGen:
             if self.has_me(fi):
                 me = fi.me_var
                 if me is not None:
-                    if is_shape(fi.owner) or is_enum(fi.owner):
+                    if gen_body and (is_shape(fi.owner) or is_enum(fi.owner)):
+                        # the generator outlives the call: keep its own copy of the value
+                        # (emitted before the first suspend: the caller's value may change or go away)
+                        olt = self.lt(fi.owner)
+                        f.gen_me_copy = self.alloca(olt)
+                        saved_lines, f.lines = f.lines, []
+                        mv = self.load(olt, "%me")
+                        self.store(olt, mv, f.gen_me_copy)
+                        self.retain(fi.owner, mv)
+                        f.gen_pre, f.lines = f.lines, saved_lines
+                        f.slots[me.id] = ("ref", self.spill_ptr(f.gen_me_copy))
+                    elif is_shape(fi.owner) or is_enum(fi.owner):
                         f.slots[me.id] = ("ref", self.spill_ptr("%me"))
                     else:
                         f.slots[me.id] = ("direct", self.spill_ptr("%me"))
@@ -762,10 +779,12 @@ class CodeGen:
             self.gen_stmts(fi.body)
             if not f.term:
                 self.cleanup_scopes(0)
-                if ret_lt == "void":
+                if ret_lt == "void" or gen_body:
                     self.ret("ret void")
                 else:
                     self.ret(f"ret {ret_lt} {self.zero(fi.ret)}")
+            if gen_body:
+                pro = self.gen_coro_frame(fi)
             link = "" if (self.debug or fi.exported) else "internal "
             if is_top:
                 link = "internal " if not self.debug else ""
@@ -777,9 +796,14 @@ class CodeGen:
                 # debug builds keep every task as its own frame so stack traces are complete
                 inl = " noinline"
             header = f"define {link}{ret_lt} {name}({params}) #0{inl}"
+            if gen_body:
+                header = f"define internal ptr {name}({params}) presplitcoroutine #0{inl}"
             if f.dbg_sp is not None:
                 header += f" !dbg {f.dbg_sp}"
-            body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
+            if gen_body:
+                body = [header + " {", "entry:"] + f.allocas + pro + f.lines + f.coro_tail + ["}"]
+            else:
+                body = [header + " {", "entry:"] + f.allocas + f.lines + ["}"]
             self.out_funcs.append("\n".join(body))
 
     # ---------------------------------------------------------------- generators
@@ -787,52 +811,145 @@ class CodeGen:
         raw = self.fn_name(fi)[1:].strip('"')
         return f'@"{raw}.{part}"'
 
+    # A generator compiles to an LLVM switch-resumed coroutine (the body, `NAME.gen`)
+    # plus a constructor with the task's own name. The handle is a reference-counted
+    # object laid out as { header (16 bytes), i32 state, ptr frame, item }; the body
+    # writes each yielded value into the item and suspends. Resuming is one indirect
+    # call; there is no thread, stack switch or lock.
+    #   state: 0 paused  1 running  2 value ready  3 finished
+    GEN_STATE, GEN_FRAME, GEN_ITEM = 16, 24, 32
+
     def gen_generator(self, fi: FnInst):
-        """A generator task compiles to: a body function (the task's statements, with
-        `yield` handing values to the runtime), a constructor with the task's own name
-        that captures the arguments and returns a generator handle, a thread entry
-        thunk, and an environment destructor."""
-        if fi.is_lambda or self.has_me(fi) or any(p.is_ref for p in fi.params):
-            self.checker.error("generators must be top-level tasks without `ref` parameters for now",
+        if any(p.is_ref for p in fi.params):
+            self.checker.error("a generator cannot take `ref` parameters (it may outlive the caller's variables)",
                                fi.decl.name_span if fi.decl else None,
-                               help="move the generator out of the object or lambda and pass what it needs "
-                                    "as parameters")
+                               help="pass the value itself, or an object that holds it")
             return
         self.gen_function(fi, gen_body=True)
         name = self.fn_name(fi)
         _, ps = self.fn_sig(fi)
-        envt = "{ " + ", ".join(["ptr"] + [lt for lt, _ in ps]) + " }"
         elem = zonk(resolve(fi.ret).inner)
         link = "" if (self.debug or fi.exported) else "internal "
-        envfree, thunk = self.gen_part(fi, "genenv"), self.gen_part(fi, "genthunk")
-        # environment destructor
         with self.new_fn():
-            for i, p in enumerate(fi.params):
-                self.drop_at(p.ty, self.gep(envt, "%env", 0, i + 1))
-            self.rt("free", "void", ["ptr"], ["%env"])
-            self.ret("ret void")
-            self.finish_helper(f"define internal void {envfree}(ptr %env)")
-        # thread entry: unpack the arguments, run the body, free the environment
-        with self.new_fn():
-            args = [("ptr", "%gen")]
-            for i, (lt, _) in enumerate(ps):
-                args.append((lt, self.load(lt, self.gep(envt, "%env", 0, i + 1))))
-            self.call("void", self.gen_part(fi, "gen"), args)
-            self.call("void", envfree, [("ptr", "%env")])
-            self.ret("ret void")
-            self.finish_helper(f"define internal void {thunk}(ptr %gen, ptr %env)")
-        # constructor
-        with self.new_fn():
-            env = self.rt("malloc", "ptr", ["i64"], [self.sizeof(envt)])
-            for i, (lt, n) in enumerate(ps):
-                self.store(lt, n, self.gep(envt, env, 0, i + 1))
-                self.retain(fi.params[i].ty, n)
             esize = self.sizeof(self.lt(elem)) if elem is not VOID else "0"
-            edrop = self.drop_fn_ref(elem) if elem is not VOID else "null"
-            h = self.rt("soar_gen_new", "ptr", ["ptr", "ptr", "ptr", "i64", "ptr"], [thunk, env, envfree, esize, edrop])
+            size = self.tmp()
+            self.emit(f"{size} = add i64 {esize}, {self.GEN_ITEM}")
+            h = self.rt("soar_alloc", "ptr", ["i64", "ptr"], [size, self.gen_drop_fn()])
+            # the body owns a reference to everything it was given
+            if self.has_me(fi) and is_object(fi.owner):
+                self.rt("soar_retain", "void", ["ptr"], ["%me"])
+            if fi.is_lambda:
+                self.rt("soar_retain", "void", ["ptr"], ["%env"])
+            for i, p in enumerate(fi.params):
+                self.retain(p.ty, f"%p{i}")
+            self.call("ptr", self.gen_part(fi, "gen"), [("ptr", h)] + list(ps))
             self.ret(f"ret ptr {h}")
             params = ", ".join(f"{t} {n}" for t, n in ps)
             self.finish_helper(f"define {link}ptr {name}({params}) #0")
+
+    def gen_coro_drops(self, fi):
+        """Release what the generator body owns (its arguments)."""
+        f = self.f
+        saved, f.gen = f.gen, None
+        if self.has_me(fi):
+            if getattr(f, "gen_me_copy", None):
+                self.drop_at(fi.owner, f.gen_me_copy)
+            elif is_object(fi.owner):
+                self.rt("soar_release", "void", ["ptr"], ["%me"])
+        if fi.is_lambda:
+            self.rt("soar_release", "void", ["ptr"], ["%env"])
+        for i, p in enumerate(fi.params):
+            self.release(p.ty, f"%p{i}")
+        f.gen = saved
+
+    def gen_coro_frame(self, fi):
+        """Emit the coroutine prologue (returned as lines for the entry block) and the
+        final/cleanup blocks (kept in f.coro_tail)."""
+        f = self.f
+        body_lines = f.lines
+        f.lines = []
+        f.term = False
+        self.decl_coro()
+        e = self.emit
+        e("%g.id = call token @llvm.coro.id(i32 16, ptr null, ptr null, ptr null)")
+        e("%g.need = call i1 @llvm.coro.alloc(token %g.id)")
+        e("br i1 %g.need, label %g.dyn, label %g.begin")
+        e("g.dyn:")
+        e("%g.size = call i64 @llvm.coro.size.i64()")
+        e("%g.m = call ptr @malloc(i64 %g.size)")
+        e("br label %g.begin")
+        e("g.begin:")
+        e("%g.mem = phi ptr [ null, %entry ], [ %g.m, %g.dyn ]")
+        e("%g.hdl = call ptr @llvm.coro.begin(token %g.id, ptr %g.mem)")
+        e(f"%g.fp = getelementptr i8, ptr %gen, i64 {self.GEN_FRAME}")
+        e("store ptr %g.hdl, ptr %g.fp")
+        f.lines += f.gen_pre
+        e("%g.s0 = call i8 @llvm.coro.suspend(token none, i1 false)")
+        e("switch i8 %g.s0, label %g.ret [ i8 0, label %g.start i8 1, label %g.drop ]")
+        e("g.start:")
+        pro = f.lines
+        f.lines = []
+        # normal end (and errors not caught inside the body): release the arguments,
+        # mark the generator finished, suspend for the last time
+        self.block("g.final")
+        self.gen_coro_drops(fi)
+        e(f"%g.sp3 = getelementptr i8, ptr %gen, i64 {self.GEN_STATE}")
+        e("store i32 3, ptr %g.sp3")
+        e("%g.s9 = call i8 @llvm.coro.suspend(token none, i1 true)")
+        e("switch i8 %g.s9, label %g.ret [ i8 0, label %g.never i8 1, label %g.free ]")
+        e("g.never:")
+        e("unreachable")
+        # destroyed while paused (the consumer stopped early, or never started)
+        self.block("g.drop")
+        self.gen_coro_drops(fi)
+        e("br label %g.free")
+        e("g.free:")
+        e("%g.f = call ptr @llvm.coro.free(token %g.id, ptr %g.hdl)")
+        e("%g.nf = icmp ne ptr %g.f, null")
+        e("br i1 %g.nf, label %g.dofree, label %g.ret")
+        e("g.dofree:")
+        e("call void @free(ptr %g.f)")
+        e("br label %g.ret")
+        e("g.ret:")
+        e("%g.end = call i1 @llvm.coro.end(ptr %g.hdl, i1 false, token none)")
+        e("ret ptr %g.hdl")
+        f.coro_tail = f.lines
+        f.lines = body_lines
+        f.term = True
+        return pro
+
+    def gen_drop_fn(self):
+        """Drop function for generator handles: destroy the coroutine frame, which
+        unwinds a paused body (running its cleanups) and frees the frame."""
+        if not getattr(self, "_gen_drop", None):
+            self.decl_coro()
+            self._gen_drop = "@soar.gen.drop"
+            self.out_funcs.append(
+                "define internal void @soar.gen.drop(ptr %h) {\n"
+                "entry:\n"
+                f"  %fp = getelementptr i8, ptr %h, i64 {self.GEN_FRAME}\n"
+                "  %f = load ptr, ptr %fp\n"
+                "  %has = icmp ne ptr %f, null\n"
+                "  br i1 %has, label %d, label %x\n"
+                "d:\n"
+                "  call void @llvm.coro.destroy(ptr %f)\n"
+                "  br label %x\n"
+                "x:\n"
+                "  ret void\n"
+                "}")
+        return self._gen_drop
+
+    def decl_coro(self):
+        if getattr(self, "_coro_declared", False):
+            return
+        self._coro_declared = True
+        for d in ("declare token @llvm.coro.id(i32, ptr, ptr, ptr)", "declare i1 @llvm.coro.alloc(token)",
+                  "declare i64 @llvm.coro.size.i64()", "declare ptr @llvm.coro.begin(token, ptr)",
+                  "declare i8 @llvm.coro.suspend(token, i1)", "declare ptr @llvm.coro.free(token, ptr)",
+                  "declare i1 @llvm.coro.end(ptr, i1, token)", "declare ptr @malloc(i64)",
+                  "declare void @llvm.coro.resume(ptr)", "declare void @llvm.coro.destroy(ptr)",
+                  "declare void @free(ptr)"):
+            self.decls[d.split("@")[1].split("(")[0]] = d
 
     def spill_ptr(self, v):
         a = self.alloca("ptr")
@@ -1654,17 +1771,36 @@ class CodeGen:
         if kind == "gen":
             gv = self.gen_borrow(s.iterable)
             et = zonk(it_t.inner)
-            out = self.alloca(self.lt(et))
+            sp = self.tmp()
+            self.emit(f"{sp} = getelementptr i8, ptr {gv}, i64 {self.GEN_STATE}")
+            fp = self.tmp()
+            self.emit(f"{fp} = getelementptr i8, ptr {gv}, i64 {self.GEN_FRAME}")
+            ip = self.tmp()
+            self.emit(f"{ip} = getelementptr i8, ptr {gv}, i64 {self.GEN_ITEM}")
+            go, res = self.label("gr"), self.label("gk")
             self.br(head)
             self.block(head)
-            ok = self.rt("soar_gen_next", "i1", ["ptr", "ptr"], [gv, out])
-            self.cbr(ok, body, done)
-            self.block(body)
-            val = self.load(self.lt(et), out)
+            st = self.load("i32", sp)
+            fin = self.tmp()
+            self.emit(f"{fin} = icmp eq i32 {st}, 3")
+            self.cbr(fin, done, go)
+            self.block(go)
+            self.store("i32", "1", sp)
+            fr = self.load("ptr", fp)
+            self.decl_coro()
+            self.emit(f"call void @llvm.coro.resume(ptr {fr})")
+            st2 = self.load("i32", sp)
+            ok = self.tmp()
+            self.emit(f"{ok} = icmp eq i32 {st2}, 2")
+            self.cbr(ok, res, done)
+            self.block(res)
+            self.store("i32", "0", sp)
+            val = self.load(self.lt(et), ip) if et is not VOID else None
             run_body([val])
             self.block(latch)
             self.br(head)
             self.block(done)
+            self.err_check(force=True)  # an error inside the generator body surfaces here
             return
         if kind == "chan":
             cv = self.gen_borrow(s.iterable)
@@ -1753,14 +1889,22 @@ class CodeGen:
         f = self.f
         elem = zonk(resolve(f.fi.ret).inner)
         v = self.gen_expr(s.value)
-        p = self.spill(elem, v)
-        ok = self.rt("soar_gen_yield", "i1", ["ptr", "ptr"], [f.gen, p])
+        if elem is not VOID:
+            ip = self.tmp()
+            self.emit(f"{ip} = getelementptr i8, ptr %gen, i64 {self.GEN_ITEM}")
+            self.store(self.lt(elem), v, ip)
+        sp = self.tmp()
+        self.emit(f"{sp} = getelementptr i8, ptr %gen, i64 {self.GEN_STATE}")
+        self.store("i32", "2", sp)
+        r = self.tmp()
+        self.emit(f"{r} = call i8 @llvm.coro.suspend(token none, i1 false)")
         cont, stop = self.label("yc"), self.label("ys")
-        self.cbr(ok, cont, stop)
-        self.block(stop)          # the consumer stopped early: unwind the body
+        self.emit(f"switch i8 {r}, label %g.ret [ i8 0, label %{cont} i8 1, label %{stop} ]")
+        f.term = True
+        self.block(stop)          # destroyed while paused here: unwind the body
         self.release_temps_from(0)
         self.cleanup_scopes(0)
-        self.ret("ret void")
+        self.br("g.drop")
         self.block(cont)
 
     def s_FuncDecl(self, s):

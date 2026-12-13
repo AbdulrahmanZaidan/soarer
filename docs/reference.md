@@ -453,11 +453,31 @@ end
   interleave exactly as in a single-threaded program.
 - When the consumer stops early or drops the generator, the body is unwound at its paused
   `yield` (its `defer` statements run and its values are released).
-- A generator can be iterated once; iterating it again produces nothing.
-- An error that the generator body does not recover stops the program.
-- Generators must currently be top-level tasks without `ref` parameters.
-- Each body runs on its own small thread with a strict hand-off; a step costs about 2 µs
-  (measured on an Apple M4), so use lists or plain loops for very hot numeric code.
+- A generator can be iterated once; iterating it again produces nothing. Stopping a loop
+  early and starting another `each` over the same generator continues where it paused.
+- An error that the body does not recover reaches the consumer like any other error, at
+  the `each` loop; it can be handled there with `attempt ... recover`.
+- Tasks of objects, shapes and `choices` can be generators. A generator from a shape or
+  `choices` task works on its own copy of the value; one from an object task keeps the
+  object alive. Block lambdas can be generators too:
+
+  ```soarer
+  step = 3
+  multiples = task(n: int) -> Generator<int>
+      loop i from 1 to n
+          yield i * step
+      end
+  end
+  each m in multiples(4)
+      show m
+  end
+  ```
+
+- Generators cannot take `ref` parameters (the generator may outlive the variable).
+- A generator compiles to a stackless coroutine: the body becomes a state machine whose
+  locals live in a small heap frame. Asking for the next value is one indirect call, about
+  2.6 ns on an Apple M4 (`benchmarks/micro/generators.soar`). There is no thread or stack
+  switch, and a generator may be passed to another thread between values.
 
 ## 14. Foreign functions (C interop)
 
@@ -481,7 +501,6 @@ A file's top-level statements are the program. `args()` gives command-line argum
 
 These are planned and produce a clear compiler error today:
 
-- generators inside objects or lambdas
-- freestanding (no-runtime) compilation
+- reclaiming reference cycles automatically (see [memory](memory.md))
 
 The [checklist](../CHECKLIST.md) has the full list of known gaps.

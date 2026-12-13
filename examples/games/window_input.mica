@@ -1,0 +1,44 @@
+-- A native window with keyboard and mouse input.
+-- Arrow keys / WASD move the square, click to recolor it, Escape quits.
+use window
+use math
+
+win = Window("Mica: window and input", 640, 480)
+pos = Vec2(320.0, 240.0)
+color = rgb(80, 200, 255)
+speed = 240.0
+
+loop while win.is_open()
+    win.poll()
+    when win.key_pressed(KEY_ESCAPE)
+        win.close()
+    end
+    dir = Vec2(0.0, 0.0)
+    when win.key_down(KEY_LEFT) or win.key_down(KEY_A)
+        dir.x -= 1.0
+    end
+    when win.key_down(KEY_RIGHT) or win.key_down(KEY_D)
+        dir.x += 1.0
+    end
+    when win.key_down(KEY_UP) or win.key_down(KEY_W)
+        dir.y -= 1.0
+    end
+    when win.key_down(KEY_DOWN) or win.key_down(KEY_S)
+        dir.y += 1.0
+    end
+    pos = pos + dir.normalized() * (speed * win.dt)
+    pos.x = clamp(pos.x, 20.0, 620.0)
+    pos.y = clamp(pos.y, 20.0, 460.0)
+    when win.mouse_clicked()
+        color = rgb(random_int(60, 255), random_int(60, 255), random_int(60, 255))
+    end
+
+    win.clear(rgb(18, 18, 28))
+    win.fill_rect(pos.x - 20.0, pos.y - 20.0, 40.0, 40.0, color)
+    win.draw_line(pos.x, pos.y, win.mouse_x, win.mouse_y, rgb(90, 90, 120))
+    win.fill_circle(win.mouse_x, win.mouse_y, 6.0, rgb(255, 220, 90))
+    win.draw_text("ARROWS MOVE, CLICK RECOLORS, ESC QUITS", 12.0, 12.0, 2.0, rgb(220, 220, 230))
+    win.draw_text("FRAME ${win.frame()}", 12.0, 450.0, 2.0, rgb(120, 120, 140))
+    win.present()
+end
+show "window closed after ${win.frame()} frames"

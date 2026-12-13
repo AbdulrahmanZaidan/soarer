@@ -2829,10 +2829,19 @@ class CodeGen:
                 ret_lt, ps = self.fn_sig(fi)
                 args = [("ptr", p)] + self.gen_args(fi, e.cargs, e.refs, [t for t, _ in ps[1:]])
                 self.call("void", self.fn_name(fi), args)
-                if self.may_fail(fi):
-                    self.add_temp(nt, p)
-                    self.err_check()
-                    self.f.temps[-1].pop()
+                if self.may_fail(fi) and not self.f.no_err_checks:
+                    e0 = self.load("ptr", "@mica_err")
+                    c = self.tmp()
+                    self.emit(f"{c} = icmp ne ptr {e0}, null")
+                    bad, ok = self.label("initfail"), self.label("initok")
+                    self.cbr(c, bad, ok)
+                    self.block(bad)
+                    # `init` failed: free the fields but do not run `drop()` on a half-built object
+                    self.store("ptr", self.object_drop_fn(nt, user=False),
+                               self.gep("{ i64, ptr, ptr }", p, 0, 1))
+                    self.rt("mica_release", "void", ["ptr"], [p])
+                    self.error_exit()
+                    self.block(ok)
             return p
         # shape (value type)
         lt = self.lt(nt)
@@ -2867,23 +2876,29 @@ class CodeGen:
             acc = self.insert(lt, acc, self.lt(f[1]), v, i)
         return acc
 
-    def object_drop_fn(self, nt):
-        key = ("objdrop", nt.key())
+    def object_drop_fn(self, nt, user=True):
+        """Drop function for an object: runs the user's `drop()` (unless `user` is false,
+        used when `init` failed) and then releases the fields.  A pending error is kept."""
+        key = ("objdrop", nt.key(), user)
         if key in self.helpers:
             return self.helpers[key]
-        name = f"@\"objdrop.{nt}\""
+        name = f"@\"objdrop.{nt}{'' if user else '.nouser'}\""
         self.helpers[key] = name
-        drop_fi = getattr(nt, "drop_fn", None)
-        if drop_fi is None:
-            self.checker.instantiate_drop(nt)
+        drop_fi = None
+        if user:
             drop_fi = getattr(nt, "drop_fn", None)
+            if drop_fi is None:
+                self.checker.instantiate_drop(nt)
+                drop_fi = getattr(nt, "drop_fn", None)
         with self.new_fn():
             st = self.layout.object_struct(nt)
             if drop_fi is not None:
+                saved = self.rt("mica_take_error", "ptr", [], [])
                 # keep the object alive while user code runs
                 self.store("i64", "1", self.gep(st, "%p", 0, 0))
                 self.call("void", self.fn_name(drop_fi), [("ptr", "%p")])
                 self.rt("mica_discard_error", "void", [], [])
+                self.rt("mica_set_error_obj", "void", ["ptr"], [saved])
             for i, f in enumerate(nt.fields):
                 if self.needs_drop(f[1]):
                     self.drop_at(f[1], self.gep(st, "%p", 0, 3 + i))

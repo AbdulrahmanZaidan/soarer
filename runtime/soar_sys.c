@@ -1010,6 +1010,15 @@ void soar_eprint(SoarStr *s) {
 
 bool soar_isatty(int64_t fd) { return isatty((int)fd) == 1; }
 
+/* writes text to standard output as it is (no line break added), at once */
+void soar_write_out(SoarStr *s) {
+    fwrite(s->data, 1, (size_t)s->len, stdout);
+    fflush(stdout);
+}
+
+/* whether standard input has ended (after a read found nothing more) */
+bool soar_stdin_ended(void) { return feof(stdin) != 0; }
+
 /* the operating system this program was built for */
 SoarStr *soar_host_os(void) {
 #if defined(__APPLE__)

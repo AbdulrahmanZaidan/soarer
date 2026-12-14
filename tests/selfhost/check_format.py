@@ -1,5 +1,5 @@
-"""Checks `soarer format`, `soarer lint` and `soarer docs` of the self-hosted compiler
-(build/soarer) against the Python toolchain (compiler/soarer/fmt.py, docgen.py and cli.py).
+"""Checks `soarer format`, `lint`, `docs` and `repl` of the self-hosted compiler
+(build/soarer) against the Python toolchain (compiler/soarer/fmt.py, docgen.py, repl.py, cli.py).
 
 `format`: every .soar file of the repository, and mangled copies of them (lines re-indented
 at random, tabs, trailing spaces, extra blank lines, Windows line ends), are formatted by
@@ -9,6 +9,9 @@ without --check.
 `lint`: run by both on a sample of the files and of the mangled copies; the output and the
 exit status must be the same.
 
+`repl`: scripted sessions (statements, bare expressions, blocks and brackets over several
+lines, compile and run-time errors, the commands) must print the same.
+
 `docs`: both write the pages for all the files (except those made to stop the parser, on
 which the Python version fails); the pages must be the same.
 
@@ -17,6 +20,7 @@ which the Python version fails); the pages must be the same.
 import argparse
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +43,15 @@ def run(cmd, cwd, python):
     except subprocess.TimeoutExpired:
         sys.exit(f"timed out: {' '.join(cmd)}")
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+REPL_SESSIONS = [
+    "x = 41\nx + 1\nshow \"hi\"\nwhen x > 40\nshow \"big\"\nend\ny = undefined_name\n:history\nshow x\n",
+    ":help\nxs = [1, 2,\n3]\nxs\nxs[10]\nshow xs.len\n:reset\n:history\nz = 5 +\nwhen true\nshow 1\n",
+    "task sq(n: int) -> int\ngive n * n\nend\nsq(7)\nloop i from 0 until 3\nshow i\nend\n:quit\nshow 9\n",
+    "\n   \n\"text\"\n1 / 0\nnames = {\"a\": 1}\nnames\n",
+]
+TEMP_REPL = re.compile(r"soarer-repl-[^/\s]*")
 
 
 def mangle(text, rnd):
@@ -140,6 +153,20 @@ def main():
                 problems.append(f"lint {rel}: native {r[0]!r:.1500} vs Python {r[1]!r:.1500}")
             else:
                 lint_same += 1
+        # repl
+        for i, session in enumerate(REPL_SESSIONS):
+            r = []
+            for python in (False, True):
+                env = dict(os.environ, NO_COLOR="1", SOARER_HOME=ROOT)
+                env.pop("SOARER_USE_PYTHON", None)
+                cmd = [native, "repl"]
+                if python:
+                    env["PYTHONPATH"] = os.path.join(ROOT, "compiler")
+                    cmd = [sys.executable, "-m", "soarer.cli", "repl"]
+                p = subprocess.run(cmd, input=session.encode(), capture_output=True, env=env, timeout=600)
+                r.append((p.returncode, p.stdout.decode(), TEMP_REPL.sub("<tmp>", p.stderr.decode())))
+            if r[0] != r[1]:
+                problems.append(f"repl session {i}: native {r[0]!r:.1500} vs Python {r[1]!r:.1500}")
         # docs
         doc_files = [k for k in sorted(tree(src)) if os.path.basename(k)[:-5] not in stoppers]
         pages = {}
@@ -158,7 +185,8 @@ def main():
                 print(p)
             sys.exit(f"format: {len(problems)} difference(s)")
         print(f"format: {n_files} files formatted alike (with and without --check); "
-              f"lint: {lint_same}/{len(sample)} files alike; docs: {len(pages['native'])} pages alike")
+              f"lint: {lint_same}/{len(sample)} files alike; docs: {len(pages['native'])} pages alike; "
+              f"repl: {len(REPL_SESSIONS)} sessions alike")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -778,6 +778,7 @@ task usage() -> str
          "  lint      report warnings and style issues\n" +
          "  docs      HTML API documentation from doc comments (default: stdlib; -o DIR)\n" +
          "  bench     time a program (--runs N), or run the benchmark suite\n" +
+         "  repl      an interactive prompt\n" +
          "  debug     build with debug information and start lldb or gdb\n" +
          "  profile   run an optimised build: time, memory and call-stack samples (--seconds N)\n" +
          "  new       create a project;  add NAME [VERSION] [--path DIR], remove NAME, update, publish\n\n" +
@@ -1254,6 +1255,139 @@ task fixed3(x: float) -> str
     give "${h / 1000}.$pad$frac"
 end
 
+-- ------------------------------------------------------------------ soarer repl
+REPL_HELP = "`soarer repl`: an interactive prompt.\n\n" +
+            "Soarer is compiled, so the REPL keeps the session's accepted input as a program,\n" +
+            "recompiles it after each entry and shows only the new output.  Entering a bare\n" +
+            "expression shows its value.  Commands: :help :reset :history :quit\n" +
+            "(Programs are re-run from the start each time, so `ask` and random values are\n" +
+            "re-evaluated; keep side effects small.)\n"
+
+-- "ok", "incomplete" (an open block or bracket: read another line) or "error"; and whether
+-- the input is one bare expression
+task repl_parse(text: str) -> (str, bool)
+    p = parse_text(text)
+    when p.aborted => give ("error", false)
+    when p.rep.error_count() > 0
+        each d in p.rep.diags
+            when d.message.contains("end of file") => give ("incomplete", false)
+        end
+        give ("error", false)
+    end
+    give ("ok", p.body.len == 1 and p.body[0].kind == "ExprStmt")
+end
+
+-- what compiling and running a REPL program gave
+object ReplRun
+    built: bool = false
+    diags: str = ""
+    status: int = 0
+    out: str = ""
+    err: str = ""
+end
+
+task repl_run(home: Home, program: str, dir: str) -> ReplRun
+    r = ReplRun()
+    src = path_join(dir, "repl.soar")
+    exe = path_join(dir, "repl")
+    write_file(src, program)
+    DIAGS.capture = true
+    DIAGS.text = []
+    attempt
+        build(home, src, exe, true, Options(file: src), [])
+        r.built = true
+    recover err
+        r.built = false
+    end
+    DIAGS.capture = false
+    when not r.built
+        r.diags = join(DIAGS.text, "").replace(src, "<repl>")
+        give r
+    end
+    out_file = path_join(dir, "out.txt")
+    err_file = path_join(dir, "err.txt")
+    r.status = process.run_files([exe], stdout: out_file, stderr: err_file)
+    r.out = read_file(out_file)
+    r.err = read_file(err_file)
+    give r
+end
+
+-- one line of input after PROMPT; `empty` at the end of the input
+task repl_line(prompt: str) -> str?
+    process.write_out(prompt)
+    line = read_line()
+    when line == "" and process.input_ended() => give empty
+    give line
+end
+
+task cmd_repl() -> int
+    home = find_home()
+    show "Soarer REPL - enter statements or expressions; :help for commands, :quit to leave"
+    dir = path_join(temp_dir(), "soarer-repl-${process.pid()}")
+    make_dirs(dir)
+    history: [str] = []
+    seen = 0
+    loop
+        got = repl_line("soarer> ")
+        when got is empty
+            show ""
+            give 0
+        end
+        line = got
+        cmd = strip(line)
+        when cmd == "" => skip
+        when cmd == ":q" or cmd == ":quit" or cmd == ":exit" => give 0
+        when cmd == ":help"
+            show REPL_HELP
+            skip
+        end
+        when cmd == ":reset"
+            history = []
+            seen = 0
+            show "session cleared"
+            skip
+        end
+        when cmd == ":history"
+            show when history.len > 0 => join(history, "\n") otherwise "(empty)"
+            skip
+        end
+        chunk = line
+        state, bare = repl_parse(chunk)
+        loop while state == "incomplete"
+            more = repl_line("...   ")
+            when more is empty => stop
+            chunk = chunk + "\n" + more
+            state, bare = repl_parse(chunk)
+        end
+        when state == "error"
+            process.eprint(repl_run(home, chunk + "\n", dir).diags)
+            skip
+        end
+        candidates: [str] = []
+        when bare => candidates.push("show " + strip(chunk))
+        candidates.push(chunk)
+        diag = ""
+        each cand in candidates
+            program = join(history, "\n") + (when history.len > 0 => "\n" otherwise "") + cand + "\n"
+            r = repl_run(home, program, dir)
+            when not r.built
+                diag = r.diags
+                skip
+            end
+            when seen < r.out.len => process.write_out(r.out[seen..<r.out.len])
+            when r.err != "" => process.eprint(r.err)
+            when r.status == 0
+                history.push(cand)
+                seen = r.out.len
+            end
+            diag = ""
+            stop
+        end
+        when diag != "" => process.eprint(diag)
+    end
+    give 0
+end
+
 -- `soarer docs [paths] [-o DIR]`: HTML API documentation (default: stdlib, into docs-api)
 task cmd_docs(argv: [str]) -> int
     paths: [str] = []
@@ -1289,6 +1423,7 @@ task main_cli(argv: [str]) -> int
     when argv.len >= 2 and argv[1] == "lint" => give cmd_lint(argv)
     when argv.len >= 2 and argv[1] == "docs" => give cmd_docs(argv)
     when argv.len >= 2 and argv[1] == "bench" => give cmd_bench(argv)
+    when argv.len >= 2 and argv[1] == "repl" => give cmd_repl()
     when argv.len >= 2 and (argv[1] == "debug" or argv[1] == "profile") => give cmd_tool(argv)
     when argv.len >= 2 and (argv[1] == "test" or argv[1] == "__test-one")
         home = find_home()
@@ -1315,7 +1450,7 @@ end
 
 task unknown_command(cmd: str) -> int
     fail "soarer: `$cmd` is not a command of the self-hosted compiler yet " +
-         "(it has build, run, check, test, format, lint, docs, bench, debug, profile, new, add, " +
+         "(it has build, run, check, test, format, lint, docs, bench, debug, profile, repl, new, add, " +
          "remove, update and publish)" +
          "\n  help: the Python toolchain (bin/soarer) has every command"
 end

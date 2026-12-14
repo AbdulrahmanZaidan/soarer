@@ -1,7 +1,7 @@
 #!/bin/sh
 # Launcher for the Soarer toolchain.
 #
-# Every command except lsp and repl uses the self-hosted compiler (build/soarer, made by
+# Every command except lsp uses the self-hosted compiler (build/soarer, made by
 # bootstrap/build.sh) when it exists; every other command, and every command when
 # SOARER_USE_PYTHON=1 or build/soarer is missing, uses the Python toolchain in compiler/,
 # which stays as the reference implementation.
@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 NATIVE="$HERE/build/soarer"
 if [ -z "$SOARER_USE_PYTHON" ] && [ -x "$NATIVE" ]; then
   case "$1" in
-    build|run|check|test|format|lint|docs|bench|debug|profile|new|add|remove|update|publish)
+    build|run|check|test|format|lint|docs|bench|debug|profile|repl|new|add|remove|update|publish)
       SOARER_HOME="${SOARER_HOME:-$HERE}" exec "$NATIVE" "$@" ;;
   esac
 fi

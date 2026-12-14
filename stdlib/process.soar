@@ -9,6 +9,8 @@ foreign
     @cname("soar_cwd") task cwd() -> str
     @cname("soar_exe_path") task exe_path() -> str
     @cname("soar_eprint") task eprint(text: str)
+    @cname("soar_write_out") task write_out(text: str)
+    @cname("soar_stdin_ended") task input_ended() -> bool
     @cname("soar_isatty") task is_terminal(fd: int) -> bool
     @cname("soar_host_os") task host_os() -> str
     @cname("soar_host_arch") task host_arch() -> str
@@ -20,7 +22,9 @@ foreign
                                                      out: *Usage, sampled: *bool) -> int
 end
 
--- eprint writes text (as it is: add "\n" for a line) to the standard error stream.
+-- eprint writes text (as it is: add "\n" for a line) to the standard error stream, and
+-- write_out to the standard output stream. input_ended tells whether the standard input has
+-- ended: `read_line()` gives "" both for an empty line and at the end.
 -- is_terminal tells whether a stream (0 input, 1 output, 2 error) is a terminal.
 -- host_os is the system this program was built for ("macos", "linux", ...), host_arch the
 -- CPU the system reports ("arm64", "x86_64", ...).

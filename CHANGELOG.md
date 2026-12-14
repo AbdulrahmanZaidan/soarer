@@ -15,6 +15,8 @@
   a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
   debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
   which also lists measured experiments that did not help.
+- `soarer repl` is native too; only the language server still needs Python. New
+  `process.write_out` (standard output without a line break) and `process.input_ended`.
 - `soarer bench FILE`, `soarer debug` and `soarer profile` are native too. `profile` now
   reports the CPU time and peak memory of the program alone (the Python version also counted
   the `sample` process). New `process.measure` runs a command and reports what it used.

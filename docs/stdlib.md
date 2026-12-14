@@ -12,7 +12,7 @@
 | gl | `use gl` | OpenGL window/context and OpenGL functions |
 | ecs | `use ecs` | `World` with generational `Entity` handles, `Store<T>` component storage (a stale handle to a despawned entity never sees another entity's component) |
 | memory | `use memory` | `Arena` and `Pool` allocators |
-| process | `use process` | `run`, `output` (`Output`), `run_files` (input and output from files, time limit), `measure` (wall and CPU time, peak memory: `Measured`, `Usage`), `set_env`, `cpu_count`, `pid`, `cwd`, `exe_path`, `eprint`, `is_terminal`, `host_os`, `host_arch` |
+| process | `use process` | `run`, `output` (`Output`), `run_files` (input and output from files, time limit), `measure` (wall and CPU time, peak memory: `Measured`, `Usage`), `set_env`, `cpu_count`, `pid`, `cwd`, `exe_path`, `eprint`, `write_out`, `input_ended`, `is_terminal`, `host_os`, `host_arch` |
 
 `soarer docs` generates browsable API pages for all of them from their doc comments.
 

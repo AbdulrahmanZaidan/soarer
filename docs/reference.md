@@ -79,7 +79,7 @@ Lexical rules:
 | `*T` | pointer (taking one is safe; using raw ones needs `unsafe`) |
 | `Future<T>`, `Channel<T>` | concurrency handles |
 | `Generator<T>` | lazy sequence produced by a task that uses `yield` |
-| `Weak<T>` | reference to an object that does not keep it alive (`get()` gives `T?`) |
+| `Weak<T>` | reference to an object that does not keep it alive (`get()` gives `T?`, `alive()`, `clear()`) |
 | `rawptr`, `cstr` | C interop types (only meaningful in `unsafe`/`foreign` code) |
 
 Numeric limits are written `int.max`, `u8.min`, `float.epsilon`, and so on.

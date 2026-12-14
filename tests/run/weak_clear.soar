@@ -1,0 +1,68 @@
+-- Weak<T>.clear() empties a weak reference wherever it is stored: a variable, a field
+-- (also from inside a method), a list element, a shape inside an object, a global, or a
+-- variable captured by a closure. The object it pointed to is unaffected.
+object Node
+    name: str
+    parent: Weak<Node>
+
+    task orphan()
+        parent.clear()          -- a field of `me`
+    end
+end
+
+shape Link
+    target: Weak<Node>
+    label: str
+end
+
+object Holder
+    link: Link = Link(Node("unused"), "first")
+end
+
+root = Node("root")
+kid = Node("kid")
+kid.parent = root
+show kid.parent.alive(), (kid.parent.get() ?? kid).name
+kid.orphan()
+show kid.parent.alive(), kid.parent.get() == empty, root.name
+kid.orphan()                    -- clearing an empty reference does nothing
+
+w: Weak<Node> = root
+w.clear()
+show "variable:", w.alive()
+w = kid
+show "set again:", w.alive()
+
+refs: [Weak<Node>] = [root, kid, root]
+refs[1].clear()
+alive: [bool] = []
+each r in refs
+    alive.push(r.alive())
+end
+show "list:", alive
+
+h = Holder()
+h.link.target = root
+h.link.target.clear()
+show "shape in a field:", h.link.target.alive(), h.link.label
+
+g: Weak<Node> = kid
+task drop_global()
+    g.clear()
+end
+drop_global()
+show "global:", g.alive()
+
+c: Weak<Node> = root
+forget = () => c.clear()
+forget()
+show "captured:", c.alive()
+
+-- the object lives on while something else owns it, and goes when that goes
+temp = Node("temp")
+watcher: Weak<Node> = temp
+other: Weak<Node> = temp
+watcher.clear()
+show "other still sees it:", other.alive()
+temp = Node("replacement")
+show "freed:", other.alive(), watcher.alive()

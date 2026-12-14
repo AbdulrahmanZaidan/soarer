@@ -1,0 +1,9 @@
+-- expect-error: `clear()` needs a variable, field or element that holds the weak reference
+object N
+    p: Weak<N>
+end
+task make() -> Weak<N>
+    w: Weak<N> = N()
+    give w
+end
+make().clear()

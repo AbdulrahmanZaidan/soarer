@@ -5621,6 +5621,10 @@ class CodeGen:
                 self.rt("soar_map_clear", "void", ["ptr"], [m])
                 return None
         if kind == "weak":
+            if name == "clear":
+                # an assignment of the empty reference (null): the old one is released
+                self.store_lvalue(recv_e, "null")
+                return None
             w = self.gen_borrow(recv_e)
             if name == "alive":
                 return self.rt("soar_weak_alive", "i1", ["ptr"], [w])

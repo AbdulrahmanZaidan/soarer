@@ -2500,6 +2500,52 @@ object Checker
         give ERR
     end
 
+    -- `w.clear()` stores into `w`, so `w` must be something an assignment could store
+    -- into: a variable, a field, or a list or array element.
+    task weak_clear_target(obj: CNode)
+        when obj.kind == "Name" and is_var_ref(obj)
+            v = ref_var(obj)
+            when not v.mutable
+                error("cannot clear `${obj.text}` because it is `fixed`", obj.span,
+                      help: "remove `fixed` from the declaration to make it a variable")
+                give
+            end
+            root_var(v).assigned_after_decl = true
+            note_capture(v)
+            record_write(v, obj.span)
+            give
+        end
+        when obj.kind == "Name" and obj.refkind == "field"
+            mv = obj.rvar
+            when mv != empty => note_capture(mv)
+            when (obj.rtype ?? ERR).fields[obj.ridx].is_fixed
+                error("field `${obj.text}` is fixed and cannot be changed", obj.span)
+            end
+            give
+        end
+        when obj.kind == "Member" and obj.mode == "field"
+            owner = obj.rtype ?? ERR
+            when owner.fields[obj.ridx].is_fixed
+                sp = when has_loc(obj.span2) => obj.span2 otherwise obj.span
+                error("field `${obj.text}` is fixed and cannot be changed", sp)
+            otherwise when info_of(owner).kind == "shape" and not is_lvalue_base(obj.kids[0])
+                error("cannot clear a field of a temporary value", obj.span,
+                      help: "store the value in a variable first")
+            end
+            mark_base_write(obj.kids[0])
+            give
+        end
+        when obj.kind == "Index" and (obj.mode == "list" or obj.mode == "array")
+            when obj.mode == "array" and not is_lvalue_base(obj.kids[0])
+                error("cannot clear an element of a temporary array", obj.span)
+            end
+            mark_base_write(obj.kids[0])
+            give
+        end
+        error("`clear()` needs a variable, field or element that holds the weak reference", obj.span,
+              help: "store the reference in a variable first")
+    end
+
     task mark_base_write(e0: CNode)
         e = e0
         loop while e.kind == "Member" or e.kind == "Index"
@@ -6606,6 +6652,11 @@ object Checker
                 when not arity(e, name, 0) => give BOOL
                 give done(e, "weak.alive", [], BOOL)
             end
+            when name == "clear"
+                when not arity(e, name, 0) => give VOID
+                weak_clear_target(obj)
+                give done(e, "weak.clear", [], VOID)
+            end
             give empty
         end
         when r.tag == TK.Chan
@@ -6996,7 +7047,7 @@ task builtin_method_names(r: Ty) -> [str]
         TK.Map => ["get", "has", "remove", "keys", "values", "clear", "len", "isEmpty", "set"]
         TK.Set => ["add", "has", "remove", "items", "clear", "len", "isEmpty"]
         TK.Chan => ["send", "receive", "close"]
-        TK.Weak => ["get", "alive"]
+        TK.Weak => ["get", "alive", "clear"]
         default => []
     end
 end

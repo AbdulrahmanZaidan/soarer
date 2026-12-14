@@ -5968,6 +5968,11 @@ object CodeGen
             end
         end
         when kind == "weak"
+            when name == "clear"
+                -- an assignment of the empty reference (null): the old one is released
+                store_lvalue(recv_e, "null")
+                give ""
+            end
             w = gen_borrow(recv_e)
             when name == "alive" => give rt("soar_weak_alive", "i1", ["ptr"], [w])
             when name == "get"

@@ -1,0 +1,7 @@
+-- expect-error: cannot clear `k` because it is `fixed`
+object N
+    p: Weak<N>
+end
+n = N()
+fixed k: Weak<N> = n
+k.clear()

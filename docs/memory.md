@@ -53,7 +53,8 @@ instead, with three tools:
 1. **`Weak<T>`**: a reference to an object that does not keep it alive. Store an object
    into a `Weak<T>` variable or field and read it back with `get()`, which gives `T?`
    (`empty` once the object has been freed). `alive()` checks without taking a reference.
-   A `Weak<T>` field starts out empty.
+   A `Weak<T>` field starts out empty, and `clear()` empties a weak reference again (a
+   variable, field or list element; the object itself is not affected).
 
    ```soarer
    object Node

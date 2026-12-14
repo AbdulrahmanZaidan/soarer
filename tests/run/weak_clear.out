@@ -1,0 +1,10 @@
+true root
+false true root
+variable: false
+set again: true
+list: [true, false, true]
+shape in a field: false first
+global: false
+captured: false
+other still sees it: true
+freed: false false

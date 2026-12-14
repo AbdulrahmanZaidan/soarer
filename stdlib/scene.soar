@@ -16,7 +16,6 @@ object Node
     name: str
     local: Transform = Transform()
     _parent: Weak<Node>
-    _attached: bool = false
     children: [Node] = []
     visible: bool = true        -- `flatten` skips hidden nodes and everything below them
     tag: int = 0                -- free for the game: a mesh number, an entity index
@@ -28,7 +27,6 @@ object Node
         end
         child.detach()
         child._parent = me
-        child._attached = true
         children.push(child)
         give child
     end
@@ -43,8 +41,8 @@ object Node
 
     -- Take this node out of its parent's children (it keeps its own children).
     task detach()
-        p = get_parent()
-        _attached = false
+        p = _parent.get()
+        _parent.clear()
         when p == empty
             give
         end
@@ -57,12 +55,7 @@ object Node
     end
 
     -- The parent, or empty for a root (or when the parent has been freed).
-    task get_parent() -> Node?
-        when not _attached
-            give empty
-        end
-        give _parent.get()
-    end
+    task get_parent() -> Node? => _parent.get()
 
     task root() -> Node
         p = get_parent()

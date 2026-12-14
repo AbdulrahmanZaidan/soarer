@@ -2,6 +2,8 @@
 
 ## 0.2.0 (in progress)
 
+- `Weak<T>.clear()` empties a weak reference stored in a variable, field or element. The
+  scene graph uses it to detach nodes.
 - New `scene` module (scene graph with weak parents) and `physics` module (spheres and
   axis-aligned boxes, impulses with restitution and friction, stacking, ray casts), and
   `FixedStep` in `time`; demo `examples/games/physics_playground.soar`.

@@ -1795,6 +1795,42 @@ class Checker:
                    help="you can assign to variables, fields (`a.b`), elements (`a[i]`) and `value ptr`")
         return ERR
 
+    def weak_clear_target(self, obj):
+        """`w.clear()` stores into `w`, so `w` must be something an assignment could store
+        into: a variable, a field, or a list or array element."""
+        if isinstance(obj, A.Name) and getattr(obj, "ref", (None,))[0] == "var":
+            v = obj.ref[1]
+            if not v.mutable:
+                self.error(f"cannot clear `{obj.name}` because it is `fixed`", obj.span,
+                           help="remove `fixed` from the declaration to make it a variable")
+                return
+            v.root().assigned_after_decl = True
+            self.note_capture(v)
+            self.record_write(v, obj.span)
+            return
+        if isinstance(obj, A.Name) and getattr(obj, "ref", (None,))[0] == "field":
+            _, me, nt, idx = obj.ref
+            self.note_capture(me)
+            if nt.fields[idx][3]:
+                self.error(f"field `{obj.name}` is fixed and cannot be changed", obj.span)
+            return
+        if isinstance(obj, A.Member) and getattr(obj, "mkind", None) == "field":
+            owner = obj.owner_type
+            if owner.fields[obj.index][3]:
+                self.error(f"field `{obj.name}` is fixed and cannot be changed", obj.name_span or obj.span)
+            elif owner.info.kind == "shape" and not self.is_lvalue_base(obj.obj):
+                self.error("cannot clear a field of a temporary value", obj.span,
+                           help="store the value in a variable first")
+            self.mark_base_write(obj.obj)
+            return
+        if isinstance(obj, A.Index) and getattr(obj, "ikind", None) in ("list", "array"):
+            if obj.ikind == "array" and not self.is_lvalue_base(obj.obj):
+                self.error("cannot clear an element of a temporary array", obj.span)
+            self.mark_base_write(obj.obj)
+            return
+        self.error("`clear()` needs a variable, field or element that holds the weak reference",
+                   obj.span, help="store the reference in a variable first")
+
     def mark_base_write(self, e):
         while isinstance(e, (A.Member, A.Index)):
             e = e.obj
@@ -4960,6 +4996,11 @@ class Checker:
                 if not arity(0):
                     return BOOL
                 return done("weak.alive", [], BOOL)
+            if name == "clear":
+                if not arity(0):
+                    return VOID
+                self.weak_clear_target(obj)
+                return done("weak.clear", [], VOID)
             return None
         if isinstance(r, ChannelT):
             if name == "send":
@@ -5000,7 +5041,7 @@ BUILTIN_METHOD_NAMES = {
     "MapT": ["get", "has", "remove", "keys", "values", "clear", "len", "isEmpty", "set"],
     "SetT": ["add", "has", "remove", "items", "clear", "len", "isEmpty"],
     "ChannelT": ["send", "receive", "close"],
-    "WeakT": ["get", "alive"],
+    "WeakT": ["get", "alive", "clear"],
 }
 ALIASES_FOR_METHODS = {"recv": "receive", "length": "len", "size": "len", "append": "push", "add": "push",
                        "includes": "contains", "has": "contains", "toUpper": "upper", "toLower": "lower",

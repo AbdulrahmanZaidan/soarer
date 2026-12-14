@@ -1,8 +1,10 @@
--- physics: rigid bodies for games. Spheres and boxes fall under gravity, collide, bounce,
--- tip over, roll and come to rest on each other and on static bodies. Bodies turn: each
--- has an orientation and an angular velocity, and contacts push and twist them through
--- the contact points. A `SpatialGrid` finds the pairs that might touch; box contacts come
--- from a separating-axis test with up to eight contact points per pair; contacts are
+-- physics: rigid bodies for games. Spheres, boxes and capsules fall under gravity,
+-- collide, bounce, tip over, roll and come to rest on each other and on static bodies.
+-- Bodies turn: each has an orientation and an angular velocity, and contacts push and
+-- twist them through the contact points. Joints tie bodies together: ball joints (chains,
+-- ragdolls), hinges with limits and motors (doors, wheels) and distance joints (ropes,
+-- springs). A `SpatialGrid` finds the pairs that might touch; box contacts come from a
+-- separating-axis test with up to four contact points per face; contacts and joints are
 -- solved with accumulated impulses, restitution and friction.
 --
 --   use physics
@@ -26,9 +28,12 @@ object Body
     vel: Vec3 = Vec3(0.0, 0.0, 0.0)
     rot: Quat = Quat()                      -- orientation
     ang_vel: Vec3 = Vec3(0.0, 0.0, 0.0)     -- radians per second about each world axis
-    box: bool = false           -- a box of half size `half`, else a sphere of `radius`
+    box: bool = false           -- a box of half size `half`
+    capsule: bool = false       -- a capsule: a segment of 2 * half_height along the body's
+    -- own y axis, rounded by `radius`; neither: a sphere
     radius: float = 0.5
     half: Vec3 = Vec3(0.5, 0.5, 0.5)
+    half_height: float = 0.5
     mass: float = 1.0           -- 0 makes a static body: it never moves
     restitution: float = 0.3    -- bounciness: 0 stops dead, 1 keeps all its speed
     friction: float = 0.5
@@ -51,10 +56,22 @@ object Body
         _still = 0.0
     end
 
-    -- 1 / moment of inertia about the body's own axes (solid sphere, solid box).
+    -- 1 / moment of inertia about the body's own axes (solid sphere, box or capsule).
     task _inv_inertia_local() -> Vec3
         when mass <= 0.0 or lock_rotation or sleeping
             give Vec3(0.0, 0.0, 0.0)
+        end
+        when capsule
+            -- a cylinder and two half spheres, the mass shared by volume
+            r = radius
+            h = half_height
+            vc = PI * r * r * 2.0 * h
+            vs = 4.0 / 3.0 * PI * r * r * r
+            mc = mass * vc / (vc + vs)
+            ms = mass - mc
+            iy = mc * r * r / 2.0 + ms * 0.4 * r * r
+            ix = mc * (h * h / 3.0 + r * r / 4.0) + ms * (0.4 * r * r + h * h + 0.75 * h * r)
+            give Vec3(1.0 / ix, 1.0 / iy, 1.0 / ix)
         end
         when not box
             i = 0.4 * mass * radius * radius
@@ -106,10 +123,20 @@ object Body
     otherwise Vec3(0.0, 0.0, 1.0))
     end
 
+    -- The ends of a capsule's core segment (both at the centre for a sphere).
+    task segment() -> (Vec3, Vec3)
+        when not capsule
+            give (pos, pos)
+        end
+        u = axis(1) * half_height
+        give (pos - u, pos + u)
+    end
+
     task bounds() -> AABB
         when not box
+            ends = segment()
             e = Vec3(radius, radius, radius)
-            give AABB(pos - e, pos + e)
+            give AABB(ends.0 - e, ends.0 + e).union(AABB(ends.1 - e, ends.1 + e))
         end
         x = axis(0) * half.x
         y = axis(1) * half.y
@@ -121,8 +148,12 @@ object Body
 
     -- Position and orientation, for drawing (scale a unit mesh by the size yourself).
     task transform() -> Transform => Transform(pos, rot, Vec3(1.0, 1.0, 1.0))
-    -- The model matrix for a unit cube (size 1) or a unit sphere (diameter 1).
+    -- The model matrix for a unit cube (size 1) or a unit sphere (diameter 1); for a
+    -- capsule, a mesh built at its size: mesh_capsule(radius, half_height).
     task matrix() -> Mat4
+        when capsule
+            give mat4_translate(pos) * mat4_from_quat(rot)
+        end
         s = when box => half * 2.0 otherwise Vec3(radius * 2.0, radius * 2.0, radius * 2.0)
         give mat4_translate(pos) * mat4_from_quat(rot) * mat4_scale(s)
     end
@@ -174,6 +205,17 @@ task sphere_body(pos: Vec3, radius: float, mass: float = 1.0) -> Body
     give b
 end
 
+-- A capsule standing up (its axis along y); turn it with `rot`. Its total height is
+-- 2 * (half_height + radius).
+task capsule_body(pos: Vec3, radius: float, half_height: float, mass: float = 1.0) -> Body
+    b = Body(pos)
+    b.capsule = true
+    b.radius = radius
+    b.half_height = half_height
+    b.mass = mass
+    give b
+end
+
 task box_body(pos: Vec3, half: Vec3, mass: float = 1.0) -> Body
     b = Body(pos)
     b.box = true
@@ -192,50 +234,162 @@ shape Contact
     point: Vec3
 end
 
--- Contact points as (normal from a to b, depth, point).
-task _sphere_sphere(a: Body, b: Body) -> [(Vec3, float, Vec3)]
-    out: [(Vec3, float, Vec3)] = []
-    d = b.pos - a.pos
-    r = a.radius + b.radius
+-- The point of segment p0-p1 nearest to q.
+task _seg_point(p0: Vec3, p1: Vec3, q: Vec3) -> Vec3
+    d = p1 - p0
+    l2 = d.length_sq()
+    when l2 == 0.0
+        give p0
+    end
+    give p0 + d * clamp((q - p0).dot(d) / l2, 0.0, 1.0)
+end
+
+-- The nearest points of segments p0-p1 and q0-q1.
+task _seg_seg(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (Vec3, Vec3)
+    d1 = p1 - p0
+    d2 = q1 - q0
+    r = p0 - q0
+    a = d1.length_sq()
+    e = d2.length_sq()
+    f = d2.dot(r)
+    s = 0.0
+    t = 0.0
+    when a <= 0.000000001 and e <= 0.000000001
+        give (p0, q0)
+    end
+    when a <= 0.000000001
+        t = clamp(f / e, 0.0, 1.0)
+    otherwise
+        c = d1.dot(r)
+        when e <= 0.000000001
+            s = clamp(-c / a, 0.0, 1.0)
+        otherwise
+            b = d1.dot(d2)
+            den = a * e - b * b
+            when den > 0.000000001
+                s = clamp((b * f - c * e) / den, 0.0, 1.0)
+            end
+            t = (b * s + f) / e
+            when t < 0.0
+                t = 0.0
+                s = clamp(-c / a, 0.0, 1.0)
+            otherwise when t > 1.0
+                t = 1.0
+                s = clamp((b - c) / a, 0.0, 1.0)
+            end
+        end
+    end
+    give (p0 + d1 * s, q0 + d2 * t)
+end
+
+-- Two balls of radius ra at p and rb at q: (normal from p to q, depth, point), if they touch.
+task _ball_ball(p: Vec3, ra: float, q: Vec3, rb: float, out: [(Vec3, float, Vec3)])
+    d = q - p
+    r = ra + rb
     l2 = d.length_sq()
     when l2 >= r * r
-        give out
+        give
     end
     l = sqrt(l2)
     n = when l > 0.0 => d / l otherwise Vec3(0.0, 1.0, 0.0)
-    out.push((n, r - l, a.pos + n * (a.radius - (r - l) * 0.5)))
+    out.push((n, r - l, p + n * (ra - (r - l) * 0.5)))
+end
+
+-- Spheres and capsules against each other: the nearest points of their core segments. Two
+-- capsules lying side by side touch along a line, so they get a point at each end of it.
+task _round_round(a: Body, b: Body) -> [(Vec3, float, Vec3)]
+    out: [(Vec3, float, Vec3)] = []
+    sa = a.segment()
+    sb = b.segment()
+    da = sa.1 - sa.0
+    db = sb.1 - sb.0
+    la = da.length_sq()
+    lb = db.length_sq()
+    when la > 0.0 and lb > 0.0 and da.cross(db).length_sq() < 0.0001 * la * lb
+        -- parallel: the ends of the stretch where they overlap
+        ua = da / sqrt(la)
+        t0 = clamp((sb.0 - sa.0).dot(ua), 0.0, sqrt(la))
+        t1 = clamp((sb.1 - sa.0).dot(ua), 0.0, sqrt(la))
+        p0 = sa.0 + ua * t0
+        p1 = sa.0 + ua * t1
+        _ball_ball(p0, a.radius, _seg_point(sb.0, sb.1, p0), b.radius, out)
+        when (p1 - p0).length_sq() > 0.0001
+            _ball_ball(p1, a.radius, _seg_point(sb.0, sb.1, p1), b.radius, out)
+        end
+        give out
+    end
+    near = _seg_seg(sa.0, sa.1, sb.0, sb.1)
+    _ball_ball(near.0, a.radius, near.1, b.radius, out)
     give out
 end
 
--- Sphere `s` against box `b`, the normal pointing from the sphere into the box.
-task _sphere_box(s: Body, b: Body) -> [(Vec3, float, Vec3)]
-    out: [(Vec3, float, Vec3)] = []
+-- A ball (centre c, radius r) against box `b`, the normal pointing from the ball into the box.
+task _ball_box(c: Vec3, r: float, b: Body, out: [(Vec3, float, Vec3)])
     inv = b.rot.conjugate()
-    c = inv.rotate(s.pos - b.pos)                 -- the centre in the box's own space
+    lc = inv.rotate(c - b.pos)                   -- the centre in the box's own space
     e = b.half
-    q = Vec3(clamp(c.x, -e.x, e.x), clamp(c.y, -e.y, e.y), clamp(c.z, -e.z, e.z))
-    d = q - c
+    q = Vec3(clamp(lc.x, -e.x, e.x), clamp(lc.y, -e.y, e.y), clamp(lc.z, -e.z, e.z))
+    d = q - lc
     l2 = d.length_sq()
     when l2 > 0.0
-        when l2 >= s.radius * s.radius
-            give out
+        when l2 >= r * r
+            give
         end
         l = sqrt(l2)
-        out.push((b.rot.rotate(d / l), s.radius - l, b.pos + b.rot.rotate(q)))
-        give out
+        out.push((b.rot.rotate(d / l), r - l, b.pos + b.rot.rotate(q)))
+        give
     end
     -- the centre is inside the box: leave through the nearest face
-    gaps = [c.x + e.x, e.x - c.x, c.y + e.y, e.y - c.y, c.z + e.z, e.z - c.z]
+    gaps = [lc.x + e.x, e.x - lc.x, lc.y + e.y, e.y - lc.y, lc.z + e.z, e.z - lc.z]
     best = 0
     loop i from 1 until 6
         when gaps[i] < gaps[best]
             best = i
         end
     end
-    -- from the sphere into the box: the opposite of the face's outward normal
+    -- from the ball into the box: the opposite of the face's outward normal
     inward = [Vec3(1.0, 0.0, 0.0), Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, -1.0, 0.0),
               Vec3(0.0, 0.0, 1.0), Vec3(0.0, 0.0, -1.0)]
-    out.push((b.rot.rotate(inward[best]), s.radius + gaps[best], s.pos))
+    out.push((b.rot.rotate(inward[best]), r + gaps[best], c))
+end
+
+-- The point of box `b` nearest to q (q itself when inside).
+task _box_point(b: Body, q: Vec3) -> Vec3
+    lc = b.rot.conjugate().rotate(q - b.pos)
+    e = b.half
+    give b.pos + b.rot.rotate(Vec3(clamp(lc.x, -e.x, e.x), clamp(lc.y, -e.y, e.y), clamp(lc.z, -e.z, e.z)))
+end
+
+-- A sphere or capsule `s` against box `b`, normals from `s` into the box. A capsule gets a
+-- point at each end of its segment (so it can lie flat on a box) and, when it lies across
+-- an edge, at the point of its segment nearest the box.
+task _round_box(s: Body, b: Body) -> [(Vec3, float, Vec3)]
+    out: [(Vec3, float, Vec3)] = []
+    when not s.capsule
+        _ball_box(s.pos, s.radius, b, out)
+        give out
+    end
+    ends = s.segment()
+    _ball_box(ends.0, s.radius, b, out)
+    _ball_box(ends.1, s.radius, b, out)
+    -- the segment's point nearest the box: alternate between the two nearest points
+    p = (ends.0 + ends.1) * 0.5
+    loop k from 0 until 4
+        p = _seg_point(ends.0, ends.1, _box_point(b, p))
+    end
+    when (p - ends.0).length_sq() > 0.0001 and (p - ends.1).length_sq() > 0.0001
+        mid: [(Vec3, float, Vec3)] = []
+        _ball_box(p, s.radius, b, mid)
+        deepest = 0.0
+        each h in out
+            deepest = max(deepest, h.1)
+        end
+        each h in mid
+            when h.1 > deepest + 0.001
+                out.push(h)
+            end
+        end
+    end
     give out
 end
 
@@ -439,19 +593,25 @@ end
 -- they do not touch.
 task collide(a: Body, b: Body) -> [(Vec3, float, Vec3)]
     when not a.box and not b.box
-        give _sphere_sphere(a, b)
+        give _round_round(a, b)
     end
     when not a.box
-        give _sphere_box(a, b)
+        give _round_box(a, b)
     end
     when not b.box
         out: [(Vec3, float, Vec3)] = []
-        each h in _sphere_box(b, a)
+        each h in _round_box(b, a)
             out.push((h.0.neg(), h.1, h.2))
         end
         give out
     end
     give _box_box(a, b)
+end
+
+-- A unit vector at right angles to the unit vector n.
+task _perp(n: Vec3) -> Vec3
+    t = when abs(n.x) < 0.57 => n.cross(Vec3(1.0, 0.0, 0.0)) otherwise n.cross(Vec3(0.0, 1.0, 0.0))
+    give t.normalized()
 end
 
 -- Per contact point, for one step: the two tangents, the effective masses and the
@@ -468,6 +628,52 @@ shape _Point
     target: float       -- the normal speed to reach: a bounce, or 0
 end
 
+-- A joint ties two bodies together (see PhysicsWorld.add_ball_joint and the others).
+-- `b` is -1 for a joint to a fixed point in the world.
+object Joint
+    kind: int                   -- 0 ball, 1 hinge, 2 distance
+    a: int
+    b: int
+    local_a: Vec3               -- the anchor in each body's own space
+    local_b: Vec3
+    enabled: bool = true        -- false: the joint does nothing
+    collide: bool = false       -- true: the two bodies still collide with each other
+    -- hinges
+    axis_a: Vec3 = Vec3(0.0, 1.0, 0.0)  -- the hinge axis in each body's own space
+    axis_b: Vec3 = Vec3(0.0, 1.0, 0.0)
+    ref_a: Vec3 = Vec3(1.0, 0.0, 0.0)   -- perpendicular to it, for measuring the angle
+    ref_b: Vec3 = Vec3(1.0, 0.0, 0.0)
+    limited: bool = false       -- keep the angle between lower and upper (radians)
+    lower: float = 0.0
+    upper: float = 0.0
+    motor_speed: float = 0.0    -- radians per second the motor turns a relative to b
+    max_motor_torque: float = 0.0   -- 0: no motor
+    -- distance joints
+    length: float = 1.0
+    rope: bool = false          -- true: only stops the anchors from moving farther apart
+    spring: float = 0.0         -- > 0: a spring of this stiffness (N/m) instead of a rod
+    damping: float = 0.0        -- spring damping (N per m/s)
+    -- solver state for the current step
+    _ra: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _rb: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _k0: Vec3 = Vec3(0.0, 0.0, 0.0)     -- rows of the inverse point-constraint mass
+    _k1: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _k2: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _bias: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _t1: Vec3 = Vec3(0.0, 0.0, 0.0)     -- hinge: the two directions it may not turn about
+    _t2: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _ax: Vec3 = Vec3(0.0, 1.0, 0.0)
+    _abias1: float = 0.0
+    _abias2: float = 0.0
+    _angle: float = 0.0
+    _j_motor: float = 0.0
+    _j_lower: float = 0.0
+    _j_upper: float = 0.0
+    _n: Vec3 = Vec3(0.0, 1.0, 0.0)      -- distance: the direction between the anchors
+    _dist: float = 0.0
+    _j_dist: float = 0.0
+end
+
 object PhysicsWorld
     gravity: Vec3 = Vec3(0.0, -9.81, 0.0)
     bodies: [Body] = []
@@ -476,8 +682,13 @@ object PhysicsWorld
     angular_damping: float = 0.05   -- a small loss of spin per second, so rolling settles
     sleep_speed: float = 0.05   -- bodies slower than this (m/s, rad/s) for `sleep_time` sleep
     sleep_time: float = 0.5     -- seconds; set it to 0 to turn sleeping off
+    joints: [Joint] = []
+    fix_passes: int = 8         -- position passes that put joints back together each step
+    _dt: float = 0.016666666666666666
     _grid: SpatialGrid = SpatialGrid(2.0)
     _points: [_Point] = []
+    _anchor: Body = sphere_body(Vec3(0.0, 0.0, 0.0), 0.5, 0.0)     -- "the world", for b = -1
+    _joined: {int: bool} = {}           -- pairs tied by a joint that does not collide
 
     -- `cell`: the broad-phase grid's cell size, about the size of a typical body.
     task init(cell: float = 2.0)
@@ -490,10 +701,66 @@ object PhysicsWorld
         give bodies.len - 1
     end
 
+    task _body(i: int) -> Body => when i < 0 => _anchor otherwise bodies[i]
+
+    task _new_joint(kind: int, a: int, b: int, pa: Vec3, pb: Vec3) -> Joint
+        ba = _body(a)
+        bb = _body(b)
+        j = Joint(kind, a, b, ba.rot.conjugate().rotate(pa - ba.pos), bb.rot.conjugate().rotate(pb - bb.pos))
+        joints.push(j)
+        ba.wake()
+        bb.wake()
+        give j
+    end
+
+    -- A ball joint: the bodies share the point `anchor` (world coordinates, as they are
+    -- now) and turn freely about it. b = -1 pins body a to that point in the world.
+    task add_ball_joint(a: int, b: int, anchor: Vec3) -> Joint
+        give _new_joint(0, a, b, anchor, anchor)
+    end
+
+    -- A hinge: like a ball joint, but the bodies only turn about `axis` (world, as they are
+    -- now) relative to each other. Set `limited`, `lower` and `upper` to stop it at angles,
+    -- and `motor_speed` with `max_motor_torque` to drive it.
+    task add_hinge_joint(a: int, b: int, anchor: Vec3, axis: Vec3) -> Joint
+        j = _new_joint(1, a, b, anchor, anchor)
+        n = axis.normalized()
+        r = _perp(n)
+        ia = _body(a).rot.conjugate()
+        ib = _body(b).rot.conjugate()
+        j.axis_a = ia.rotate(n)
+        j.axis_b = ib.rotate(n)
+        j.ref_a = ia.rotate(r)
+        j.ref_b = ib.rotate(r)
+        give j
+    end
+
+    -- A distance joint: keeps point `pa` of body a and point `pb` of body b (world, as
+    -- they are now) at their current distance. Set `rope` to let them come closer, or
+    -- `spring` (and `damping`) to make it a spring that rests at `length`.
+    task add_distance_joint(a: int, b: int, pa: Vec3, pb: Vec3) -> Joint
+        j = _new_joint(2, a, b, pa, pb)
+        j.length = (pb - pa).length()
+        give j
+    end
+
+    -- The angle of a hinge (radians): how far a has turned about the axis relative to b
+    -- since the joint was made (the right-hand rule about the axis).
+    task hinge_angle(j: Joint) -> float
+        ba = _body(j.a)
+        bb = _body(j.b)
+        ax = ba.rot.rotate(j.axis_a)
+        ra = ba.rot.rotate(j.ref_a)
+        rb = bb.rot.rotate(j.ref_b)
+        give atan2(rb.cross(ra).dot(ax), ra.dot(rb))
+    end
+
     task step(dt: float)
         when dt <= 0.0
             give
         end
+        _dt = dt
+        _spring_forces()
         -- semi-implicit Euler: velocities first, then positions and orientations
         damp = max(0.0, 1.0 - angular_damping * dt)
         each b in bodies
@@ -521,14 +788,26 @@ object PhysicsWorld
                 h = 0.5 * dt
                 b.rot = Quat(b.rot.x + spin.x * h, b.rot.y + spin.y * h, b.rot.z + spin.z * h,
                              b.rot.w + spin.w * h).normalized()
-                b.ang_vel = b.inv_inertia_times(l)
+                w2 = b.inv_inertia_times(l)
+                -- done in steps this can feed energy into long thin bodies until they
+                -- spin wildly, so the turning energy (w . L / 2) is never allowed to grow
+                e_old = w.dot(l)
+                e_new = w2.dot(l)
+                when e_new > e_old and e_new > 0.0
+                    w2 = w2 * sqrt(e_old / e_new)
+                end
+                b.ang_vel = w2
             end
             b._force = Vec3(0.0, 0.0, 0.0)
             b._torque = Vec3(0.0, 0.0, 0.0)
         end
         _find_contacts()
         _prepare(dt)
+        _prepare_joints(dt)
         loop k from 0 until iterations
+            each j in joints
+                _solve_joint(j)
+            end
             -- alternate the order, so no contact point is always solved first
             -- friction first, then the normal impulses: holding bodies apart matters most,
             -- so it is what each pass ends with
@@ -552,6 +831,7 @@ object PhysicsWorld
             _shock_pass(gravity.normalized())
         end
         _push_apart()
+        _fix_joints()
         _update_sleep(dt)
     end
 
@@ -579,10 +859,19 @@ object PhysicsWorld
         each i, b in bodies
             root.push(i)
         end
+        links: [(int, int)] = []
         each c in contacts
-            when not bodies[c.a].is_static() and not bodies[c.b].is_static()
-                ra = _find_root(root, c.a)
-                rb = _find_root(root, c.b)
+            links.push((c.a, c.b))
+        end
+        each j in joints
+            when j.enabled and j.a >= 0 and j.b >= 0
+                links.push((j.a, j.b))
+            end
+        end
+        each l in links
+            when not bodies[l.0].is_static() and not bodies[l.1].is_static()
+                ra = _find_root(root, l.0)
+                rb = _find_root(root, l.1)
                 root[ra] = rb
             end
         end
@@ -626,6 +915,24 @@ object PhysicsWorld
 
     task _find_contacts()
         contacts.clear()
+        _joined.clear()
+        each j in joints
+            when not j.enabled
+                skip
+            end
+            -- jointed bodies sleep and wake together
+            ba = _body(j.a)
+            bb = _body(j.b)
+            when bb.sleeping and not ba.is_static() and not ba.sleeping
+                bb.wake()
+            end
+            when ba.sleeping and not bb.is_static() and not bb.sleeping
+                ba.wake()
+            end
+            when not j.collide and j.a >= 0 and j.b >= 0
+                _joined[min(j.a, j.b) * 1000003 + max(j.a, j.b)] = true
+            end
+        end
         _grid.clear()
         each i, b in bodies
             _grid.insert(i, b.bounds())
@@ -637,6 +944,9 @@ object PhysicsWorld
             b = bodies[j]
             when a.inv_mass() == 0.0 and b.inv_mass() == 0.0
                 skip        -- static or asleep on both sides
+            end
+            when _joined.len > 0 and _joined.has(i * 1000003 + j)
+                skip        -- tied by a joint that does not collide
             end
             -- a moving body that touches a sleeping one wakes it
             when a.sleeping and b.vel.length() + b.ang_vel.length() > sleep_speed * 2.0
@@ -670,8 +980,7 @@ object PhysicsWorld
             a = bodies[c.a]
             b = bodies[c.b]
             n = c.normal
-            t1 = when abs(n.x) < 0.57 => n.cross(Vec3(1.0, 0.0, 0.0)) otherwise n.cross(Vec3(0.0, 1.0, 0.0))
-            t1 = t1.normalized()
+            t1 = _perp(n)
             t2 = n.cross(t1)
             vn = (b.velocity_at(c.point) - a.velocity_at(c.point)).dot(n)
             -- slow contacts do not bounce, so resting bodies settle instead of jittering
@@ -727,6 +1036,272 @@ object PhysicsWorld
         _points[i] = pt
     end
 
+    -- Springs (distance joints with `spring` > 0) push and pull as forces.
+    task _spring_forces()
+        each j in joints
+            when not j.enabled or j.kind != 2 or j.spring <= 0.0
+                skip
+            end
+            ba = _body(j.a)
+            bb = _body(j.b)
+            when ba.inv_mass() == 0.0 and bb.inv_mass() == 0.0
+                skip
+            end
+            pa = ba.pos + ba.rot.rotate(j.local_a)
+            pb = bb.pos + bb.rot.rotate(j.local_b)
+            d = (pb - pa).length()
+            when d < 0.000001
+                skip
+            end
+            n = (pb - pa) / d
+            speed = (bb.velocity_at(pb) - ba.velocity_at(pa)).dot(n)
+            f = n * -(j.spring * (d - j.length) + j.damping * speed)      -- on b
+            when not ba.is_static()
+                ba._force = ba._force - f
+                ba._torque = ba._torque - (pa - ba.pos).cross(f)
+            end
+            when not bb.is_static()
+                bb._force = bb._force + f
+                bb._torque = bb._torque + (pb - bb.pos).cross(f)
+            end
+        end
+    end
+
+    -- An impulse `imp` on b at offset rb from its centre, and the opposite on a at ra.
+    task _push(a: Body, b: Body, ra: Vec3, rb: Vec3, imp: Vec3)
+        a.vel = a.vel - imp * a.inv_mass()
+        a.ang_vel = a.ang_vel - a._iw(ra.cross(imp))
+        b.vel = b.vel + imp * b.inv_mass()
+        b.ang_vel = b.ang_vel + b._iw(rb.cross(imp))
+    end
+    -- An angular impulse `l` on b and the opposite on a.
+    task _twist(a: Body, b: Body, l: Vec3)
+        a.ang_vel = a.ang_vel - a._iw(l)
+        b.ang_vel = b.ang_vel + b._iw(l)
+    end
+
+    -- Per joint, for this step: anchor offsets, the 3x3 inverse mass of the shared point,
+    -- and how far the joint has drifted (fixed a fifth per step, so it never kicks).
+    task _prepare_joints(dt: float)
+        each j in joints
+            ba = _body(j.a)
+            bb = _body(j.b)
+            ba._cache_inertia()
+            bb._cache_inertia()
+            j._ra = ba.rot.rotate(j.local_a)
+            j._rb = bb.rot.rotate(j.local_b)
+            j._j_motor = 0.0
+            j._j_lower = 0.0
+            j._j_upper = 0.0
+            j._j_dist = 0.0
+            error = (bb.pos + j._rb) - (ba.pos + j._ra)
+            when j.kind == 2
+                j._dist = error.length()
+                j._n = when j._dist > 0.000001 => error / j._dist otherwise Vec3(0.0, 1.0, 0.0)
+                skip
+            end
+            m = ba.inv_mass() + bb.inv_mass()
+            cols: [Vec3] = []
+            each e in [Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)]
+                cols.push(e * m + ba._iw(j._ra.cross(e)).cross(j._ra) + bb._iw(j._rb.cross(e)).cross(j._rb))
+            end
+            det = cols[0].dot(cols[1].cross(cols[2]))
+            when abs(det) < 0.000000001
+                j._k0 = Vec3(0.0, 0.0, 0.0)
+                j._k1 = Vec3(0.0, 0.0, 0.0)
+                j._k2 = Vec3(0.0, 0.0, 0.0)
+            otherwise
+                j._k0 = cols[1].cross(cols[2]) / det
+                j._k1 = cols[2].cross(cols[0]) / det
+                j._k2 = cols[0].cross(cols[1]) / det
+            end
+            j._bias = Vec3(0.0, 0.0, 0.0)     -- drift is fixed by moving the bodies (_fix_joints)
+            when j.kind == 1
+                ax = ba.rot.rotate(j.axis_a)
+                t1 = _perp(ax)
+                j._t1 = t1
+                j._t2 = ax.cross(t1)
+                j._ax = ax.neg()        -- along it, (wb - wa) is minus a's turn relative to b
+                j._abias1 = 0.0
+                j._abias2 = 0.0
+                j._angle = hinge_angle(j)
+            end
+        end
+    end
+
+    task _angular_mass(a: Body, b: Body, d: Vec3) -> float => d.dot(a._iw(d)) + d.dot(b._iw(d))
+
+    -- How hard it is to change how fast the points at ra (on a) and rb (on b) move apart
+    -- along n.
+    task _line_mass(a: Body, b: Body, ra: Vec3, rb: Vec3, n: Vec3) -> float
+        turn = a._iw(ra.cross(n)).cross(ra).dot(n) + b._iw(rb.cross(n)).cross(rb).dot(n)
+        give a.inv_mass() + b.inv_mass() + turn
+    end
+
+    -- One-sided: an accumulated impulse that only pushes (>= 0) toward keeping c >= 0,
+    -- where `rate` is how fast c grows; it lets c fall to 0 within the step, no further.
+    task _one_sided(c: float, rate: float, k: float, acc: float, dt_inv: float) -> float
+        target = when c < 0.0 => -0.2 * c * dt_inv otherwise -c * dt_inv
+        give max(acc + (target - rate) / k, 0.0)
+    end
+
+    task _solve_joint(j: Joint)
+        when not j.enabled
+            give
+        end
+        ba = _body(j.a)
+        bb = _body(j.b)
+        when ba.inv_mass() == 0.0 and bb.inv_mass() == 0.0
+            give
+        end
+        when j.kind == 2
+            _solve_distance(j, ba, bb)
+            give
+        end
+        when j.kind == 1
+            -- the hinge: no relative turning across the axis
+            each pick in [1, 2]
+                t = when pick == 1 => j._t1 otherwise j._t2
+                k = _angular_mass(ba, bb, t)
+                when k > 0.0
+                    rel = (bb.ang_vel - ba.ang_vel).dot(t)
+                    target = when pick == 1 => j._abias1 otherwise j._abias2
+                    _twist(ba, bb, t * ((target - rel) / k))
+                end
+            end
+            k = _angular_mass(ba, bb, j._ax)
+            when k > 0.0
+                rel = (bb.ang_vel - ba.ang_vel).dot(j._ax)
+                when j.max_motor_torque > 0.0
+                    lim = j.max_motor_torque * _dt
+                    jm = clamp(j._j_motor + (j.motor_speed - rel) / k, -lim, lim)
+                    _twist(ba, bb, j._ax * (jm - j._j_motor))
+                    j._j_motor = jm
+                end
+                when j.limited
+                    rel = (bb.ang_vel - ba.ang_vel).dot(j._ax)
+                    lo = _one_sided(j._angle - j.lower, rel, k, j._j_lower, 1.0 / _dt)
+                    _twist(ba, bb, j._ax * (lo - j._j_lower))
+                    j._j_lower = lo
+                    rel = (bb.ang_vel - ba.ang_vel).dot(j._ax)
+                    hi = _one_sided(j.upper - j._angle, -rel, k, j._j_upper, 1.0 / _dt)
+                    _twist(ba, bb, j._ax * -(hi - j._j_upper))
+                    j._j_upper = hi
+                end
+            end
+        end
+        -- the shared point: solve all three directions at once
+        pa = ba.pos + j._ra
+        pb = bb.pos + j._rb
+        v = bb.velocity_at(pb) - ba.velocity_at(pa) + j._bias
+        imp = Vec3(j._k0.dot(v), j._k1.dot(v), j._k2.dot(v)).neg()
+        _push(ba, bb, j._ra, j._rb, imp)
+    end
+
+    task _solve_distance(j: Joint, ba: Body, bb: Body)
+        when j.spring > 0.0 or j._dist < 0.000001
+            give        -- springs act as forces
+        end
+        n = j._n
+        k = _line_mass(ba, bb, j._ra, j._rb, n)
+        when k <= 0.0
+            give
+        end
+        rate = (bb.velocity_at(bb.pos + j._rb) - ba.velocity_at(ba.pos + j._ra)).dot(n)
+        c = j._dist - j.length
+        when j.rope
+            -- only pulls: keeps length - dist >= 0
+            jr = _one_sided(j.length - j._dist, -rate, k, j._j_dist, 1.0 / _dt)
+            _push(ba, bb, j._ra, j._rb, n * -(jr - j._j_dist))
+            j._j_dist = jr
+            give
+        end
+        _push(ba, bb, j._ra, j._rb, n * (-(rate + 0.2 * c / _dt) / k))
+    end
+
+    -- Turn a body by the small rotation vector `t` (radians about its direction).
+    task _turn(b: Body, t: Vec3)
+        l = t.length()
+        when l == 0.0
+            give
+        end
+        when l > 0.5
+            t = t * (0.5 / l)       -- a big correction in one go would overshoot
+        end
+        q = Quat(t.x, t.y, t.z, 0.0) * b.rot
+        b.rot = Quat(b.rot.x + q.x * 0.5, b.rot.y + q.y * 0.5, b.rot.z + q.z * 0.5,
+                     b.rot.w + q.w * 0.5).normalized()
+    end
+
+    -- Move a by -d and b by +d (a displacement at offsets ra and rb), weighted by mass.
+    task _shift(a: Body, b: Body, ra: Vec3, rb: Vec3, d: Vec3)
+        a.pos = a.pos - d * a.inv_mass()
+        _turn(a, a._iw(ra.cross(d)).neg())
+        b.pos = b.pos + d * b.inv_mass()
+        _turn(b, b._iw(rb.cross(d)))
+    end
+
+    -- After the bodies have moved, put joints back together by moving the bodies (not
+    -- their velocities), a few passes so chains settle: without it a joint under load sags
+    -- by what gravity adds in a step, link after link.
+    task _fix_joints()
+        when joints.len == 0
+            give
+        end
+        loop pass from 0 until fix_passes
+            each j in joints
+                ba = _body(j.a)
+                bb = _body(j.b)
+                when not j.enabled or (ba.inv_mass() == 0.0 and bb.inv_mass() == 0.0)
+                    skip
+                end
+                ba._cache_inertia()
+                bb._cache_inertia()
+                when j.kind == 1
+                    -- line the hinge axes up again
+                    ax = ba.rot.rotate(j.axis_a)
+                    tilt = ax.cross(bb.rot.rotate(j.axis_b))
+                    l = tilt.length()
+                    when l > 0.000001
+                        u = tilt / l
+                        k = _angular_mass(ba, bb, u)
+                        when k > 0.0
+                            _turn(ba, ba._iw(u) * (0.8 * l / k))
+                            _turn(bb, bb._iw(u) * (-0.8 * l / k))
+                        end
+                    end
+                end
+                ra = ba.rot.rotate(j.local_a)
+                rb = bb.rot.rotate(j.local_b)
+                error = (bb.pos + rb) - (ba.pos + ra)
+                when j.kind == 2
+                    dist = error.length()
+                    c = dist - j.length
+                    when j.spring > 0.0 or dist < 0.000001 or (j.rope and c <= 0.0)
+                        skip
+                    end
+                    n = error / dist
+                    k = _line_mass(ba, bb, ra, rb, n)
+                    when k > 0.0
+                        _shift(ba, bb, ra, rb, n * (-0.8 * c / k))
+                    end
+                    skip
+                end
+                m = ba.inv_mass() + bb.inv_mass()
+                cols: [Vec3] = []
+                each e in [Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)]
+                    cols.push(e * m + ba._iw(ra.cross(e)).cross(ra) + bb._iw(rb.cross(e)).cross(rb))
+                end
+                det = cols[0].dot(cols[1].cross(cols[2]))
+                when abs(det) > 0.000000001
+                    d = Vec3(cols[1].cross(cols[2]).dot(error), cols[2].cross(cols[0]).dot(error),
+                             cols[0].cross(cols[1]).dot(error)) / det
+                    _shift(ba, bb, ra, rb, d * -0.8)
+                end
+            end
+        end
+    end
+
     -- Rolling resistance: a ball pressed on a surface loses spin, up to
     -- rolling_friction * (normal impulse) * radius of angular impulse; friction at the
     -- contact then slows its rolling too, so balls come to rest (and sleep).
@@ -738,8 +1313,8 @@ object PhysicsWorld
         when w == 0.0
             give
         end
-        i = 0.4 * b.mass * b.radius * b.radius
-        dw = min(w, b.rolling_friction * jn * b.radius / i)
+        u = b.ang_vel / w
+        dw = min(w, b.rolling_friction * jn * b.radius * u.dot(b._iw(u)))
         b.ang_vel = b.ang_vel * ((w - dw) / w)
     end
 
@@ -841,6 +1416,8 @@ object PhysicsWorld
                 inv = b.rot.conjugate()
                 local = Ray(inv.rotate(ray.origin - b.pos), inv.rotate(ray.dir))
                 d = ray_aabb(local, AABB(b.half.neg(), b.half))
+            otherwise when b.capsule
+                d = _ray_capsule(ray, b)
             otherwise
                 d = ray_sphere(ray, b.pos, b.radius)
             end
@@ -863,4 +1440,39 @@ object PhysicsWorld
         end
         give total
     end
+end
+
+-- A ray against a capsule: its side (a cylinder, in the capsule's own space) and its two
+-- rounded ends.
+task _ray_capsule(ray: Ray, b: Body) -> float?
+    inv = b.rot.conjugate()
+    o = inv.rotate(ray.origin - b.pos)
+    d = inv.rotate(ray.dir)
+    r = b.radius
+    h = b.half_height
+    best = -1.0
+    -- the side: x^2 + z^2 = r^2 with |y| <= h
+    qa = d.x * d.x + d.z * d.z
+    qb = 2.0 * (o.x * d.x + o.z * d.z)
+    qc = o.x * o.x + o.z * o.z - r * r
+    disc = qb * qb - 4.0 * qa * qc
+    when qa > 0.0 and disc >= 0.0
+        t = (-qb - sqrt(disc)) / (2.0 * qa)
+        when t < 0.0 and qc < 0.0
+            t = 0.0     -- starts inside the cylinder
+        end
+        when t >= 0.0 and abs(o.y + d.y * t) <= h
+            best = t
+        end
+    end
+    each c in [Vec3(0.0, -h, 0.0), Vec3(0.0, h, 0.0)]
+        t = ray_sphere(Ray(o, d), c, r)
+        when t != empty and (best < 0.0 or t < best)
+            best = t
+        end
+    end
+    when best < 0.0
+        give empty
+    end
+    give best
 end

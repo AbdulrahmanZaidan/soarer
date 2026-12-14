@@ -2,10 +2,15 @@
 
 ## 0.2.0 (in progress)
 
+- Physics: capsule bodies (`capsule_body`, `mesh_capsule`) and joints: ball joints, hinges
+  with limits and motors, distance joints, ropes and springs (`add_ball_joint`,
+  `add_hinge_joint`, `add_distance_joint`). New test `physics_joints` (chains, doors,
+  motors, ropes, springs, a ragdoll); the demo gains a wrecking ball, logs and a gate.
 - Physics bodies turn: orientation, angular velocity and inertia; box-box contacts by the
   separating axis test with up to four points per face; friction in two directions;
-  forces, impulses and torques at points; rolling resistance; bodies that sleep by island; ray casts against turned boxes.
-  New test `physics_rotation` (tipping, rolling, ramps, angular momentum).
+  forces, impulses and torques at points; rolling resistance; bodies that sleep by
+  island; ray casts against turned boxes. New test `physics_rotation` (tipping, rolling,
+  ramps, angular momentum).
 - `Weak<T>.clear()` empties a weak reference stored in a variable, field or element. The
   scene graph uses it to detach nodes.
 - New `scene` module (scene graph with weak parents) and `physics` module (spheres and

@@ -146,28 +146,61 @@ Also `detach()`, `get_parent()`, `root()`, `find(name)`, `count()` and `world_ma
 ## Physics
 
 `use physics` gives `PhysicsWorld` with `Body` values: spheres (`sphere_body(pos, radius,
-mass)`) and boxes (`box_body(pos, half_size, mass)`); mass 0 makes a body static. Bodies
-turn: each has an orientation `rot` (a `Quat`) and an angular velocity `ang_vel`, with the
-inertia of a solid sphere or box. `b.matrix()` is the model matrix for a unit cube or unit
-sphere mesh, so drawing a body is one call.
+mass)`), boxes (`box_body(pos, half_size, mass)`) and capsules (`capsule_body(pos, radius,
+half_height, mass)`, standing along y: good for characters, limbs, logs and barrels); mass
+0 makes a body static. Bodies turn: each has an orientation `rot` (a `Quat`) and an
+angular velocity `ang_vel`, with the inertia of a solid sphere, box or capsule.
+`b.matrix()` is the model matrix for a unit cube or unit sphere mesh, or for a capsule
+mesh built at its size with `mesh_capsule(radius, half_height)` (std mesh), so drawing a
+body is one call.
 
 `step(dt)` applies gravity, forces and torques, finds contacts through a `SpatialGrid`
-(sphere-sphere, sphere-box, and box-box with the separating axis test; a box resting on a
-face touches at up to four points), and resolves them with impulses at each point
+(spheres and capsules by the nearest points of their core segments, against boxes by the
+nearest point of the box, and box-box with the separating axis test; a box resting on a
+face touches at up to four points, a capsule lying on its side at two), and resolves them with impulses at each point
 (restitution, and friction in two directions, per body). Then a bottom-up pass treats each
 supporting body as immovable, and overlapping bodies are pushed apart. Balls lose spin to
 rolling resistance (`rolling_friction`, 0.02 of their weight), so they roll to a stop.
 Touching bodies fall asleep together (`sleeping`) once all of them have stayed nearly still
-for half a second: a sleeping body stops being simulated and
-holds what rests on it until something moving touches it, a force or impulse is applied,
+for half a second: a sleeping body stops being simulated and holds what rests on it until something moving touches it, a force or impulse is applied,
 or the game gives it a velocity. After moving one with `pos`, call `wake()`.
 `sleep_time = 0.0` turns sleeping off.
 
 `contacts` lists the points touched in the last step; `raycast(ray)` finds the nearest body
-(boxes as they are turned); `apply_force`, `apply_impulse`, `apply_force_at`,
+(boxes and capsules as they are turned); `apply_force`, `apply_impulse`, `apply_force_at`,
 `apply_impulse_at` and `apply_torque` push and spin bodies; `lock_rotation = true` keeps a
 body upright (characters); `kinetic_energy()` (moving and turning) and `sleeping_count()`
 show when a scene has settled.
+
+Joints tie two bodies (by index; -1 for a fixed point in the world) and return a `Joint`
+whose settings can be changed later:
+
+- `add_ball_joint(a, b, anchor)`: the bodies share a point and turn freely about it
+  (chains, ragdoll shoulders, pendulums).
+- `add_hinge_joint(a, b, anchor, axis)`: they only turn about one axis (doors, wheels,
+  knees). `limited`, `lower` and `upper` stop it at angles; `motor_speed` with
+  `max_motor_torque` drives it; `world.hinge_angle(j)` reads how far a has turned
+  relative to b.
+- `add_distance_joint(a, b, pa, pb)`: keeps two points at their distance (a rod). With
+  `rope = true` they may come closer; with `spring` (N/m) and `damping` it is a spring that
+  rests at `length`.
+
+Jointed bodies do not collide with each other unless `collide` is set, and they sleep and
+wake together. `enabled = false` turns a joint off (to break a rope, say).
+
+```soarer
+use math
+use physics
+
+world = PhysicsWorld()
+bob = world.add(sphere_body(Vec3(2.0, 5.0, 0.0), 0.2))
+world.add_ball_joint(bob, -1, Vec3(0.0, 5.0, 0.0))        -- a pendulum 2 m long
+door = world.add(box_body(Vec3(0.5, 1.0, 0.0), Vec3(0.5, 1.0, 0.05)))
+hinge = world.add_hinge_joint(door, -1, Vec3(0.0, 1.0, 0.0), Vec3(0.0, 1.0, 0.0))
+hinge.limited = true
+hinge.lower = radians(-90.0)
+hinge.upper = radians(90.0)
+```
 
 `FixedStep(dt)` from `use time` runs the simulation at a steady rate whatever the frame rate:
 
@@ -188,18 +221,26 @@ end
 show round(world.bodies[ball].pos.y * 100.0) / 100.0   -- 0.5: resting on the ground
 ```
 
-Limits, for now: only spheres and boxes (no capsules, meshes or joints), and there is no
-continuous collision detection, so a small body moving more than its own size in one step
+Limits, for now: only spheres, boxes and capsules (no convex hulls or triangle meshes as
+bodies), and there is no continuous collision detection, so a small body moving more than its own size in one step
 can pass through a thin one. Use a smaller step for fast projectiles. The solver does not
 carry impulses from one step to the next, so tall stacks settle a few centimetres off
 straight before they sleep; raise `iterations` (20 by default) for stiffer stacks. The
 pass that pushes overlapping bodies apart moves them without changing their velocities,
-which shifts angular momentum slightly (about 1% in the test below).
+which shifts angular momentum slightly (about 1% in the test below). Joints are solved
+with velocities and then put back together by moving the bodies (`fix_passes`, 8 by
+default); a long chain under load still stretches by a few millimetres, and the position
+passes take a little energy from a swinging pendulum (2% of its speed in the test). The
+change of spin of a turning body (as when a thrown stick wobbles) is kept, but never
+allowed to add energy, since done step by step it would make long thin bodies spin up.
 `tests/run/physics_sim.soar` checks resting, stacking, conservation of momentum and energy,
 friction, forces and ray casts; `tests/run/physics_rotation.soar` checks spin from
 off-centre pushes, conservation of angular momentum, tipping over, landing on a corner,
 rolling (a sliding ball keeps 5/7 of its speed), ramps that hold or let a crate slide,
-stacking on a turned crate, and ray casts against turned boxes.
+stacking on a turned crate, and ray casts against turned boxes;
+`tests/run/physics_joints.soar` checks capsules resting, falling over and stacking,
+capsule ray casts and meshes, a pendulum, a swinging chain, hinge limits and motors, ropes,
+springs, joints that do not collide, and a ragdoll that falls and sleeps.
 
 ## Entities and components
 
@@ -293,7 +334,7 @@ Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way w
 | `allocators.soar` | arena vs pool vs reference-counted allocation |
 | `gpu_interop.soar` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
 | `scene_picking.soar` | 400 moving bodies from `mesh` shapes: transforms, a `SpatialGrid` finding the ones that touch, frustum culling, and mouse picking against bounding boxes then triangles |
-| `physics_playground.soar` | crate towers knocked down (they tumble, then sleep) by balls from a turret built as a scene graph that aims at the mouse; physics at a fixed 120 steps per second |
+| `physics_playground.soar` | crate towers knocked down (they tumble, then sleep) by a wrecking ball on a chain of capsules and by balls fired from a turret built as a scene graph that aims at the mouse; capsule logs and a gate on a motor-driven hinge; physics at a fixed 120 steps per second |
 | `gpu_particles.soar` | 100k particles simulated with `f32x4` SIMD vectors, drawn by OpenGL straight from the simulation's list; checked against a scalar version |
 
 ```bash

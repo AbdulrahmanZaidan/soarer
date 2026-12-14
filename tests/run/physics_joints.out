@@ -1,0 +1,16 @@
+capsule lying: 0.3 true standing: 0.9 fell over: true 0.3
+across the log: 0.9 true ball balanced on the log: 0.85 all asleep: true
+ray hits the lying capsule: 1 4.4
+ray hits the standing capsule's side: 2 4.7
+capsule mesh: 450 768 1.8
+pendulum length kept: true fastest within 3%: true
+chain hangs: 0.0 3.74 asleep: 5
+swung chain: links held: true never longer than the chain: true
+door stops at the upper limit: true true
+and at the lower one: true still on its hinge: 1.0 0.5
+motor speed: 3.0
+weak motor: speeds up at torque / inertia: 1.0
+rope slack: true then taut: 2.0
+spring stretch: 0.1 expected: 0.1
+tied boxes overlap: 0.6 colliding ones part: true
+ragdoll on the ground: true joints held: true asleep: true

@@ -1,0 +1,204 @@
+-- Capsules and joints (std physics): capsules resting, falling over and stacking; ray casts
+-- and meshes for capsules; a pendulum, a hanging chain, a door hinge with limits, a motor,
+-- a rope, a spring, bodies tied without colliding, and a ragdoll that falls and sleeps.
+use math
+use mesh
+use physics
+
+task r2(x: float) -> float => round(x * 100.0) / 100.0 + 0.0
+task run(w: PhysicsWorld, seconds: float)
+    loop i from 0 until (seconds * 60.0) as int
+        w.step(1.0 / 60.0)
+    end
+end
+task ground_world() -> PhysicsWorld
+    w = PhysicsWorld()
+    w.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(30.0, 0.5, 30.0), 0.0))
+    give w
+end
+task lying(b: Body) -> bool => abs(b.axis(1).y) < 0.01
+
+-- capsules: lying down, standing up, tilted (it falls over), and one across another
+w = ground_world()
+flat = capsule_body(Vec3(0.0, 2.0, 0.0), 0.3, 0.6)
+flat.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(90.0))
+w.add(flat)
+upright = capsule_body(Vec3(3.0, 1.0, 0.0), 0.3, 0.6)
+w.add(upright)
+tilted = capsule_body(Vec3(-3.0, 2.0, 0.0), 0.3, 0.6)
+tilted.rot = quat_axis_angle(Vec3(1.0, 0.0, 0.0), radians(30.0))
+w.add(tilted)
+log = capsule_body(Vec3(6.0, 0.3, 0.0), 0.3, 1.0, 0.0)
+log.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(90.0))
+w.add(log)
+across = capsule_body(Vec3(6.0, 1.5, 0.0), 0.3, 1.0)
+across.rot = quat_axis_angle(Vec3(1.0, 0.0, 0.0), radians(90.0))
+w.add(across)
+ball = sphere_body(Vec3(6.6, 2.0, 0.0), 0.25)
+w.add(ball)
+run(w, 8.0)
+show "capsule lying:", r2(flat.pos.y), lying(flat), "standing:", r2(upright.pos.y),
+     "fell over:", lying(tilted), r2(tilted.pos.y)
+show "across the log:", r2(across.pos.y), lying(across), "ball balanced on the log:", r2(ball.pos.y),
+     "all asleep:", w.sleeping_count() == 5
+hit = w.raycast(Ray(Vec3(0.0, 5.0, 0.0), Vec3(0.0, -1.0, 0.0)))
+when hit != empty
+    show "ray hits the lying capsule:", hit.0, r2(hit.1)
+end
+side = w.raycast(Ray(Vec3(3.0, 0.9, -5.0), Vec3(0.0, 0.0, 1.0)))
+when side != empty
+    show "ray hits the standing capsule's side:", side.0, r2(side.1)
+end
+m = mesh_capsule(0.3, 0.6)
+show "capsule mesh:", m.vertices.len, m.triangle_count(), r2(m.bounds().size().y)
+
+-- a pendulum let go from level: it keeps its length and swings through the bottom at
+-- nearly sqrt(2 g L) = 6.26 m/s
+w = PhysicsWorld()
+w.angular_damping = 0.0
+bob = sphere_body(Vec3(2.0, 5.0, 0.0), 0.2)
+w.add(bob)
+w.add_ball_joint(0, -1, Vec3(0.0, 5.0, 0.0))
+fastest = 0.0
+longest = 0.0
+loop i from 0 until 240
+    w.step(1.0 / 120.0)
+    fastest = max(fastest, bob.vel.length())
+    longest = max(longest, abs((bob.pos - Vec3(0.0, 5.0, 0.0)).length() - 2.0))
+end
+show "pendulum length kept:", longest < 0.001, "fastest within 3%:", abs(fastest / 6.26 - 1.0) < 0.03
+
+-- a chain of five capsules hangs from a fixed point; swung, its links stay together
+w = PhysicsWorld()
+prev = -1
+loop i from 0 until 5
+    link = w.add(capsule_body(Vec3(0.0, 5.75 - i as float * 0.5, 0.0), 0.1, 0.15))
+    w.add_ball_joint(link, prev, Vec3(0.0, 6.0 - i as float * 0.5, 0.0))
+    prev = link
+end
+run(w, 2.0)
+show "chain hangs:", r2(w.bodies[prev].pos.x), r2(w.bodies[prev].pos.y), "asleep:", w.sleeping_count()
+w.bodies[prev].apply_impulse(Vec3(2.0, 0.0, 0.0))
+reach = 0.0
+gap = 0.0
+loop i from 0 until 300
+    w.step(1.0 / 60.0)
+    reach = max(reach, (w.bodies[prev].pos - Vec3(0.0, 6.0, 0.0)).length())
+    each j in w.joints
+        pa = w.bodies[j.a].pos + w.bodies[j.a].rot.rotate(j.local_a)
+        pb = w._body(j.b).pos + w._body(j.b).rot.rotate(j.local_b)
+        gap = max(gap, (pb - pa).length())
+    end
+end
+show "swung chain: links held:", gap < 0.02, "never longer than the chain:", reach < 2.26
+
+-- a door hinged about y, kept between -90 and +45 degrees; pushed hard both ways
+w = PhysicsWorld()
+door = w.add(box_body(Vec3(0.5, 1.0, 0.0), Vec3(0.5, 1.0, 0.05)))
+hinge = w.add_hinge_joint(door, -1, Vec3(0.0, 1.0, 0.0), Vec3(0.0, 1.0, 0.0))
+hinge.limited = true
+hinge.lower = radians(-90.0)
+hinge.upper = radians(45.0)
+w.bodies[door].ang_vel = Vec3(0.0, 6.0, 0.0)
+widest = 0.0
+loop i from 0 until 120
+    w.step(1.0 / 60.0)
+    widest = max(widest, degrees(w.hinge_angle(hinge)))
+end
+show "door stops at the upper limit:", widest < 47.0, r2(degrees(w.hinge_angle(hinge)) / 10.0) * 10.0 > 40.0
+w.bodies[door].ang_vel = Vec3(0.0, -6.0, 0.0)
+narrowest = 0.0
+loop i from 0 until 120
+    w.step(1.0 / 60.0)
+    narrowest = min(narrowest, degrees(w.hinge_angle(hinge)))
+end
+show "and at the lower one:", narrowest > -92.0, "still on its hinge:", r2(w.bodies[door].pos.y),
+     r2((w.bodies[door].pos - Vec3(0.0, 1.0, 0.0)).length())
+
+-- a motor: a wheel driven at 3 rad/s; with a weak motor a heavy wheel speeds up slowly
+w = PhysicsWorld()
+w.gravity = Vec3(0.0, 0.0, 0.0)
+w.angular_damping = 0.0
+wheel = capsule_body(Vec3(0.0, 0.0, 0.0), 0.5, 0.05, 2.0)
+wheel.rot = quat_axis_angle(Vec3(1.0, 0.0, 0.0), radians(90.0))      -- its axis along z
+w.add(wheel)
+motor = w.add_hinge_joint(0, -1, Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0))
+motor.motor_speed = 3.0
+motor.max_motor_torque = 100.0
+run(w, 0.5)
+show "motor speed:", r2(wheel.ang_vel.z)
+inertia = 1.0 / wheel._inv_inertia_local().y
+motor.motor_speed = 100.0
+motor.max_motor_torque = 0.5
+before = wheel.ang_vel.z
+run(w, 1.0)
+show "weak motor: speeds up at torque / inertia:", r2((wheel.ang_vel.z - before) / (0.5 / inertia))
+
+-- a rope lets a ball come closer but not go farther; a spring stretches by m g / k
+w = PhysicsWorld()
+rb = sphere_body(Vec3(0.0, 3.0, 0.0), 0.2)
+w.add(rb)
+rope = w.add_distance_joint(0, -1, Vec3(0.0, 3.0, 0.0), Vec3(0.0, 5.0, 0.0))
+rope.rope = true
+rb.vel = Vec3(0.0, 4.0, 0.0)
+closest = 2.0
+loop i from 0 until 300
+    w.step(1.0 / 60.0)
+    closest = min(closest, (rb.pos - Vec3(0.0, 5.0, 0.0)).length())
+end
+show "rope slack:", closest < 1.5, "then taut:", r2((rb.pos - Vec3(0.0, 5.0, 0.0)).length())
+w = PhysicsWorld()
+sb = sphere_body(Vec3(0.0, 4.0, 0.0), 0.2, 2.0)
+w.add(sb)
+spring = w.add_distance_joint(0, -1, Vec3(0.0, 4.0, 0.0), Vec3(0.0, 5.0, 0.0))
+spring.spring = 200.0
+spring.damping = 8.0
+run(w, 6.0)
+show "spring stretch:", r2(4.0 - sb.pos.y), "expected:", r2(2.0 * 9.81 / 200.0)
+
+-- two overlapping boxes tied by a joint stay overlapped; with `collide` they part
+task tied(collide: bool) -> float
+    w = PhysicsWorld()
+    w.gravity = Vec3(0.0, 0.0, 0.0)
+    w.add(box_body(Vec3(0.0, 0.0, 0.0), Vec3(0.5, 0.5, 0.5)))
+    w.add(box_body(Vec3(0.6, 0.0, 0.0), Vec3(0.5, 0.5, 0.5)))
+    j = w.add_distance_joint(0, 1, Vec3(0.0, 0.0, 0.0), Vec3(0.6, 0.0, 0.0))
+    j.rope = true
+    j.length = 3.0
+    j.collide = collide
+    run(w, 1.0)
+    give (w.bodies[1].pos - w.bodies[0].pos).length()
+end
+show "tied boxes overlap:", r2(tied(false)), "colliding ones part:", tied(true) > 0.95
+
+-- a ragdoll: a box torso with capsule limbs on ball joints falls and comes to rest
+w = ground_world()
+torso = w.add(box_body(Vec3(0.0, 4.0, 0.0), Vec3(0.3, 0.4, 0.15)))
+head = w.add(sphere_body(Vec3(0.0, 4.65, 0.0), 0.2))
+w.add_ball_joint(head, torso, Vec3(0.0, 4.45, 0.0))
+each side in [-1.0, 1.0]
+    arm = capsule_body(Vec3(side * 0.6, 4.25, 0.0), 0.08, 0.2)
+    arm.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(90.0))
+    ai = w.add(arm)
+    w.add_ball_joint(ai, torso, Vec3(side * 0.32, 4.25, 0.0))
+    leg = w.add(capsule_body(Vec3(side * 0.15, 3.3, 0.0), 0.1, 0.25))
+    knee = w.add_hinge_joint(leg, torso, Vec3(side * 0.15, 3.6, 0.0), Vec3(1.0, 0.0, 0.0))
+    knee.limited = true
+    knee.lower = radians(-30.0)
+    knee.upper = radians(90.0)
+end
+w.bodies[torso].apply_impulse(Vec3(3.0, 0.0, 1.0))
+run(w, 8.0)
+low = true
+each b in w.bodies
+    when not b.is_static() and b.pos.y > 0.6
+        low = false
+    end
+end
+gap = 0.0
+each j in w.joints
+    pa = w.bodies[j.a].pos + w.bodies[j.a].rot.rotate(j.local_a)
+    pb = w.bodies[j.b].pos + w.bodies[j.b].rot.rotate(j.local_b)
+    gap = max(gap, (pb - pa).length())
+end
+show "ragdoll on the ground:", low, "joints held:", gap < 0.01, "asleep:", w.sleeping_count() == 6

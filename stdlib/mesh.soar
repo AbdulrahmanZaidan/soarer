@@ -293,3 +293,44 @@ task parse_obj(text: str) -> Mesh
 end
 
 task load_obj(path: str) -> Mesh => parse_obj(read_file(path))
+
+-- A capsule standing along y: a cylinder of height 2 * half_height capped by two half
+-- spheres of `radius` (`rings` across each cap).
+task mesh_capsule(radius: float = 0.5, half_height: float = 0.5, rings: int = 8, segments: int = 24) -> Mesh
+    when rings < 1 or segments < 3
+        fail "a capsule needs at least 1 ring per cap and 3 segments, got $rings and $segments"
+    end
+    m = Mesh()
+    -- rows from the top pole to the bottom one; the equator appears twice, once at the top
+    -- of the cylinder and once at its bottom
+    rows: [(float, float)] = []         -- (angle from the top, y offset)
+    loop j from 0 to rings
+        rows.push((j as float / rings as float * PI / 2.0, half_height))
+    end
+    loop j from 0 to rings
+        rows.push((PI / 2.0 + j as float / rings as float * PI / 2.0, -half_height))
+    end
+    total = 2.0 * (half_height + radius)
+    each r in rows
+        loop i from 0 to segments
+            u = i as float / segments as float
+            ph = u * TAU
+            n = Vec3(sin(r.0) * cos(ph), cos(r.0), -sin(r.0) * sin(ph))
+            p = n * radius + Vec3(0.0, r.1, 0.0)
+            m.add_vertex(p, n, Vec2(u, (half_height + radius - p.y) / total))
+        end
+    end
+    row = segments + 1
+    loop j from 0 until rows.len - 1
+        loop i from 0 until segments
+            a = j * row + i
+            when j > 0
+                m.add_triangle(a, a + row, a + 1)
+            end
+            when j < rows.len - 2
+                m.add_triangle(a + 1, a + row, a + row + 1)
+            end
+        end
+    end
+    give m
+end

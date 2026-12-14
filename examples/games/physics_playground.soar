@@ -1,8 +1,9 @@
 -- Rigid-body physics with std physics, scene and time: towers of crates on static ground,
 -- a turret built as a scene graph (base -> head -> barrel) that aims at the mouse, and
--- balls fired from the barrel tip. Crates and balls tumble and roll as they are hit, and
--- fall asleep once they settle. Physics runs at a fixed 120 steps per second whatever
--- the frame rate. Click (or wait: with SOARER_FRAMES set, it fires on its own).
+-- balls fired from the barrel tip. Crates, balls and capsule logs tumble and roll as they
+-- are hit, and fall asleep once they settle. A wrecking ball hangs on a chain of capsules
+-- (ball joints) and a gate swings on a motor-driven hinge. Physics runs at a fixed 120
+-- steps per second whatever the frame rate. Click (or wait: with SOARER_FRAMES set, it fires on its own).
 use window
 use math
 use mesh
@@ -58,6 +59,8 @@ end
 
 cube = mesh_cube(1.0)
 ball_mesh = mesh_sphere(0.5, 6, 10)
+log_mesh = mesh_capsule(0.3, 0.7, 3, 10)
+link_mesh = mesh_capsule(0.08, 0.17, 2, 6)
 
 world = PhysicsWorld(1.5)
 world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(14.0, 0.5, 14.0), 0.0))
@@ -68,6 +71,30 @@ loop t from 0 until 3
         world.bodies[b].tag = 1 + (t + i) % 3
     end
 end
+
+-- capsule logs lying in front of the towers
+loop i from 0 until 4
+    log = capsule_body(Vec3(-4.5 + i as float * 3.0, 0.3, 0.0), 0.3, 0.7)
+    log.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(90.0))
+    world.add(log)
+end
+-- a wrecking ball on a chain of six capsule links, hanging from a fixed point
+prev = -1
+loop i from 0 until 6
+    link = world.add(capsule_body(Vec3(7.0, 8.75 - i as float * 0.5, -1.0), 0.08, 0.17, 0.5))
+    world.add_ball_joint(link, prev, Vec3(7.0, 9.0 - i as float * 0.5, -1.0))
+    prev = link
+end
+wrecker = world.add(sphere_body(Vec3(7.0, 5.2, -1.0), 0.7, 20.0))
+world.add_ball_joint(wrecker, prev, Vec3(7.0, 6.0, -1.0))
+world.bodies[wrecker].vel = Vec3(-9.0, 0.0, -2.0)       -- swing it into the right tower
+-- a gate on a hinge at its left edge, driven back and forth by a motor
+gate = world.add(box_body(Vec3(-8.0, 1.0, 3.0), Vec3(1.0, 1.0, 0.1), 5.0))
+gate_hinge = world.add_hinge_joint(gate, -1, Vec3(-9.0, 1.0, 3.0), Vec3(0.0, 1.0, 0.0))
+gate_hinge.limited = true
+gate_hinge.lower = radians(-80.0)
+gate_hinge.upper = radians(80.0)
+gate_hinge.max_motor_torque = 400.0
 
 -- the turret: rotating the head moves the barrel with it
 scene_root = Node("scene")
@@ -112,6 +139,9 @@ loop while win.is_open()
         fired += 1
     end
 
+    -- the gate swings one way, then the other, every two seconds
+    gate_hinge.motor_speed = when (win.frame() / 120) % 2 == 0 => 1.5 otherwise -1.5
+    world.bodies[gate].wake()
     loop i from 0 until steps.advance(frame_dt)
         world.step(steps.dt)
     end
@@ -121,6 +151,10 @@ loop while win.is_open()
         when b.box
             col = when b.is_static() => rgb(52, 60, 84) otherwise crate_colors[b.tag]
             add_tris(tris, cube, b.matrix(), vp, eye, light, col)
+        otherwise when b.capsule
+            m = when b.radius > 0.2 => log_mesh otherwise link_mesh
+            col = when b.radius > 0.2 => rgb(170, 120, 80) otherwise rgb(190, 195, 210)
+            add_tris(tris, m, b.matrix(), vp, eye, light, col)
         otherwise
             add_tris(tris, ball_mesh, b.matrix(), vp, eye, light, rgb(90, 200, 255))
         end

@@ -73,12 +73,14 @@ def cpu_name():
                               text=True).stdout.strip()
     try:
         out = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            if line.startswith(("Model name:", "Vendor ID:")):
-                name = line.split(":", 1)[1].strip()
-                if name and name != "-":
-                    virt = " (virtual machine)" if "Hypervisor vendor:" in out else ""
-                    return name + virt
+        virt = " (virtual machine)" if "Hypervisor vendor:" in out else ""
+        # the model name if lscpu knows it, else the vendor (lscpu lists the vendor first)
+        for key in ("Model name:", "Vendor ID:"):
+            for line in out.splitlines():
+                if line.strip().startswith(key):
+                    name = line.split(":", 1)[1].strip()
+                    if name and name != "-":
+                        return name + virt
     except OSError:
         pass
     return platform.processor() or platform.machine()

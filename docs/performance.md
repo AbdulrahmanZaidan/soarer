@@ -357,6 +357,31 @@ with the runtime included. That is no gain worth the longer builds, so not kept.
 Instruction counts (`/usr/bin/time -l`, "instructions retired") are used for comparisons
 like this one: on a busy machine, wall time varies by more than the difference measured.
 
+## On x86-64
+
+[`benchmarks/RESULTS-x86_64.md`](../benchmarks/RESULTS-x86_64.md) is the full set
+measured on a GitHub-hosted x86-64 runner (4 virtual CPUs of an Intel Xeon 6975P-C, a
+shared virtual machine, so expect some noise). Soarer's time against C there, next to the
+same ratio on the M4 in [`RESULTS.md`](../benchmarks/RESULTS.md):
+
+| benchmark | x86-64 | M4 |
+|---|---:|---:|
+| fib | 0.90x | 0.97x |
+| sieve | 1.05x | 1.16x |
+| nbody | 1.02x | 1.01x |
+| sort (C: qsort) | 0.22x | 0.24x |
+| strings_maps | 1.23x | 0.73x |
+| entities | 1.15x | 1.13x |
+| trees | 1.43x | 1.22x |
+| records | 1.73x | 1.28x |
+| ecs_world | 1.28x | 1.67x |
+
+Number crunching (fib, sieve, nbody, entities) lands within a few percent of C on both.
+The allocation-heavy benchmarks (trees, records, strings_maps) are further behind on
+x86-64: there the C programs use glibc's malloc and Soarer its own allocator on top of
+the system's, and the gap is larger than on macOS. `ecs_world` is closer to C on x86-64.
+These have not been profiled on x86-64 yet; that is the next place to look.
+
 ## Where the time goes now
 
 Building the compiler in release mode takes about 2.5 s on an M4: the IR is compiled in

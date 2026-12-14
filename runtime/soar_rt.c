@@ -175,7 +175,8 @@ typedef struct SmallList {
 } SmallList;
 static __thread SmallList small_lists[SMALL_CLASSES + 1];
 
-void *soar_alloc(int64_t size, soar_drop_fn drop) {
+/* ZERO: whether the bytes after the header must be zero (strings write all of theirs) */
+static inline void *alloc_obj(int64_t size, soar_drop_fn drop, int zero) {
     int64_t cls = (size + 15) >> 4;
     SoarHdr *h;
     if (cls <= SMALL_CLASSES) {
@@ -184,14 +185,14 @@ void *soar_alloc(int64_t size, soar_drop_fn drop) {
         if (h) {
             l->head = *(void **)h;
             l->n--;
-            memset(h, 0, (size_t)(cls << 4));
+            if (zero) memset(h, 0, (size_t)(cls << 4));
         } else {
-            h = (SoarHdr *)calloc(1, (size_t)(cls << 4));
+            h = (SoarHdr *)(zero ? calloc(1, (size_t)(cls << 4)) : malloc((size_t)(cls << 4)));
             if (!h) soar_panic("out of memory", NULL);
         }
         h->rc = 1 | (cls << RC_CLASS_SHIFT);
     } else {
-        h = (SoarHdr *)calloc(1, (size_t)size);
+        h = (SoarHdr *)(zero ? calloc(1, (size_t)size) : malloc((size_t)size));
         if (!h) soar_panic("out of memory", NULL);
         h->rc = 1;
     }
@@ -199,6 +200,8 @@ void *soar_alloc(int64_t size, soar_drop_fn drop) {
     if (g_leakcheck) leak_add(h);
     return h;
 }
+
+void *soar_alloc(int64_t size, soar_drop_fn drop) { return alloc_obj(size, drop, 1); }
 
 static void obj_free(void *p, int64_t rc) {
     int64_t cls = (rc >> RC_CLASS_SHIFT) & 0x1F;
@@ -601,15 +604,16 @@ void soar_exit(int64_t code) {
 
 /* ------------------------------------------------------------------ strings */
 SoarStr *soar_str_new(const char *data, int64_t len) {
-    SoarStr *s = (SoarStr *)soar_alloc((int64_t)sizeof(SoarStr) + len + 1, NULL);
+    SoarStr *s = (SoarStr *)alloc_obj((int64_t)sizeof(SoarStr) + len + 1, NULL, 0);
     s->len = len;
     if (len) memcpy(s->data, data, (size_t)len);
     s->data[len] = 0;
     return s;
 }
 
+/* the caller writes all LEN bytes */
 static SoarStr *str_alloc(int64_t len) {
-    SoarStr *s = (SoarStr *)soar_alloc((int64_t)sizeof(SoarStr) + len + 1, NULL);
+    SoarStr *s = (SoarStr *)alloc_obj((int64_t)sizeof(SoarStr) + len + 1, NULL, 0);
     s->len = len;
     s->data[len] = 0;
     return s;

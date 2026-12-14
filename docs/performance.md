@@ -98,6 +98,10 @@ matches.
 | Checking the compiler's source | 162 ms | 159 ms |
 | Peak memory: `strings_maps` / checking the compiler | 19.0 / 193.3 MB | 18.9 / 193.2 MB |
 
+Strings are not zeroed when allocated, since they write every byte anyway. Building
+`word + str(i % 100)` a million times went from 23.6 to 20.5 ms, best of 21 runs
+alternating old and new on a loaded machine.
+
 ### Number sorting: branchless Lomuto partitioning (runtime)
 
 `sort` on a list of numbers used a pattern-defeating quicksort with block partitioning

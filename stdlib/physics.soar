@@ -32,10 +32,14 @@ object Body
     mass: float = 1.0           -- 0 makes a static body: it never moves
     restitution: float = 0.3    -- bounciness: 0 stops dead, 1 keeps all its speed
     friction: float = 0.5
+    rolling_friction: float = 0.02  -- slows a rolling ball (resistance = this * weight)
     lock_rotation: bool = false -- true: the body never turns (characters)
     sleeping: bool = false      -- at rest: not simulated, holds like a static body until hit
     tag: int = 0                -- free for the game
     _still: float = 0.0         -- seconds spent nearly still
+    _iw0: Vec3 = Vec3(0.0, 0.0, 0.0)    -- rows of the inverse inertia in world axes, kept
+    _iw1: Vec3 = Vec3(0.0, 0.0, 0.0)    -- by the solver for the current step
+    _iw2: Vec3 = Vec3(0.0, 0.0, 0.0)
     _force: Vec3 = Vec3(0.0, 0.0, 0.0)
     _torque: Vec3 = Vec3(0.0, 0.0, 0.0)
 
@@ -67,6 +71,21 @@ object Body
         local = rot.conjugate().rotate(t)
         give rot.rotate(local.mul(_inv_inertia_local()))
     end
+
+    -- Work out the world inverse inertia for this step: sum over the axes of d a aᵀ.
+    task _cache_inertia()
+        d = _inv_inertia_local()
+        a = axis(0) * d.x
+        b = axis(1) * d.y
+        c = axis(2) * d.z
+        x = axis(0)
+        y = axis(1)
+        z = axis(2)
+        _iw0 = a * x.x + b * y.x + c * z.x
+        _iw1 = a * x.y + b * y.y + c * z.y
+        _iw2 = a * x.z + b * y.z + c * z.z
+    end
+    task _iw(t: Vec3) -> Vec3 => Vec3(_iw0.dot(t), _iw1.dot(t), _iw2.dot(t))
 
     -- Angular momentum for an angular velocity: I w (world axes).
     task _inertia_times(w: Vec3) -> Vec3
@@ -522,6 +541,10 @@ object PhysicsWorld
                 _solve_normal(i, contacts[i])
             end
         end
+        each i, c in contacts
+            _roll_resist(bodies[c.a], _points[i].jn)
+            _roll_resist(bodies[c.b], _points[i].jn)
+        end
         -- shock propagation: one last pass from the bottom up in which the lower body of
         -- each supporting contact counts as immovable, so a stack stops as a whole
         -- instead of keeping a little of each step's fall
@@ -545,15 +568,49 @@ object PhysicsWorld
             end
             when b.vel.length() < sleep_speed and b.ang_vel.length() < sleep_speed
                 b._still += dt
-                when b._still >= sleep_time
-                    b.sleeping = true
-                    b.vel = Vec3(0.0, 0.0, 0.0)
-                    b.ang_vel = Vec3(0.0, 0.0, 0.0)
-                end
             otherwise
                 b._still = 0.0
             end
         end
+        -- islands: bodies that touch (not through static ones) sleep together, and only
+        -- when all of them have been still long enough; one at a time, each new sleeper
+        -- would jolt the bodies resting on it
+        root: [int] = []
+        each i, b in bodies
+            root.push(i)
+        end
+        each c in contacts
+            when not bodies[c.a].is_static() and not bodies[c.b].is_static()
+                ra = _find_root(root, c.a)
+                rb = _find_root(root, c.b)
+                root[ra] = rb
+            end
+        end
+        ready: [bool] = []
+        each b in bodies
+            ready.push(true)
+        end
+        each i, b in bodies
+            when not b.is_static() and not b.sleeping and b._still < sleep_time
+                ready[_find_root(root, i)] = false
+            end
+        end
+        each i, b in bodies
+            when not b.is_static() and not b.sleeping and ready[_find_root(root, i)]
+                b.sleeping = true
+                b.vel = Vec3(0.0, 0.0, 0.0)
+                b.ang_vel = Vec3(0.0, 0.0, 0.0)
+            end
+        end
+    end
+
+    task _find_root(root: [int], i: int) -> int
+        r = i
+        loop while root[r] != r
+            root[r] = root[root[r]]
+            r = root[r]
+        end
+        give r
     end
 
     -- Number of bodies asleep (static bodies not counted).
@@ -599,13 +656,16 @@ object PhysicsWorld
         ra = p - a.pos
         rb = p - b.pos
         k = a.inv_mass() + b.inv_mass()
-        k += a.inv_inertia_times(ra.cross(dir)).cross(ra).dot(dir)
-        k += b.inv_inertia_times(rb.cross(dir)).cross(rb).dot(dir)
+        k += a._iw(ra.cross(dir)).cross(ra).dot(dir)
+        k += b._iw(rb.cross(dir)).cross(rb).dot(dir)
         give k
     end
 
     task _prepare(dt: float)
         _points.clear()
+        each b in bodies
+            b._cache_inertia()
+        end
         each c in contacts
             a = bodies[c.a]
             b = bodies[c.b]
@@ -625,9 +685,9 @@ object PhysicsWorld
 
     task _apply(a: Body, b: Body, p: Vec3, imp: Vec3)
         a.vel = a.vel - imp * a.inv_mass()
-        a.ang_vel = a.ang_vel - a.inv_inertia_times((p - a.pos).cross(imp))
+        a.ang_vel = a.ang_vel - a._iw((p - a.pos).cross(imp))
         b.vel = b.vel + imp * b.inv_mass()
-        b.ang_vel = b.ang_vel + b.inv_inertia_times((p - b.pos).cross(imp))
+        b.ang_vel = b.ang_vel + b._iw((p - b.pos).cross(imp))
     end
 
     -- The normal impulse at one point: it never pulls (its total stays at or above 0).
@@ -665,6 +725,22 @@ object PhysicsWorld
         pt.j1 = j1
         pt.j2 = j2
         _points[i] = pt
+    end
+
+    -- Rolling resistance: a ball pressed on a surface loses spin, up to
+    -- rolling_friction * (normal impulse) * radius of angular impulse; friction at the
+    -- contact then slows its rolling too, so balls come to rest (and sleep).
+    task _roll_resist(b: Body, jn: float)
+        when b.box or b.inv_mass() == 0.0 or b.rolling_friction <= 0.0
+            give
+        end
+        w = b.ang_vel.length()
+        when w == 0.0
+            give
+        end
+        i = 0.4 * b.mass * b.radius * b.radius
+        dw = min(w, b.rolling_friction * jn * b.radius / i)
+        b.ang_vel = b.ang_vel * ((w - dw) / w)
     end
 
     -- Per touching pair, bottom up: the upper body stops moving into the lower one. It

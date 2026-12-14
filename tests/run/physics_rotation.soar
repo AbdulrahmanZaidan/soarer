@@ -105,6 +105,7 @@ w = ground_world()
 w.angular_damping = 0.0
 ball = sphere_body(Vec3(0.0, 0.5, 0.0), 0.5)
 ball.vel = Vec3(7.0, 0.0, 0.0)
+ball.rolling_friction = 0.0
 w.add(ball)
 run(w, 1.5)
 show "rolling speed:", r2(ball.vel.x), "spin times radius:", r2(-ball.ang_vel.z * 0.5)
@@ -174,3 +175,16 @@ asleep_before = nap.sleeping
 nap.vel = Vec3(0.0, 4.0, 0.0)
 run(w, 0.1)
 show "asleep:", asleep_before, "woken and thrown up:", not nap.sleeping and nap.pos.y > 0.7
+
+-- rolling resistance (0.02 by default) brings a rolling ball to rest: it slows by about
+-- 0.02 * 9.81 m/s each second, so from 2 m/s it stops in roughly 10 s, then sleeps
+w = ground_world()
+roll = sphere_body(Vec3(0.0, 0.5, 0.0), 0.5)
+roll.vel = Vec3(2.0, 0.0, 0.0)
+roll.ang_vel = Vec3(0.0, 0.0, -4.0)        -- already rolling: v = w r
+w.add(roll)
+run(w, 5.0)
+mid_speed = roll.vel.x
+run(w, 10.0)
+show "rolling ball slows:", r2(mid_speed) < 1.6 and r2(mid_speed) > 0.6, "stops:", roll.sleeping,
+     "after about 10 m:", roll.pos.x > 8.0 and roll.pos.x < 14.0

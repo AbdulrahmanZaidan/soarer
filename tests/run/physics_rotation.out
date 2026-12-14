@@ -11,3 +11,4 @@ resting on the turned crate: 1.5 0.5 asleep: 2
 ray reaches the corner at: 3.59
 a ray past the turned box misses: true
 asleep: true woken and thrown up: true
+rolling ball slows: true stops: true after about 10 m: true

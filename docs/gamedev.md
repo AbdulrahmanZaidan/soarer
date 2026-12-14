@@ -155,8 +155,10 @@ sphere mesh, so drawing a body is one call.
 (sphere-sphere, sphere-box, and box-box with the separating axis test; a box resting on a
 face touches at up to four points), and resolves them with impulses at each point
 (restitution, and friction in two directions, per body). Then a bottom-up pass treats each
-supporting body as immovable, and overlapping bodies are pushed apart. A body that stays
-nearly still for half a second falls asleep (`sleeping`): it stops being simulated and
+supporting body as immovable, and overlapping bodies are pushed apart. Balls lose spin to
+rolling resistance (`rolling_friction`, 0.02 of their weight), so they roll to a stop.
+Touching bodies fall asleep together (`sleeping`) once all of them have stayed nearly still
+for half a second: a sleeping body stops being simulated and
 holds what rests on it until something moving touches it, a force or impulse is applied,
 or the game gives it a velocity. After moving one with `pos`, call `wake()`.
 `sleep_time = 0.0` turns sleeping off.

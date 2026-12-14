@@ -2,20 +2,21 @@
 
 Measured 2026-12-14 on Apple M4 (10 cores), Darwin 27.2.0; Apple clang version 21.0.0 (clang-2100.4.1.1); rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew); go version go1.27.5 darwin/arm64; Python 3.13.5.
 
-System load average when the run finished: 4.5 (1 min). Background load makes the absolute times noisy; the compiled programs' runs are interleaved, so their ratios are less affected.
+System load average when the run finished: 3.1 (1 min). Background load makes the absolute times noisy; the compiled programs' runs are interleaved, so their ratios are less affected.
 
 Wall-clock time per program run, median of 7 runs after one warm-up run (Python: median of up to 3). Lower is better. Includes process start-up.
 
 | benchmark | Soarer (release) | C (clang -O2) | C++ (clang++ -O2) | Rust (opt-level=3) | Go | Python 3 | Soarer / C | Soarer / C++ | Soarer / Rust | Soarer / Go |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 0.019 s | 0.020 s | 0.018 s | 0.018 s | 0.023 s | 0.663 s | 0.95x | 1.03x | 1.04x | 0.80x |
-| sieve | 0.029 s | 0.026 s | 0.026 s | 0.026 s | 0.039 s | 1.933 s | 1.14x | 1.14x | 1.15x | 0.75x |
-| nbody | 0.066 s | 0.066 s | 0.067 s | 0.057 s | 0.073 s | 5.212 s | 1.00x | 0.99x | 1.17x | 0.90x |
-| sort | 0.038 s | 0.160 s | 0.042 s | 0.027 s | 0.132 s | 0.813 s | 0.24x | 0.90x | 1.40x | 0.29x |
-| strings_maps | 0.053 s | 0.070 s | 0.035 s | 0.062 s | 0.033 s | 0.273 s | 0.76x | 1.53x | 0.87x | 1.64x |
-| entities | 0.044 s | 0.037 s | 0.045 s | 0.040 s | 0.070 s | 6.096 s | 1.18x | 0.98x | 1.10x | 0.63x |
-| trees | 0.309 s | 0.259 s | 0.311 s | 0.284 s | 0.156 s | 2.262 s | 1.19x | 0.99x | 1.09x | 1.98x |
-| records | 0.172 s | 0.138 s | 0.122 s | 0.198 s | 0.117 s | 0.654 s | 1.24x | 1.42x | 0.87x | 1.48x |
+| fib | 0.019 s | 0.019 s | 0.018 s | 0.018 s | 0.022 s | 0.648 s | 0.97x | 1.03x | 1.05x | 0.84x |
+| sieve | 0.031 s | 0.026 s | 0.028 s | 0.028 s | 0.043 s | 1.944 s | 1.16x | 1.11x | 1.10x | 0.72x |
+| nbody | 0.079 s | 0.078 s | 0.078 s | 0.064 s | 0.085 s | 5.647 s | 1.01x | 1.01x | 1.23x | 0.93x |
+| sort | 0.042 s | 0.176 s | 0.046 s | 0.030 s | 0.151 s | 0.868 s | 0.24x | 0.91x | 1.39x | 0.28x |
+| strings_maps | 0.054 s | 0.074 s | 0.036 s | 0.064 s | 0.034 s | 0.302 s | 0.73x | 1.49x | 0.85x | 1.60x |
+| entities | 0.052 s | 0.046 s | 0.053 s | 0.050 s | 0.081 s | 6.947 s | 1.13x | 0.99x | 1.05x | 0.65x |
+| trees | 0.326 s | 0.268 s | 0.327 s | 0.302 s | 0.161 s | 2.364 s | 1.22x | 1.00x | 1.08x | 2.03x |
+| records | 0.180 s | 0.140 s | 0.124 s | 0.204 s | 0.123 s | 0.679 s | 1.28x | 1.45x | 0.88x | 1.46x |
+| ecs_world | 0.042 s | 0.025 s | 0.025 s | 0.033 s | 0.038 s | 7.117 s | 1.67x | 1.67x | 1.29x | 1.10x |
 
 What each benchmark measures:
 
@@ -27,6 +28,7 @@ What each benchmark measures:
 - **entities**: 1M entity update, 30 serial steps (parallel version: benchmarks/micro/entities_parallel.soar)
 - **trees**: binary trees: 29M nodes allocated, walked and freed (C: malloc/free; C++: unique_ptr; Rust: Box; Go: GC)
 - **records**: 300k objects with strings and tag lists: grouped in a map, tags counted, groups sorted by price, 13.6 MB report
+- **ecs_world**: ECS: 50k entities in sparse-set stores (std `ecs`), 300 frames of movement and damage, 35k despawns and respawns
 
 Programs print their results so outputs can be compared below; the `entities` programs also report their own per-step timings.
 
@@ -178,32 +180,32 @@ python:
 
 soarer:
 ```
-serial:   1.38 ms/step
+serial:   1.61 ms/step
 check: 17.0
 ```
 c:
 ```
-serial:   1.33 ms/step
+serial:   1.47 ms/step
 check: 17
 ```
 c++:
 ```
-serial:   1.46 ms/step
+serial:   2.10 ms/step
 check: 17
 ```
 rust:
 ```
-serial:   1.39 ms/step
+serial:   2.00 ms/step
 check: 17
 ```
 go:
 ```
-serial:   2.43 ms/step
+serial:   2.56 ms/step
 check: 17
 ```
 python:
 ```
-serial:   197.13 ms/step 
+serial:   223.06 ms/step 
 check: 17
 ```
 ### trees
@@ -413,4 +415,36 @@ old: 89605
 new: 90162
 shiny: 90117
 report: 13643189 bytes
+```
+### ecs_world
+
+soarer:
+```
+alive 50000, despawned 35481, with health 16667
+position sums 5748217574 5733166390, health sum 1232330
+```
+c:
+```
+alive 50000, despawned 35481, with health 16667
+position sums 5748217574 5733166390, health sum 1232330
+```
+c++:
+```
+alive 50000, despawned 35481, with health 16667
+position sums 5748217574 5733166390, health sum 1232330
+```
+rust:
+```
+alive 50000, despawned 35481, with health 16667
+position sums 5748217574 5733166390, health sum 1232330
+```
+go:
+```
+alive 50000, despawned 35481, with health 16667
+position sums 5748217574 5733166390, health sum 1232330
+```
+python:
+```
+alive 50000, despawned 35481, with health 16667
+position sums 5748217574 5733166390, health sum 1232330
 ```

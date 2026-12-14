@@ -1,0 +1,13 @@
+spin: 0.0 -3.0 0.0 speed: 1.0
+free spin keeps its energy: true and its axis: -3.0
+collided and turned: true momentum kept: true angular momentum kept: true
+tipped over: 1.0 0.5 asleep: true
+landed on a face: 1.0 true asleep: true
+rolling speed: 4.97 spin times radius: 5.02
+ball rolls down: true and spins: true
+crate holds on 20 degrees: true
+crate slides on 35 degrees: true flat on the ramp: true
+resting on the turned crate: 1.5 0.5 asleep: 2
+ray reaches the corner at: 3.59
+a ray past the turned box misses: true
+asleep: true woken and thrown up: true

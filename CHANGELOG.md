@@ -2,6 +2,10 @@
 
 ## 0.2.0 (in progress)
 
+- Physics bodies turn: orientation, angular velocity and inertia; box-box contacts by the
+  separating axis test with up to four points per face; friction in two directions;
+  forces, impulses and torques at points; sleeping bodies; ray casts against turned boxes.
+  New test `physics_rotation` (tipping, rolling, ramps, angular momentum).
 - `Weak<T>.clear()` empties a weak reference stored in a variable, field or element. The
   scene graph uses it to detach nodes.
 - New `scene` module (scene graph with weak parents) and `physics` module (spheres and

@@ -1,6 +1,7 @@
 -- Rigid-body physics with std physics, scene and time: towers of crates on static ground,
 -- a turret built as a scene graph (base -> head -> barrel) that aims at the mouse, and
--- balls fired from the barrel tip. Physics runs at a fixed 120 steps per second whatever
+-- balls fired from the barrel tip. Crates and balls tumble and roll as they are hit, and
+-- fall asleep once they settle. Physics runs at a fixed 120 steps per second whatever
 -- the frame rate. Click (or wait: with SOARER_FRAMES set, it fires on its own).
 use window
 use math
@@ -119,11 +120,9 @@ loop while win.is_open()
     each b in world.bodies
         when b.box
             col = when b.is_static() => rgb(52, 60, 84) otherwise crate_colors[b.tag]
-            add_tris(tris, cube, mat4_translate(b.pos) * mat4_scale(b.half * 2.0), vp, eye, light, col)
+            add_tris(tris, cube, b.matrix(), vp, eye, light, col)
         otherwise
-            d = b.radius * 2.0
-            model = mat4_translate(b.pos) * mat4_scale(Vec3(d, d, d))
-            add_tris(tris, ball_mesh, model, vp, eye, light, rgb(90, 200, 255))
+            add_tris(tris, ball_mesh, b.matrix(), vp, eye, light, rgb(90, 200, 255))
         end
     end
     each item in scene_root.flatten()
@@ -141,7 +140,8 @@ loop while win.is_open()
     end
     win.clear(rgb(14, 16, 26))
     win.draw_triangles(verts)
-    stats = "BODIES ${world.bodies.len}  CONTACTS ${world.contacts.len}  FIRED $fired"
+    asleep = world.sleeping_count()
+    stats = "BODIES ${world.bodies.len}  ASLEEP $asleep  CONTACTS ${world.contacts.len}  FIRED $fired"
     win.draw_text(stats, 14.0, 14.0, 2.0, rgb(220, 225, 240))
     win.draw_text("CLICK TO FIRE", 14.0, 36.0, 2.0, rgb(180, 190, 210))
     win.present()

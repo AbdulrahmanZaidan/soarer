@@ -1,7 +1,7 @@
 ball rests: true bounced above 0.6: true speed 0.0
 crate rests: true x kept: 3.0 energy 0.0
-ground did not move: true contacts 2
-stack standing: true settled: true
+ground did not move: true asleep: 2
+stack standing: true settled: true asleep: 5
 momentum kept: true energy kept: true
 velocities after: -5.0 1.0
 rough stopped: true after true icy speed: 5.0

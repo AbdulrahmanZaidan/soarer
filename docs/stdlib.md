@@ -6,7 +6,7 @@
 | math | `use math` | constants, trigonometry and other libm functions, vectors, quaternions, 4x4 matrices with inverse, `Transform`, colors, rectangles, boxes, rays, planes, view frustums, picking rays and collision tests |
 | mesh | `use mesh` | `Mesh` (vertices with normals and UVs, triangle indices), `mesh_cube`, `mesh_plane`, `mesh_sphere`, `parse_obj`, `load_obj`, smooth normals, transforms, bounds, ray picking |
 | scene | `use scene` | `Node` scene graph: local transforms, children, weak parents, `flatten` to world matrices, `find`, `path`, `detach` |
-| physics | `use physics` | `PhysicsWorld`, `Body` (spheres and axis-aligned boxes), `sphere_body`, `box_body`, contacts, impulses with restitution and friction, ray casts |
+| physics | `use physics` | `PhysicsWorld`, `Body` (turning spheres and boxes), `sphere_body`, `box_body`, contact points, impulses with restitution and friction, sleeping, ray casts |
 | spatial | `use spatial` | `SpatialGrid`: broad-phase collision over 3D boxes (`insert`, `remove`, `query`, `pairs`) |
 | fs | `use fs` | `read_file`, `write_file`, `append_file`, `read_lines` (lazy), `exists`, `is_dir`, `file_size`, `remove_file`, `make_dir`, `list_dir`, `join_path`, `base_name`, `extension` |
 | json | `use json` | `parse_json`, `to_json`, the `Json` value type (`get`, `at`, `size`, `members`, `text_or`, `number_or`, `bool_or`, `is_null`), `json_object`, `with_member` |

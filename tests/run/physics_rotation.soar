@@ -1,0 +1,176 @@
+-- Turning bodies (std physics): spins from off-centre pushes, conservation of linear and
+-- angular momentum, tipping over, landing on a corner, a sliding ball that starts to roll
+-- (5/7 of its speed, as for a solid sphere), ramps with and without enough friction,
+-- boxes on rotated boxes, and ray casts against rotated boxes.
+use math
+use physics
+
+task r2(x: float) -> float => round(x * 100.0) / 100.0 + 0.0
+task up_axis(b: Body) -> float           -- 1 when one of the box's faces points straight up
+    best = 0.0
+    loop i from 0 until 3
+        best = max(best, abs(b.axis(i).dot(Vec3(0.0, 1.0, 0.0))))
+    end
+    give best
+end
+task ground_world() -> PhysicsWorld
+    w = PhysicsWorld()
+    w.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(30.0, 0.5, 30.0), 0.0))
+    give w
+end
+task run(w: PhysicsWorld, seconds: float)
+    loop i from 0 until (seconds * 60.0) as int
+        w.step(1.0 / 60.0)
+    end
+end
+
+-- a push at a point: spin = (r x j) / I; a unit cube of mass 1 has I = 1/6
+space = PhysicsWorld()
+space.gravity = Vec3(0.0, 0.0, 0.0)
+space.angular_damping = 0.0
+spinner = box_body(Vec3(0.0, 0.0, 0.0), Vec3(0.5, 0.5, 0.5), 1.0)
+space.add(spinner)
+spinner.apply_impulse_at(Vec3(0.0, 0.0, 1.0), Vec3(0.5, 0.0, 0.0))
+show "spin:", r2(spinner.ang_vel.x), r2(spinner.ang_vel.y), r2(spinner.ang_vel.z), "speed:", r2(spinner.vel.z)
+e0 = space.kinetic_energy()
+run(space, 2.0)
+show "free spin keeps its energy:", abs(space.kinetic_energy() - e0) < 0.000001,
+     "and its axis:", r2(spinner.ang_vel.y)
+
+-- two boxes collide off-centre in space: linear momentum is kept exactly; angular
+-- momentum to within 2% (pushing overlapping boxes apart moves them without changing
+-- their velocities, which shifts it a little)
+task momentum(w: PhysicsWorld) -> (Vec3, Vec3)
+    p = Vec3(0.0, 0.0, 0.0)
+    l = Vec3(0.0, 0.0, 0.0)
+    each b in w.bodies
+        p = p + b.vel * b.mass
+        -- angular momentum about the origin: r x mv plus the body's own spin I w
+        local_w = b.rot.conjugate().rotate(b.ang_vel)
+        k = b.mass / 3.0
+        iw = Vec3(k * (b.half.y * b.half.y + b.half.z * b.half.z) * local_w.x,
+                  k * (b.half.x * b.half.x + b.half.z * b.half.z) * local_w.y,
+                  k * (b.half.x * b.half.x + b.half.y * b.half.y) * local_w.z)
+        l = l + b.pos.cross(b.vel * b.mass) + b.rot.rotate(iw)
+    end
+    give (p, l)
+end
+hit_world = PhysicsWorld()
+hit_world.gravity = Vec3(0.0, 0.0, 0.0)
+hit_world.angular_damping = 0.0
+hit_world.sleep_time = 0.0
+m1 = box_body(Vec3(-3.0, 0.3, 0.0), Vec3(0.5, 0.5, 0.5), 1.0)
+m1.vel = Vec3(4.0, 0.0, 0.0)
+m1.restitution = 0.5
+m2 = box_body(Vec3(1.0, -0.3, 0.2), Vec3(0.8, 0.4, 0.6), 2.5)
+m2.rot = quat_euler(0.2, 0.5, 0.1)
+m2.restitution = 0.5
+hit_world.add(m1)
+hit_world.add(m2)
+before = momentum(hit_world)
+run(hit_world, 2.0)
+after = momentum(hit_world)
+show "collided and turned:", m2.ang_vel.length() > 0.1,
+     "momentum kept:", (after.0 - before.0).length() < 0.000001,
+     "angular momentum kept:", (after.1 - before.1).length() < 0.02 * before.1.length()
+
+-- a box balanced on one edge tips over and lies flat
+w = ground_world()
+tipper = box_body(Vec3(0.0, 0.0, 0.0), Vec3(0.5, 0.5, 0.5))
+tipper.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(30.0))
+-- lift it so its lowest edge just touches the ground
+tipper.pos = Vec3(0.0, 0.5 * (cos(radians(30.0)) + sin(radians(30.0))), 0.0)
+w.add(tipper)
+run(w, 4.0)
+show "tipped over:", r2(up_axis(tipper)), r2(tipper.pos.y), "asleep:", tipper.sleeping
+
+-- dropped on a corner, it bounces, turns and settles on a face
+w = ground_world()
+dropped = box_body(Vec3(0.0, 3.0, 0.0), Vec3(0.6, 0.3, 0.4))
+dropped.rot = quat_euler(0.6, 0.3, 0.8)
+w.add(dropped)
+run(w, 6.0)
+h = dropped.half
+heights = [h.x, h.y, h.z]
+on_a_face = false
+each hh in heights
+    when abs(dropped.pos.y - hh) < 0.01
+        on_a_face = true
+    end
+end
+show "landed on a face:", r2(up_axis(dropped)), on_a_face, "asleep:", dropped.sleeping
+
+-- a ball sliding without spin starts to roll: friction leaves 5/7 of its speed
+w = ground_world()
+w.angular_damping = 0.0
+ball = sphere_body(Vec3(0.0, 0.5, 0.0), 0.5)
+ball.vel = Vec3(7.0, 0.0, 0.0)
+w.add(ball)
+run(w, 1.5)
+show "rolling speed:", r2(ball.vel.x), "spin times radius:", r2(-ball.ang_vel.z * 0.5)
+
+-- ramps: a static box turned 20 degrees; a ball rolls down, a crate with friction
+-- 0.5 stays put (tan 20 = 0.36), the same crate on 35 degrees (tan 35 = 0.70) slides
+task ramp_world(degrees: float) -> PhysicsWorld
+    w = PhysicsWorld()
+    ramp = box_body(Vec3(0.0, 0.0, 0.0), Vec3(10.0, 0.5, 3.0), 0.0)
+    ramp.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(degrees))
+    w.add(ramp)
+    give w
+end
+task on_ramp(w: PhysicsWorld, b: Body, lift: float)
+    r = w.bodies[0]
+    b.rot = r.rot
+    b.pos = r.pos + r.axis(1) * (0.5 + lift)
+    w.add(b)
+end
+w = ramp_world(20.0)
+roller = sphere_body(Vec3(0.0, 0.0, 0.0), 0.4)
+on_ramp(w, roller, 0.4)
+run(w, 1.0)
+down_slope = w.bodies[0].axis(0).neg()
+show "ball rolls down:", roller.vel.dot(down_slope) > 1.0, "and spins:", roller.ang_vel.length() > 2.0
+w = ramp_world(20.0)
+crate = box_body(Vec3(0.0, 0.0, 0.0), Vec3(0.5, 0.5, 0.5))
+on_ramp(w, crate, 0.5)
+start = crate.pos
+run(w, 2.0)
+show "crate holds on 20 degrees:", (crate.pos - start).length() < 0.05
+w = ramp_world(35.0)
+slider = box_body(Vec3(0.0, 0.0, 0.0), Vec3(0.5, 0.5, 0.5))
+on_ramp(w, slider, 0.5)
+start = slider.pos
+run(w, 1.0)
+show "crate slides on 35 degrees:", (slider.pos - start).length() > 0.5,
+     "flat on the ramp:", abs(slider.axis(1).dot(w.bodies[0].axis(1))) > 0.99
+
+-- a crate dropped onto a crate turned 45 degrees about the vertical comes to rest on top
+w = ground_world()
+base = box_body(Vec3(0.0, 0.5, 0.0), Vec3(0.5, 0.5, 0.5))
+base.rot = quat_axis_angle(Vec3(0.0, 1.0, 0.0), radians(45.0))
+w.add(base)
+top = box_body(Vec3(0.0, 2.0, 0.0), Vec3(0.5, 0.5, 0.5))
+w.add(top)
+run(w, 4.0)
+show "resting on the turned crate:", r2(top.pos.y), r2(base.pos.y), "asleep:", w.sleeping_count()
+
+-- ray casts see the box's real orientation
+w = PhysicsWorld()
+diamond = box_body(Vec3(0.0, 0.0, 0.0), Vec3(1.0, 1.0, 1.0), 0.0)
+diamond.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(45.0))
+w.add(diamond)
+hit = w.raycast(Ray(Vec3(0.0, 5.0, 0.0), Vec3(0.0, -1.0, 0.0)))
+when hit != empty
+    show "ray reaches the corner at:", r2(hit.1)        -- 5 - sqrt(2) = 3.59
+end
+show "a ray past the turned box misses:", w.raycast(Ray(Vec3(1.5, 5.0, 0.0), Vec3(0.0, -1.0, 0.0))) == empty
+
+-- a sleeping crate wakes when the game gives it a velocity
+w = ground_world()
+nap = box_body(Vec3(0.0, 0.5, 0.0), Vec3(0.5, 0.5, 0.5))
+w.add(nap)
+run(w, 1.0)
+asleep_before = nap.sleeping
+nap.vel = Vec3(0.0, 4.0, 0.0)
+run(w, 0.1)
+show "asleep:", asleep_before, "woken and thrown up:", not nap.sleeping and nap.pos.y > 0.7

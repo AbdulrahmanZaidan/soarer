@@ -1,0 +1,40 @@
+name: Benchmarks
+# Run by hand (Actions tab, or `gh workflow run bench.yml`): the full benchmark set on an
+# x86-64 Linux runner, against C, C++, Rust, Go and Python. The results table is uploaded
+# as an artifact. Hosted runners are shared virtual machines, so absolute times are noisy;
+# the runner interleaves the compiled programs' runs so their ratios are steadier.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Runs per program (the median is reported)"
+        default: "11"
+
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install clang and SDL2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libsdl2-dev libgl-dev
+      - name: Bootstrap the compiler from the seed
+        run: bootstrap/build.sh
+      - name: Tool versions
+        run: |
+          uname -a
+          lscpu | head -20
+          clang --version | head -1
+          rustc --version
+          go version
+          python3 --version
+      - name: Benchmarks
+        run: python3 benchmarks/run.py --runs "${{ inputs.runs }}" --out RESULTS-x86_64.md
+      - name: Results
+        run: cat RESULTS-x86_64.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-x86_64
+          path: RESULTS-x86_64.md

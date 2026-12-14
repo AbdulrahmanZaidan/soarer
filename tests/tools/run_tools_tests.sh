@@ -152,6 +152,16 @@ for mode in "" --release; do
   grep -q "peak 100000 bytes, checksum 3749250000.0" "$TMP/alloc.txt"
 done
 pass "allocators"
+# the runtime's number sort against qsort, sanitized when the C compiler can
+CC="${CC:-cc}"
+RT="$ROOT/runtime"
+if ! "$CC" -O1 -g -fsanitize=address,undefined -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" \
+     "$RT/soar_sys.c" "$RT/soar_net.c" -o "$TMP/sort_check" -lpthread -lm 2>/dev/null; then
+  "$CC" -O2 -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" "$RT/soar_sys.c" "$RT/soar_net.c" \
+    -o "$TMP/sort_check" -lpthread -lm
+fi
+"$TMP/sort_check" | grep -q "^ok "
+pass "runtime sort"
 if [ -z "$SOARER_SKIP_GPU" ]; then
   unset SDL_VIDEODRIVER SDL_RENDER_DRIVER
   SOARER_FRAMES=5 "$SOARER" run examples/games/gpu_interop.soar | grep -q "cube rendered: yes"

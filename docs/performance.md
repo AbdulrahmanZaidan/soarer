@@ -98,6 +98,31 @@ matches.
 | Checking the compiler's source | 162 ms | 159 ms |
 | Peak memory: `strings_maps` / checking the compiler | 19.0 / 193.3 MB | 18.9 / 193.2 MB |
 
+### Number sorting: branchless Lomuto partitioning (runtime)
+
+`sort` on a list of numbers used a pattern-defeating quicksort with block partitioning
+(BlockQuicksort). It now partitions with branchless Lomuto, picks the pivot from three
+medians of three on more than 128 elements, and first checks in one pass whether the list
+is already in order or strictly descending. That pass stops after a few elements on
+random data. Still in place, no allocation.
+
+| 2M `int`, best of 7, M4 | Before | After |
+|---|---|---|
+| random | 38.2 ms | 29.5 ms |
+| already sorted | 10.4 ms | 0.5 ms |
+| reversed | 11.1 ms | 0.9 ms |
+| 4 distinct values | 5.0 ms | 2.6 ms |
+| all equal | 1.0 ms | 0.5 ms |
+| organ pipe (up, then down) | 72.9 ms | 26.8 ms |
+| sawtooth (`i % 1000`) | 21.9 ms | 12.5 ms |
+| nearly sorted (1% random) | 73.4 ms | 23.6 ms |
+| 2,000 lists of 1,000 | 24.3 ms | 21.3 ms |
+
+A C test compares the result with `qsort` on 10 patterns, many sizes and 4 element types,
+with the address and undefined-behaviour sanitizers, and checks that lists full of NaN
+finish. In [the benchmarks](../benchmarks/RESULTS.md), `sort` went from 1.71x to 1.36x
+Rust's `sort_unstable`, and is now faster than C++'s `std::sort` (0.88x).
+
 ## Tried and not kept
 
 ### Non-atomic reference counts while the program has one thread
@@ -138,6 +163,11 @@ not alive has an empty slot. The leak report gave the same count.
 The IR was smaller but clang was not faster: LLVM removes most of the duplicates itself.
 The executable was larger and the compiler 7% slower, because an early return now
 released every local, including the empty ones. Not kept.
+
+### Unrolling the Lomuto loop by two
+
+Rust unrolls its branchless Lomuto loop by two. In C, on the M4, it made no measurable
+difference (29.6 vs 28.9 ms, then 31.0 vs 30.8 ms, on random data), so the loop stays simple.
 
 ## Where the time goes now
 

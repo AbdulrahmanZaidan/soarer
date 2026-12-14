@@ -15,6 +15,9 @@
   a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
   debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
   which also lists measured experiments that did not help.
+- Sorting numbers uses branchless Lomuto partitioning, a ninther pivot and a check for
+  lists already in order or reversed: 2M random ints 38 -> 29.5 ms, sorted 10 -> 0.5 ms,
+  nearly sorted 73 -> 24 ms.
 - The runtime reuses freed small objects (up to 256 bytes) per thread instead of calling
   `malloc`/`free` each time, and maps keep a slot's state in its hash: `strings_maps` runs
   13% faster.

@@ -1,0 +1,148 @@
+"""Checks `soarer format` and `soarer lint` of the self-hosted compiler (build/soarer)
+against the Python toolchain (compiler/soarer/fmt.py and cli.py).
+
+`format`: every .soar file of the repository, and mangled copies of them (lines re-indented
+at random, tabs, trailing spaces, extra blank lines, Windows line ends), are formatted by
+both; the resulting files, the output and the exit status must be the same, with and
+without --check.
+
+`lint`: run by both on a sample of the files and of the mangled copies; the output and the
+exit status must be the same.
+
+    python3 tests/selfhost/check_format.py [--native PATH] [--seed N] [--copies N]
+"""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_parser import default_files  # noqa: E402
+
+
+def run(cmd, cwd, python):
+    env = dict(os.environ, NO_COLOR="1", SOARER_HOME=ROOT)
+    env.pop("SOARER_COLOR", None)
+    env.pop("SOARER_USE_PYTHON", None)
+    if python:
+        env["PYTHONPATH"] = os.path.join(ROOT, "compiler")
+        cmd = [sys.executable, "-m", "soarer.cli"] + cmd
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, env=env, timeout=600)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"timed out: {' '.join(cmd)}")
+    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+def mangle(text, rnd):
+    lines = text.split("\n")
+    out = []
+    for line in lines:
+        k = rnd.random()
+        body = line.lstrip(" ")
+        if k < 0.15:
+            line = " " * rnd.randrange(0, 13) + body
+        elif k < 0.2:
+            line = "\t" * rnd.randrange(1, 3) + body
+        elif k < 0.25:
+            line = line + " " * rnd.randrange(1, 4)
+        elif k < 0.28:
+            out.append("")
+        out.append(line)
+    text = "\n".join(out)
+    if rnd.random() < 0.2:
+        text = text.replace("\n", "\r\n")
+    if rnd.random() < 0.3:
+        text = text.rstrip("\n")
+    if rnd.random() < 0.3:
+        text += "\n\n\n"
+    return text
+
+
+def tree(d):
+    out = {}
+    for base, _, files in os.walk(d):
+        for f in files:
+            p = os.path.join(base, f)
+            with open(p, "rb") as fh:
+                out[os.path.relpath(p, d)] = fh.read()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--native", default=os.path.join(ROOT, "build", "soarer"))
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--copies", type=int, default=2, help="mangled copies of each file")
+    a = ap.parse_args()
+    native = os.path.abspath(a.native)
+    rnd = random.Random(a.seed)
+    files = sorted(set(default_files()))
+    tmp = tempfile.mkdtemp(prefix="soarer-fmtcheck-")
+    try:
+        src = os.path.join(tmp, "src")
+        for i, f in enumerate(files):
+            with open(f, "rb") as fh:
+                data = fh.read()
+            name = f"f{i:04d}"
+            dst = os.path.join(src, "orig", name + ".soar")
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as fh:
+                fh.write(data)
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            for c in range(a.copies):
+                d = os.path.join(src, f"m{c}", name + ".soar")
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                with open(d, "wb") as fh:
+                    fh.write(mangle(text, rnd).encode("utf-8"))
+        n_files = sum(len(v) for v in [tree(src)])
+        problems = []
+        for check in (["--check"], []):
+            res = {}
+            for side, python in (("native", False), ("python", True)):
+                d = os.path.join(tmp, side)
+                shutil.copytree(src, d)
+                cmd = ([] if python else [native]) + ["format"] + check + ["."]
+                res[side] = run(cmd, d, python) + (tree(d),)
+                shutil.rmtree(d)
+            (cn, on, en, tn), (cp, op, ep, tp) = res["native"], res["python"]
+            what = "format " + " ".join(check)
+            if cn != cp:
+                problems.append(f"{what}: exit status {cn} (native) vs {cp} (Python)")
+            if sorted(on.splitlines()) != sorted(op.splitlines()):
+                problems.append(f"{what}: different output\n--- native\n{on[:2000]}\n--- Python\n{op[:2000]}")
+            if sorted(en.splitlines()) != sorted(ep.splitlines()):
+                problems.append(f"{what}: different errors\n--- native\n{en[:2000]}\n--- Python\n{ep[:2000]}")
+            diff = [k for k in tp if tn.get(k) != tp[k]]
+            for k in diff[:5]:
+                problems.append(f"{what}: {k} formatted differently")
+        # lint on a sample (it runs the checker, which is slower)
+        sample = sorted(tree(src))
+        rnd.shuffle(sample)
+        sample = sample[:60]
+        lint_same = 0
+        for rel in sample:
+            r = [run(([] if py else [native]) + ["lint", rel], src, py) for py in (False, True)]
+            if r[0] != r[1]:
+                problems.append(f"lint {rel}: native {r[0]!r:.1500} vs Python {r[1]!r:.1500}")
+            else:
+                lint_same += 1
+        if problems:
+            for p in problems[:10]:
+                print(p)
+            sys.exit(f"format: {len(problems)} difference(s)")
+        print(f"format: {n_files} files formatted alike (with and without --check); "
+              f"lint: {lint_same}/{len(sample)} files alike")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

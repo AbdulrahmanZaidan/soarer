@@ -1,0 +1,159 @@
+-- `soarer format`: re-indents Soarer source using the parser's view of block structure,
+-- as compiler/soarer/fmt.py does (the two must give the same text).
+--
+-- What it normalises:
+-- * indentation (4 spaces per block level; continuation lines keep their offset)
+-- * trailing whitespace, tabs used for indentation, runs of blank lines
+-- * a single newline at the end of the file
+-- Text inside multi-line strings is never changed. Files with syntax errors are left alone.
+use lexer
+use parser
+
+INDENT = 4
+
+-- Line ends as Python's text files read them: "\r\n" and a lone "\r" become "\n".
+task normalize_newlines(text: str) -> str
+    when not text.contains("\r") => give text
+    give text.replace("\r\n", "\n").replace("\r", "\n")
+end
+
+-- the bytes Python's str.strip() removes (ASCII ones)
+task is_space(c: int) -> bool => c == 32 or (c >= 9 and c <= 13) or (c >= 28 and c <= 31)
+
+task strip(s: str) -> str
+    a = 0
+    b = s.len
+    loop while a < b and is_space(s[a])
+        a += 1
+    end
+    loop while b > a and is_space(s[b - 1])
+        b -= 1
+    end
+    give s[a..<b]
+end
+
+-- the width of a line's leading white space once its tabs are expanded (4 columns)
+task indent_width(s: str) -> int
+    width = 0
+    col = 0
+    loop i from 0 until s.len
+        c = s[i]
+        when not is_space(c) => give width
+        when c == 9
+            k = INDENT - col % INDENT
+            width += k
+            col += k
+        otherwise
+            width += 1
+            col = when c == 10 or c == 13 => 0 otherwise col + 1
+        end
+    end
+    give width
+end
+
+task is_closer(t: Token) -> bool
+    give t.kind == "kw" and (t.text == "end" or t.text == "otherwise" or t.text == "recover")
+end
+
+-- the formatted text, or `empty` when the source has syntax errors
+task format_source(source: str) -> str?
+    text = normalize_newlines(source)
+    lx = tokenize(text)
+    when lx.errors.len > 0 => give empty
+    rep = Reporter()
+    p = Parser(lx.tokens, text, rep)
+    p.track_lines()
+    attempt
+        p.parse_module()
+    recover err
+        give empty
+    end
+    when rep.error_count() > 0 => give empty
+    toks = lx.tokens
+    lines = text.split("\n")
+    n = lines.len
+    frozen: [bool] = []                 -- lines inside multi-line strings (not the first)
+    first_tok: [int] = []               -- each line's first token
+    loop i from 0 until n + 2
+        frozen.push(false)
+        first_tok.push(-1)
+    end
+    loop i from 0 until toks.len
+        t = toks[i]
+        when t.kind == "newline" or t.kind == "eof" => skip
+        a = p.line_at(t.begin)
+        b = p.line_at(max(t.begin, t.finish - 1))
+        loop ln from a + 1 to b
+            frozen[ln] = true
+        end
+        when first_tok[a] < 0 => first_tok[a] = i
+    end
+    is_start = (ln: int) -> bool => starts_statement(p, toks, first_tok[ln], ln)
+    out: [str] = []
+    blank_run = 0
+    base_orig = 0
+    base_new = 0
+    loop idx from 0 until n
+        raw = lines[idx]
+        ln = idx + 1
+        when frozen[ln]
+            out.push(raw)
+            blank_run = 0
+            skip
+        end
+        stripped = strip(raw)
+        when stripped.len == 0
+            blank_run += 1
+            when blank_run <= 2 => out.push("")
+            skip
+        end
+        blank_run = 0
+        orig_indent = indent_width(raw)
+        new = 0
+        when first_tok[ln] >= 0
+            depth = max(p.line_depth[ln], 0)
+            when is_start(ln)
+                new = depth * INDENT
+                base_orig = orig_indent
+                base_new = new
+            otherwise
+                delta = orig_indent - base_orig
+                t = toks[first_tok[ln]]
+                closes = t.kind == "op" and (t.text == ")" or t.text == "]" or t.text == "}")
+                when delta <= 0 and closes
+                    new = base_new      -- a closing bracket lines up with the statement it closes
+                otherwise
+                    new = base_new + (when delta > 0 => delta otherwise INDENT)
+                end
+            end
+        otherwise
+            -- a comment-only line: indent like the next code line
+            loop j from ln + 1 to n
+                when first_tok[j] >= 0
+                    d = max(p.line_depth[j], 0)
+                    t = toks[first_tok[j]]
+                    when is_closer(t) and is_start(j) => d += 1
+                    new = when is_start(j) => d * INDENT otherwise base_new + INDENT
+                    stop
+                end
+            end
+        end
+        out.push(" ".repeat(new) + stripped)
+    end
+    loop while out.len > 0 and out[out.len - 1] == ""
+        out.pop()
+    end
+    give out.join("\n") + "\n"
+end
+
+-- whether line LN, whose first token is toks[i], starts a statement
+task starts_statement(p: Parser, toks: [Token], i: int, ln: int) -> bool
+    when i == 0 => give true
+    prev = toks[i - 1]
+    when prev.kind != "newline" or p.cont_lines[ln] => give false
+    -- Inside brackets the lexer keeps newlines (block lambdas need them), so a line there
+    -- starts a statement only if the parser began one on it; otherwise it continues an
+    -- expression, such as `or x == 2)` on its own line, and keeps its hanging indent.
+    when prev.depth > 0 and not p.stmt_lines[ln] => give is_closer(toks[i])
+    give true
+end

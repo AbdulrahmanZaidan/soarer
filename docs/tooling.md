@@ -143,6 +143,8 @@ Bugs these found, all fixed with regression tests:
   `--check` only reports files that would change (for CI).
 - `soarer lint [paths]` reports compiler warnings (unused variables and results, unreachable
   code, unsafe storage of counted values), lines over 110 characters, and unformatted files.
+- Both are part of the self-hosted compiler (`selfhost/fmt.soar`), so they need no Python,
+  and give the same results as the Python toolchain's.
 
 ## Debugging and profiling
 

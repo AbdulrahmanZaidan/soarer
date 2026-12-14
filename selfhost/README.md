@@ -18,6 +18,7 @@ Python so far.
 | Type checker | [types.soar](types.soar), [loader.soar](loader.soar), [checker.soar](checker.soar) | Done: identical types, call kinds and diagnostics to the Python checker on every `.soar` file in the repository, on error cases and on mutated programs |
 | LLVM IR generation | [codegen.soar](codegen.soar) | Done: byte-for-byte the same LLVM IR as the Python code generator on every `.soar` file in the repository, on cases and on mutated programs, in debug, release, debug-info and freestanding builds |
 | Driver and CLI | [soarer.soar](soarer.soar) | Done: `build`, `run`, `check` and `test` give the same exit status, diagnostics and LLVM IR as the Python toolchain on every `.soar` file in the repository (debug and release) and on mutated programs |
+| Formatter and linter | [fmt.soar](fmt.soar) | Done: `format` and `lint` give the same files, output and exit status as the Python toolchain on every `.soar` file in the repository and on mangled copies (`tests/selfhost/check_format.py`); about 18x faster |
 | Projects and packages | [project.soar](project.soar) | Done: the `soarer.toml` reader, `soarer.lock`, SHA-256 checksums, the registry, and `new`, `add`, `remove`, `update` and `publish` write the same files as the Python toolchain |
 
 ## Bootstrap

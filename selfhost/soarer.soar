@@ -16,6 +16,7 @@ use process
 use project
 use json
 use split
+use fmt
 
 fixed VERSION = "0.1.0"
 fixed RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
@@ -323,6 +324,12 @@ end
 -- loads and checks a program; diagnostics are printed as each phase ends
 task frontend(home: Home, path: str, o: Options) -> Compilation
     comp = new_compilation(home, path)
+    check_into(comp, path, o)
+    give comp
+end
+
+task check_into(comp: Compilation, path: str, o: Options)
+    home = comp.home
     prog = comp.prog
     root = project.find_root(dir_of(abs_path(path, comp.cwd)))
     when root != "" => prog.packages = project.search_paths(root)
@@ -343,7 +350,6 @@ task frontend(home: Home, path: str, o: Options) -> Compilation
     end
     comp.stop_on_errors()
     when not shared_lists_ok() => fail SHARED_CHANGED
-    give comp
 end
 
 -- the module's LLVM IR
@@ -767,6 +773,8 @@ task usage() -> str
          "  run       compile and run a program\n" +
          "  check     type-check without generating code\n" +
          "  test      run test programs (default: tests/); -j N, -k TEXT, -v, --release\n" +
+         "  format    re-indent and tidy source files in place (--check: only report)\n" +
+         "  lint      report warnings and style issues\n" +
          "  new       create a project;  add NAME [VERSION] [--path DIR], remove NAME, update, publish\n\n" +
          "options for build: -o FILE, --release, --emit-ir FILE, --keep-ir, -g, --freestanding,\n" +
          "  --target TRIPLE, -q\n" +
@@ -980,10 +988,135 @@ task cmd_check(home: Home, o: Options) -> int
     give 0
 end
 
+-- ------------------------------------------------------------------ format and lint
+-- The files given, and every `.soar` file in the folders given (default: this folder),
+-- skipping hidden folders, `build` and `node_modules`. A folder's files come before its
+-- subfolders, each in name order.
+task soar_files(paths: [str]) -> [str]
+    out: [str] = []
+    each p in (when paths.len > 0 => paths otherwise ["."])
+        when is_dir(p)
+            walk_soar(p, out)
+        otherwise
+            out.push(p)
+        end
+    end
+    give out
+end
+
+task walk_soar(d: str, out: [str])
+    subs: [str] = []
+    each n in sorted(list_dir(d))
+        full = path_join(d, n)
+        when is_dir(full)
+            when not n.startsWith(".") and n != "build" and n != "node_modules" => subs.push(full)
+        otherwise when n.endsWith(".soar")
+            out.push(full)
+        end
+    end
+    each s in subs
+        walk_soar(s, out)
+    end
+end
+
+-- the paths after the command, and whether `--check` was given
+task format_args(argv: [str], cmd: str, allow_check: bool) -> ([str], bool)
+    paths: [str] = []
+    check = false
+    loop i from 2 until argv.len
+        a = argv[i]
+        when allow_check and a == "--check"
+            check = true
+        otherwise when a.startsWith("-") and a != "-"
+            fail "soarer $cmd: unknown option `$a`"
+        otherwise
+            paths.push(a)
+        end
+    end
+    give (paths, check)
+end
+
+task cmd_format(argv: [str]) -> int
+    paths, check = format_args(argv, "format", true)
+    bad = 0
+    changed = 0
+    each f in soar_files(paths)
+        src = normalize_newlines(read_file(f))
+        new = format_source(src)
+        when new is empty
+            process.eprint("skipped $f: it has syntax errors (run `soarer check $f`)\n")
+            bad += 1
+            skip
+        end
+        when new != src
+            changed += 1
+            when check
+                show "would reformat $f"
+            otherwise
+                write_file(f, new)
+                show "formatted $f"
+            end
+        end
+    end
+    when check and changed > 0 => give 1
+    give when bad > 0 => 1 otherwise 0
+end
+
+-- the number of characters (UTF-8 code points) in S
+task char_count(s: str) -> int
+    k = 0
+    loop i from 0 until s.len
+        when (s[i] & 192) != 128 => k += 1
+    end
+    give k
+end
+
+task cmd_lint(argv: [str]) -> int
+    given, _ = format_args(argv, "lint", false)
+    home = find_home()
+    o = Options()
+    paths = when given.len > 0 => soar_files(given) otherwise [entry(o)]
+    issues = 0
+    each f in paths
+        -- diagnostics go to standard output, as the issues found here do
+        DIAGS.capture = true
+        DIAGS.text = []
+        comp = new_compilation(home, f)
+        attempt
+            check_into(comp, f, o)
+        recover err
+            comp.flush()
+        end
+        DIAGS.capture = false
+        each t in DIAGS.text
+            show t[0..<t.len - 1]       -- each ends with "\n", which show adds back
+        end
+        issues += comp.prog.rep.diags.len
+        src = normalize_newlines(read_file(f))
+        lines = src.split("\n")
+        loop i from 0 until lines.len
+            n = char_count(lines[i])
+            when n > 110
+                show "$f:${i + 1}: style: line is $n characters long (limit 110)"
+                issues += 1
+            end
+        end
+        new = format_source(src)
+        when new is not empty and new != src
+            show "$f: style: not formatted (run `soarer format $f`)"
+            issues += 1
+        end
+    end
+    process.eprint("$issues issue(s)\n")
+    give when issues > 0 => 1 otherwise 0
+end
+
 task main_cli(argv: [str]) -> int
     when argv.len >= 2 and ["new", "add", "remove", "update", "publish"].contains(argv[1])
         give cmd_project(argv)
     end
+    when argv.len >= 2 and argv[1] == "format" => give cmd_format(argv)
+    when argv.len >= 2 and argv[1] == "lint" => give cmd_lint(argv)
     when argv.len >= 2 and (argv[1] == "test" or argv[1] == "__test-one")
         home = find_home()
         when argv[1] == "test" => give cmd_test(home, argv)
@@ -1009,7 +1142,7 @@ end
 
 task unknown_command(cmd: str) -> int
     fail "soarer: `$cmd` is not a command of the self-hosted compiler yet " +
-         "(it has build, run, check, test, new, add, remove, update and publish)" +
+         "(it has build, run, check, test, format, lint, new, add, remove, update and publish)" +
          "\n  help: the Python toolchain (bin/soarer) has every command"
 end
 

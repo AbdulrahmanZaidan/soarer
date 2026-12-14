@@ -360,6 +360,15 @@ object Parser
     in_foreign: bool = false
     foreign_lib: str = ""
     stmt_stack: [Span] = []     -- statements being parsed (for "block opened here" notes)
+    -- for the formatter (fmt.soar), only when `fmt` is set: the block depth of each line's
+    -- first token, and the lines where a statement starts or an expression continues
+    fmt: bool = false
+    line_starts: [int] = []     -- offset of each line's first byte
+    bd: int = -1
+    last_line: int = -1
+    line_depth: [int] = []      -- by line number (from 1); -1 for none
+    stmt_lines: [bool] = []
+    cont_lines: [bool] = []
 
     -- ---------------------------------------------------------- tokens
     task visible(k: int) -> bool => toks[k].kind != "newline" or toks[k].depth == nl_depth
@@ -427,8 +436,55 @@ object Parser
 
     task advance() -> Token
         t = tok()
+        when fmt => note_line(t)
         when pos < toks.len - 1 => pos += 1
         give t
+    end
+
+    -- for the formatter: the block depth of the line T starts (if T is its first token)
+    task note_line(t: Token)
+        when t.kind == "newline" or t.kind == "eof" => give
+        line = line_at(t.begin)
+        when line != last_line
+            when t.kind == "kw" and (t.text == "end" or t.text == "otherwise" or t.text == "recover")
+                bd -= 1
+            end
+            when line_depth[line] < 0 => line_depth[line] = max(bd, 0)
+        end
+        last_line = line
+    end
+
+    -- the formatter's tables (see `fmt`) are filled from here on
+    task track_lines()
+        fmt = true
+        line_starts = [0]
+        loop i from 0 until source.len
+            when source[i] == 10 => line_starts.push(i + 1)
+        end
+        n = line_starts.len + 2
+        line_depth = []
+        stmt_lines = []
+        cont_lines = []
+        loop i from 0 until n
+            line_depth.push(-1)
+            stmt_lines.push(false)
+            cont_lines.push(false)
+        end
+    end
+
+    -- the line (from 1) of a byte offset
+    task line_at(off: int) -> int
+        lo = 0
+        hi = line_starts.len - 1
+        loop while lo < hi
+            mid = (lo + hi + 1) / 2
+            when line_starts[mid] <= off
+                lo = mid
+            otherwise
+                hi = mid - 1
+            end
+        end
+        give lo + 1
     end
 
     task accept(s: str) -> bool
@@ -504,6 +560,7 @@ object Parser
     task parse_module() -> [Node] => parse_block(["end"], true)
 
     task parse_block(terms: [str], top: bool = false) -> [Node]
+        bd += 1
         stmts: [Node] = []
         skip_newlines()
         loop
@@ -574,6 +631,7 @@ object Parser
     end
 
     task parse_stmt() -> Node
+        when fmt => stmt_lines[line_at(tok().begin)] = true
         stmt_stack.push(here())
         defer stmt_stack.pop()
         give parse_stmt_inner()
@@ -1059,6 +1117,7 @@ object Parser
     -- the fields and tasks of an object, shape or trait, up to its `end`
     task parse_type_body(decl: Node) -> Node
         skip_newlines()
+        bd += 1
         loop while not at("end")
             when kind() == "eof" => error("unexpected end of file inside `${decl.text2}`; expected `end`")
             attempt
@@ -1129,6 +1188,7 @@ object Parser
         skip_newlines()
         variants: [Node] = []
         methods: [Node] = []
+        bd += 1
         loop while not at("end")
             when kind() == "eof" => error("unexpected end of file; expected `end`")
             when at("task") or tis(tok(), "@")
@@ -1270,6 +1330,7 @@ object Parser
         subject = parse_expr()
         skip_newlines()
         arms: [Node] = []
+        bd += 1
         loop while not at("end")
             when kind() == "eof" => error("unexpected end of file inside `match`; expected `end`")
             attempt
@@ -1373,6 +1434,7 @@ object Parser
         foreign_lib = lib
         defer in_foreign = false
         funcs: [Node] = []
+        bd += 1
         loop while not at("end")
             when kind() == "eof" => error("unexpected end of file inside `foreign`; expected `end`")
             attempt
@@ -1914,8 +1976,12 @@ object Parser
             body = parse_expr()
             give node("Lambda", st.to(body.span), [lst(params), body, ret])
         end
+        saved_bd = bd
         body = parse_block(["end"])
         fin = expect("end")
+        -- advance() lowers the block depth only for an `end` that starts a line; an empty
+        -- lambda written on one line (`task() end`) would otherwise leave it one too deep
+        bd = saved_bd
         give with_flag(node("Lambda", st.to(tok_span(fin)), [lst(params), lst(body), ret]), true)
     end
 
@@ -1924,6 +1990,7 @@ object Parser
         subject = parse_expr()
         skip_newlines()
         arms: [Node] = []
+        bd += 1
         loop while not at("end")
             when kind() == "eof" => error("unexpected end of file inside `match`")
             arms.push(parse_arm(true))
@@ -1941,8 +2008,15 @@ object Parser
         expect("=>", "a `when` expression is written `when cond => a otherwise b`")
         a = parse_expr()
         -- a long `when` expression may continue on the next line with `otherwise`
-        when kind() == "newline" and tis(peek(), "otherwise") => advance()
+        when kind() == "newline" and tis(peek(), "otherwise")
+            advance()
+            when fmt => cont_lines[line_at(tok().begin)] = true
+        end
+        -- advance() lowers the block depth for an `otherwise` that starts a line, as for a
+        -- `when` statement's branch; an expression's `otherwise` opens no block, so undo it
+        saved_bd = bd
         expect("otherwise")
+        bd = saved_bd
         b = parse_expr()
         give node("WhenExpr", st.to(b.span), [cond, a, b])
     end

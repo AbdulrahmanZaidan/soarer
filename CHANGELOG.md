@@ -15,6 +15,9 @@
   a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
   debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
   which also lists measured experiments that did not help.
+- `soarer format` and `soarer lint` are part of the self-hosted compiler (no Python needed),
+  with the same results as the Python versions: formatting every source folder takes
+  0.14 s instead of 2.6 s, linting the compiler 1.3 s instead of 22 s.
 - Sorting numbers uses branchless Lomuto partitioning, a ninther pivot and a check for
   lists already in order or reversed: 2M random ints 38 -> 29.5 ms, sorted 10 -> 0.5 ms,
   nearly sorted 73 -> 24 ms.

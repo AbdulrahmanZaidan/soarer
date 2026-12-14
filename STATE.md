@@ -60,7 +60,7 @@ Linux CI jobs (written, not yet run on GitHub).
    Self-hosting is done: `bootstrap/build.sh` builds `build/soarer` from the seed with clang
    (stages 1 and 2 identical), and `bin/soarer` uses it for build, run, check, test and the
    project commands. After changing `selfhost/`, run `tools/update_seed.sh` so the seed stays
-   current. Still Python-only: format, lint, lsp, docs, repl, bench, profile.
+   current. Still Python-only: lsp, docs, repl, bench, profile, debug.
 3. Try the VS Code extension inside VS Code itself (tested only against a stand-in API).
 4. Wider SIMD: 256-bit types where AVX2 is available, lane masks/select, conversions
    between vector types (`f32x4` to `i32x4`).
@@ -68,7 +68,7 @@ Linux CI jobs (written, not yet run on GitHub).
 6. Freestanding: run the thumbv7em object on a real board or QEMU; fixed-capacity
    collections that work without a heap.
 7. Windows support.
-8. Port the remaining commands (format, lint, lsp, docs) to Soarer; then the performance
+8. Port the remaining commands (lsp, docs, repl) to Soarer; then the performance
    campaign (compile time is now mostly clang on about 11.7 MB of IR).
 
 ## Linux test VM

@@ -1,5 +1,5 @@
 -- math: scalar functions and game-math types (vectors, matrices, quaternions,
--- colors, rectangles, bounding boxes and rays).
+-- transforms, colors, rectangles, bounding boxes, rays, planes and view frustums).
 -- `use math` gives both `math.sqrt(x)` and plain `sqrt(x)`.
 
 fixed PI = 3.141592653589793
@@ -176,6 +176,35 @@ task quat_slerp(a: Quat, b0: Quat, t: float) -> Quat
     give Quat(a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb)
 end
 
+-- A rotation from Euler angles in radians: roll about Z first, then pitch about X, then
+-- yaw about Y (the usual order for a camera or a character).
+task quat_euler(pitch: float, yaw: float, roll: float) -> Quat
+    qy = quat_axis_angle(Vec3(0.0, 1.0, 0.0), yaw)
+    qx = quat_axis_angle(Vec3(1.0, 0.0, 0.0), pitch)
+    qz = quat_axis_angle(Vec3(0.0, 0.0, 1.0), roll)
+    give qy * qx * qz
+end
+
+-- The shortest rotation that turns direction `a` into direction `b`.
+task quat_between(a: Vec3, b: Vec3) -> Quat
+    u = a.normalized()
+    v = b.normalized()
+    d = u.dot(v)
+    when d >= 0.999999
+        give Quat()
+    end
+    when d <= -0.999999
+        -- opposite directions: half a turn about any axis perpendicular to `a`
+        axis = Vec3(1.0, 0.0, 0.0).cross(u)
+        when axis.length_sq() < 0.000001
+            axis = Vec3(0.0, 1.0, 0.0).cross(u)
+        end
+        give quat_axis_angle(axis, PI)
+    end
+    c = u.cross(v)
+    give Quat(c.x, c.y, c.z, 1.0 + d).normalized()
+end
+
 -- ---------------------------------------------------------------- Mat4 (column-major, like OpenGL)
 shape Mat4
     m: [16]float
@@ -214,6 +243,65 @@ shape Mat4
                 r.m[c * 4 + row] = m[row * 4 + c]
             end
         end
+        give r
+    end
+    -- A direction (w = 0): the translation is ignored.
+    task direction(d: Vec3) -> Vec3
+        give Vec3(m[0] * d.x + m[4] * d.y + m[8] * d.z,
+                  m[1] * d.x + m[5] * d.y + m[9] * d.z,
+                  m[2] * d.x + m[6] * d.y + m[10] * d.z)
+    end
+    task determinant() -> float
+        a = m[0] * m[5] - m[1] * m[4]
+        b = m[0] * m[6] - m[2] * m[4]
+        c = m[0] * m[7] - m[3] * m[4]
+        d = m[1] * m[6] - m[2] * m[5]
+        e = m[1] * m[7] - m[3] * m[5]
+        f = m[2] * m[7] - m[3] * m[6]
+        g = m[8] * m[13] - m[9] * m[12]
+        h = m[8] * m[14] - m[10] * m[12]
+        i = m[8] * m[15] - m[11] * m[12]
+        j = m[9] * m[14] - m[10] * m[13]
+        k = m[9] * m[15] - m[11] * m[13]
+        l = m[10] * m[15] - m[11] * m[14]
+        give a * l - b * k + c * j + d * i - e * h + f * g
+    end
+    -- The inverse matrix, or empty when the matrix cannot be inverted (determinant 0).
+    task inverse() -> Mat4?
+        a = m[0] * m[5] - m[1] * m[4]
+        b = m[0] * m[6] - m[2] * m[4]
+        c = m[0] * m[7] - m[3] * m[4]
+        d = m[1] * m[6] - m[2] * m[5]
+        e = m[1] * m[7] - m[3] * m[5]
+        f = m[2] * m[7] - m[3] * m[6]
+        g = m[8] * m[13] - m[9] * m[12]
+        h = m[8] * m[14] - m[10] * m[12]
+        i = m[8] * m[15] - m[11] * m[12]
+        j = m[9] * m[14] - m[10] * m[13]
+        k = m[9] * m[15] - m[11] * m[13]
+        l = m[10] * m[15] - m[11] * m[14]
+        det = a * l - b * k + c * j + d * i - e * h + f * g
+        when det == 0.0 or is_nan(det)
+            give empty
+        end
+        s = 1.0 / det
+        r = me
+        r.m[0] = (m[5] * l - m[6] * k + m[7] * j) * s
+        r.m[1] = (-m[1] * l + m[2] * k - m[3] * j) * s
+        r.m[2] = (m[13] * f - m[14] * e + m[15] * d) * s
+        r.m[3] = (-m[9] * f + m[10] * e - m[11] * d) * s
+        r.m[4] = (-m[4] * l + m[6] * i - m[7] * h) * s
+        r.m[5] = (m[0] * l - m[2] * i + m[3] * h) * s
+        r.m[6] = (-m[12] * f + m[14] * c - m[15] * b) * s
+        r.m[7] = (m[8] * f - m[10] * c + m[11] * b) * s
+        r.m[8] = (m[4] * k - m[5] * i + m[7] * g) * s
+        r.m[9] = (-m[0] * k + m[1] * i - m[3] * g) * s
+        r.m[10] = (m[12] * e - m[13] * c + m[15] * a) * s
+        r.m[11] = (-m[8] * e + m[9] * c - m[11] * a) * s
+        r.m[12] = (-m[4] * j + m[5] * h - m[6] * g) * s
+        r.m[13] = (m[0] * j - m[1] * h + m[2] * g) * s
+        r.m[14] = (-m[12] * d + m[13] * b - m[14] * a) * s
+        r.m[15] = (m[8] * d - m[9] * b + m[10] * a) * s
         give r
     end
 end
@@ -331,6 +419,36 @@ task mat4_look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4
     give r
 end
 
+-- ---------------------------------------------------------------- Transform
+-- Position, rotation and scale of an object. Applied to a point: scale, then rotate,
+-- then move, the same as `matrix()`.
+shape Transform
+    pos: Vec3 = Vec3(0.0, 0.0, 0.0)
+    rot: Quat = Quat()
+    scale: Vec3 = Vec3(1.0, 1.0, 1.0)
+
+    task matrix() -> Mat4 => mat4_translate(pos) * mat4_from_quat(rot) * mat4_scale(scale)
+    task point(p: Vec3) -> Vec3 => pos + rot.rotate(p.mul(scale))
+    task direction(d: Vec3) -> Vec3 => rot.rotate(d)
+    task forward() -> Vec3 => rot.rotate(Vec3(0.0, 0.0, -1.0))
+    task right() -> Vec3 => rot.rotate(Vec3(1.0, 0.0, 0.0))
+    task up() -> Vec3 => rot.rotate(Vec3(0.0, 1.0, 0.0))
+    -- A child's transform in this one's space, as one transform: for a scene hierarchy.
+    -- Exact when this transform's scale is uniform (the same on every axis).
+    task combine(child: Transform) -> Transform
+        give Transform(point(child.pos), (rot * child.rot).normalized(), scale.mul(child.scale))
+    end
+    -- The transform that undoes this one (uniform or no scale).
+    task inverse() -> Transform
+        inv_rot = rot.conjugate()
+        inv_scale = Vec3(1.0 / scale.x, 1.0 / scale.y, 1.0 / scale.z)
+        give Transform(inv_rot.rotate(pos.neg()).mul(inv_scale), inv_rot, inv_scale)
+    end
+    task lerp(o: Transform, t: float) -> Transform
+        give Transform(pos.lerp(o.pos, t), quat_slerp(rot, o.rot, t), scale.lerp(o.scale, t))
+    end
+end
+
 -- ---------------------------------------------------------------- Color, Rect, AABB, Ray
 shape Color
     r: u8 = 255
@@ -368,6 +486,37 @@ shape AABB
         give lo.x <= o.hi.x and hi.x >= o.lo.x and lo.y <= o.hi.y and hi.y >= o.lo.y and lo.z <= o.hi.z and hi.z >= o.lo.z
     end
     task center() -> Vec3 => (lo + hi) * 0.5
+    task size() -> Vec3 => hi - lo
+    task union(o: AABB) -> AABB
+        give AABB(Vec3(min(lo.x, o.lo.x), min(lo.y, o.lo.y), min(lo.z, o.lo.z)),
+                  Vec3(max(hi.x, o.hi.x), max(hi.y, o.hi.y), max(hi.z, o.hi.z)))
+    end
+    task expand(p: Vec3) -> AABB
+        give AABB(Vec3(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z)),
+                  Vec3(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z)))
+    end
+    -- The box around this box after a transform (rotation makes it larger, never smaller).
+    task transformed(t: Mat4) -> AABB
+        c = t.point(center())
+        e = size() * 0.5
+        ex = abs(t.m[0]) * e.x + abs(t.m[4]) * e.y + abs(t.m[8]) * e.z
+        ey = abs(t.m[1]) * e.x + abs(t.m[5]) * e.y + abs(t.m[9]) * e.z
+        ez = abs(t.m[2]) * e.x + abs(t.m[6]) * e.y + abs(t.m[10]) * e.z
+        r = Vec3(ex, ey, ez)
+        give AABB(c - r, c + r)
+    end
+end
+
+-- The smallest box around the points; a box at the origin when there are none.
+task aabb_of(points: [Vec3]) -> AABB
+    when points.len == 0
+        give AABB(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+    end
+    b = AABB(points[0], points[0])
+    each p in points
+        b = b.expand(p)
+    end
+    give b
 end
 
 shape Ray
@@ -429,6 +578,114 @@ task ray_aabb(ray: Ray, box: AABB) -> float?
         give empty
     end
     give when tmin >= 0.0 => tmin otherwise tmax
+end
+
+-- Möller-Trumbore: distance along the ray to the triangle (either side), or empty.
+task ray_triangle(ray: Ray, a: Vec3, b: Vec3, c: Vec3) -> float?
+    e1 = b - a
+    e2 = c - a
+    p = ray.dir.cross(e2)
+    det = e1.dot(p)
+    when abs(det) < 0.000000001
+        give empty
+    end
+    inv = 1.0 / det
+    s = ray.origin - a
+    u = s.dot(p) * inv
+    when u < 0.0 or u > 1.0
+        give empty
+    end
+    q = s.cross(e1)
+    v = ray.dir.dot(q) * inv
+    when v < 0.0 or u + v > 1.0
+        give empty
+    end
+    t = e2.dot(q) * inv
+    when t < 0.0
+        give empty
+    end
+    give t
+end
+
+-- The ray through a pixel, for picking with the mouse: `inv_view_proj` is the inverse of
+-- projection * view; (x, y) are pixels from the top-left of a w x h window.
+task screen_ray(x: float, y: float, w: float, h: float, inv_view_proj: Mat4) -> Ray
+    nx = 2.0 * x / w - 1.0
+    ny = 1.0 - 2.0 * y / h
+    near = inv_view_proj.point(Vec3(nx, ny, -1.0))
+    far = inv_view_proj.point(Vec3(nx, ny, 1.0))
+    give Ray(near, (far - near).normalized())
+end
+
+-- ---------------------------------------------------------------- Plane, Frustum
+-- Points p with n.dot(p) + d == 0; `distance` is positive on the side `n` points to.
+shape Plane
+    n: Vec3
+    d: float
+
+    task distance(p: Vec3) -> float => n.dot(p) + d
+end
+
+task plane_at(normal: Vec3, point: Vec3) -> Plane
+    n = normal.normalized()
+    give Plane(n, -n.dot(point))
+end
+
+task ray_plane(ray: Ray, plane: Plane) -> float?
+    denom = plane.n.dot(ray.dir)
+    when abs(denom) < 0.000000001
+        give empty
+    end
+    t = -plane.distance(ray.origin) / denom
+    when t < 0.0
+        give empty
+    end
+    give t
+end
+
+-- The six planes of a camera's view volume, normals pointing inside, for culling
+-- what the camera cannot see.
+shape Frustum
+    planes: [6]Plane
+
+    task sphere_visible(center: Vec3, radius: float) -> bool
+        loop i from 0 until 6
+            when planes[i].distance(center) < -radius
+                give false
+            end
+        end
+        give true
+    end
+    -- false only when the box is entirely outside one plane (a box near a corner may
+    -- still answer true: fine for culling)
+    task aabb_visible(box: AABB) -> bool
+        loop i from 0 until 6
+            n = planes[i].n
+            far = Vec3(when n.x >= 0.0 => box.hi.x otherwise box.lo.x,
+                       when n.y >= 0.0 => box.hi.y otherwise box.lo.y,
+                       when n.z >= 0.0 => box.hi.z otherwise box.lo.z)
+            when planes[i].distance(far) < 0.0
+                give false
+            end
+        end
+        give true
+    end
+end
+
+-- From projection * view (Gribb and Hartmann). Order: left, right, bottom, top, near, far.
+task frustum_from(view_proj: Mat4) -> Frustum
+    m = view_proj.m
+    ps: [Plane] = []
+    loop i from 0 until 3
+        loop k from 0 until 2
+            sg = when k == 0 => 1.0 otherwise -1.0
+            n = Vec3(m[3] + sg * m[i], m[7] + sg * m[4 + i], m[11] + sg * m[8 + i])
+            d = m[15] + sg * m[12 + i]
+            l = n.length()
+            ps.push(Plane(n / l, d / l))
+        end
+    end
+    give Frustum([ps[0], ps[1], ps[2], ps[3], ps[4], ps[5]])
 end
 
 -- Circle-vs-circle and circle-vs-rect tests used by 2D games.

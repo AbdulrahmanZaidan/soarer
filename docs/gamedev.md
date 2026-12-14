@@ -1,8 +1,9 @@
 # Game development with Soarer
 
 Soarer ships with the foundations for games: a window with input and 2D drawing, vector and
-matrix math, an entity-component store, custom allocators, parallel loops, and direct
-OpenGL access. Everything below compiles and runs today; the demos are in
+matrix math with transforms, frustum culling and picking, triangle meshes with OBJ loading,
+a broad-phase collision grid, an entity-component store, custom allocators, parallel loops,
+and direct OpenGL access. Everything below compiles and runs today; the demos are in
 [examples/games](../examples/games).
 
 Windowed programs need SDL2 (`brew install sdl2`).
@@ -65,6 +66,58 @@ show mvp.point(Vec3(0.0, 0.0, 0.0))
 hit = ray_sphere(Ray(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0)), Vec3(0.0, 0.0, -5.0), 1.0)
 show hit ?? -1.0
 ```
+
+### Transforms, culling and picking
+
+`Transform` holds a position, a rotation (`Quat`) and a scale; `matrix()` gives the model
+matrix, `point` and `direction` apply it, `combine(child)` composes a scene hierarchy and
+`inverse()` undoes it. `quat_euler(pitch, yaw, roll)` and `quat_between(a, b)` build
+rotations. `Mat4.inverse()` gives `Mat4?` (empty for a singular matrix).
+
+```soarer
+use math
+
+proj = mat4_perspective(radians(60.0), 16.0 / 9.0, 0.1, 100.0)
+view = mat4_look_at(Vec3(0.0, 2.0, 8.0), Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0))
+vp = proj * view
+frustum = frustum_from(vp)                     -- six planes facing inwards
+show frustum.aabb_visible(AABB(Vec3(-1.0, -1.0, -1.0), Vec3(1.0, 1.0, 1.0)))   -- true
+inv = vp.inverse() ?? mat4_identity()
+ray = screen_ray(640.0, 360.0, 1280.0, 720.0, inv)   -- the ray under the mouse
+show ray_aabb(ray, AABB(Vec3(-1.0, -1.0, -1.0), Vec3(1.0, 1.0, 1.0))) ?? -1.0
+```
+
+Also: `Frustum.sphere_visible`, `Plane`, `plane_at`, `ray_plane`, `ray_triangle`,
+`AABB.union`, `expand`, `size`, `transformed(Mat4)` and `aabb_of(points)`.
+
+## Meshes
+
+`use mesh` gives `Mesh`: `vertices` (`MeshVertex` with position, normal and UV) and
+`indices` (three per triangle, counter-clockwise from outside).
+
+| Task | Purpose |
+|---|---|
+| `mesh_cube(size)`, `mesh_plane(w, d, segments)`, `mesh_sphere(radius, rings, segments)` | built-in shapes with normals and UVs |
+| `parse_obj(text)`, `load_obj(path)` | Wavefront OBJ: `v`, `vt`, `vn`, `f` (polygons are split, negative indices work); errors name the line |
+| `add_vertex`, `add_triangle`, `append(other)` | build meshes |
+| `compute_normals()` | smooth, area-weighted normals |
+| `transformed(Mat4)` | a moved copy; normals use the inverse transpose |
+| `bounds()`, `raycast(ray)` | bounding box; nearest triangle hit as `(distance, triangle)` |
+
+```soarer
+use mesh
+
+ship = parse_obj("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+show ship.triangle_count(), ship.vertices[0].normal      -- 1 (0.0, 0.0, 1.0)
+```
+
+## Broad-phase collision
+
+`use spatial` gives `SpatialGrid(cell)`, a uniform grid over 3D boxes. `insert(id, box)`
+(again to move), `remove(id)`, `clear()`, `query(box)` for the ids in a region, and
+`pairs()` for every pair of ids whose boxes overlap, each once. Use a cell about the size of
+a typical object; then the exact test runs only on the pairs the grid returns.
+`tests/run/spatial_grid.soar` checks it against a brute-force search.
 
 ## Entities and components
 
@@ -157,6 +210,7 @@ Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way w
 | `ecs_swarm.soar` | 20k entities in an ECS with parallel physics; prints timing |
 | `allocators.soar` | arena vs pool vs reference-counted allocation |
 | `gpu_interop.soar` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
+| `scene_picking.soar` | 400 moving bodies from `mesh` shapes: transforms, a `SpatialGrid` finding the ones that touch, frustum culling, and mouse picking against bounding boxes then triangles |
 | `gpu_particles.soar` | 100k particles simulated with `f32x4` SIMD vectors, drawn by OpenGL straight from the simulation's list; checked against a scalar version |
 
 ```bash

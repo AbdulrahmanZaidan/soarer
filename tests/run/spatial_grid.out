@@ -1,0 +1,5 @@
+objects: 300 pairs: 70 grid agrees: true
+objects: 250 pairs: 45 grid agrees: true
+queries agree: true
+[(1, 2)] [3] 3
+error: the cell size must be positive, got 0.0

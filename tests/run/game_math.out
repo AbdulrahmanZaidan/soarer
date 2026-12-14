@@ -1,0 +1,17 @@
+inverse: true
+singular: true 24.0
+transform: true true true
+axes: true true
+between: true
+between: true
+between: true
+between: true
+spheres: true false false false true
+boxes: true false true
+frustum agrees with clip space: true
+centre ray: true true
+pixel ray: true
+plane: 5.0 true
+triangle: 4.0 true true
+(-3.0, 0.0, -2.0) (1.0, 5.0, 4.0) (4.0, 5.0, 6.0)
+rotated box: true true

@@ -1,0 +1,101 @@
+-- Built-in meshes, normals, transforms, picking and OBJ loading (std mesh).
+use math
+use mesh
+
+-- every triangle of a closed shape faces outwards, and its normals agree
+task check(name: str, m: Mesh)
+    outward = true
+    normals = true
+    loop t from 0 until m.triangle_count()
+        a = m.vertices[m.indices[t * 3]]
+        b = m.vertices[m.indices[t * 3 + 1]]
+        c = m.vertices[m.indices[t * 3 + 2]]
+        n = (b.pos - a.pos).cross(c.pos - a.pos)
+        centre = (a.pos + b.pos + c.pos) / 3.0
+        when n.dot(centre) <= 0.0
+            outward = false
+        end
+        when n.dot(a.normal) <= 0.0 or abs(a.normal.length() - 1.0) > 0.000001
+            normals = false
+        end
+    end
+    b = m.bounds()
+    show name, m.vertex_count(), m.triangle_count(), "outward:", outward, "normals:", normals, b.lo, b.hi
+end
+
+check("cube", mesh_cube(2.0))
+check("sphere", mesh_sphere(1.5, 6, 8))
+s = mesh_sphere(1.0, 6, 8)
+s.compute_normals()
+check("smoothed sphere", s)
+p = mesh_plane(4.0, 2.0, 2)
+show "plane", p.vertex_count(), p.triangle_count(), p.bounds().lo, p.bounds().hi, p.vertices[4].uv
+
+-- picking the nearest face
+cube = mesh_cube(2.0)
+hit = cube.raycast(Ray(Vec3(0.0, 0.0, 5.0), Vec3(0.0, 0.0, -1.0)))
+when hit != empty
+    show "hit at", hit.0, "triangle", hit.1, "normal", cube.vertices[cube.indices[hit.1 * 3]].normal
+end
+show "miss:", cube.raycast(Ray(Vec3(5.0, 5.0, 5.0), Vec3(0.0, 0.0, -1.0))) == empty
+
+-- a stretched copy: positions move, normals stay unit length and perpendicular to faces
+stretch = mat4_translate(Vec3(0.0, 3.0, 0.0)) * mat4_rotate_z(PI / 4.0) * mat4_scale(Vec3(1.0, 4.0, 1.0))
+tall = cube.transformed(stretch)
+good = true
+loop t from 0 until tall.triangle_count()
+    a = tall.vertices[tall.indices[t * 3]]
+    b = tall.vertices[tall.indices[t * 3 + 1]]
+    c = tall.vertices[tall.indices[t * 3 + 2]]
+    n = (b.pos - a.pos).cross(c.pos - a.pos).normalized()
+    when (n - a.normal).length() > 0.000001
+        good = false
+    end
+end
+show "transformed normals:", good, tall.vertex_count(), cube.vertices[0].pos
+
+both = mesh_cube(1.0)
+both.append(mesh_plane(1.0, 1.0))
+show "appended:", both.vertex_count(), both.triangle_count(), both.indices[both.indices.len - 1]
+
+-- OBJ: positions, texture coordinates, normals, quads, negative indices, comments
+obj = """
+# a unit square with two textured triangles
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+vn 0 0 1
+o square
+usemtl red
+f 1/1/1 2/2/1 3/3/1 4/4/1
+f -4/-4/-1   -2/-2/-1	-1/-1/-1
+"""
+sq = parse_obj(obj)
+show "obj:", sq.vertex_count(), sq.triangle_count(), sq.indices, sq.vertices[2].uv, sq.vertices[2].normal
+
+-- faces without normals get smooth normals
+tet = parse_obj("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n")
+show "tetrahedron:", tet.vertex_count(), tet.triangle_count(), tet.vertices[3].normal
+
+-- errors name the line
+bad = ["v 0 0\n", "v 0 0 0\nf 1 2 3\n", "v 0 0 0\nv a 0 0\n",
+       "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1/9 2 3\n", "f 1 2\n"]
+each text in bad
+    attempt
+        parse_obj(text)
+        show "no error"
+    recover err
+        show "error:", err
+    end
+end
+attempt
+    m = Mesh()
+    m.add_triangle(0, 1, 2)
+recover err
+    show "error:", err
+end

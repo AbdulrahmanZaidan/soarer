@@ -1,0 +1,116 @@
+-- The broad-phase grid (std spatial) finds exactly the overlapping pairs a brute-force
+-- check finds, also after objects move or leave.
+use math
+use spatial
+
+seed = 99
+task rnd() -> float
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    give (seed / 65536) as float / 32768.0
+end
+
+task random_box() -> AABB
+    lo = Vec3(rnd() * 60.0 - 30.0, rnd() * 60.0 - 30.0, rnd() * 20.0 - 10.0)
+    give AABB(lo, lo + Vec3(0.5 + rnd() * 4.0, 0.5 + rnd() * 4.0, 0.5 + rnd() * 4.0))
+end
+
+task brute(ids: [int], boxes: {int: AABB}) -> {str: bool}
+    out: {str: bool} = {}
+    each a in ids
+        each b in ids
+            when a < b and boxes[a].overlaps(boxes[b])
+                out["$a-$b"] = true
+            end
+        end
+    end
+    give out
+end
+
+task from_grid(g: SpatialGrid) -> {str: bool}
+    out: {str: bool} = {}
+    each p in g.pairs()
+        a = min(p.0, p.1)
+        b = max(p.0, p.1)
+        when out.has("$a-$b")
+            show "pair found twice: $a-$b"
+        end
+        out["$a-$b"] = true
+    end
+    give out
+end
+
+task same(x: {str: bool}, y: {str: bool}) -> bool
+    when x.len != y.len
+        give false
+    end
+    each k in x.keys()
+        when not y.has(k)
+            give false
+        end
+    end
+    give true
+end
+
+g = SpatialGrid(3.0)
+boxes: {int: AABB} = {}
+ids: [int] = []
+loop i from 0 until 300
+    id = 1000 + i * 7
+    b = random_box()
+    boxes[id] = b
+    ids.push(id)
+    g.insert(id, b)
+end
+expected = brute(ids, boxes)
+show "objects:", g.count(), "pairs:", expected.len, "grid agrees:", same(from_grid(g), expected)
+
+-- move a third of them, remove a sixth
+loop i from 0 until 100
+    id = ids[i * 3]
+    b = random_box()
+    boxes[id] = b
+    g.insert(id, b)
+end
+kept: [int] = []
+each i, id in ids
+    when i % 6 == 1
+        g.remove(id)
+        boxes.remove(id)
+    otherwise
+        kept.push(id)
+    end
+end
+g.remove(-5)                -- not in the grid: nothing happens
+expected = brute(kept, boxes)
+show "objects:", g.count(), "pairs:", expected.len, "grid agrees:", same(from_grid(g), expected)
+
+-- region queries agree with brute force
+ok = true
+loop q from 0 until 40
+    region = random_box()
+    found: {int: bool} = {}
+    each id in g.query(region)
+        when found.has(id)
+            ok = false
+        end
+        found[id] = true
+    end
+    each id in kept
+        when boxes[id].overlaps(region) != found.has(id)
+            ok = false
+        end
+    end
+end
+show "queries agree:", ok
+
+-- negative coordinates, boxes spanning many cells, and clear
+g.clear()
+g.insert(1, AABB(Vec3(-10.0, -10.0, -10.0), Vec3(10.0, 10.0, 10.0)))
+g.insert(2, AABB(Vec3(-0.1, -0.1, -0.1), Vec3(0.1, 0.1, 0.1)))
+g.insert(3, AABB(Vec3(-12.0, -12.0, -12.0), Vec3(-11.0, -11.0, -11.0)))
+show g.pairs(), g.query(AABB(Vec3(-11.5, -11.5, -11.5), Vec3(-11.4, -11.4, -11.4))), g.count()
+attempt
+    SpatialGrid(0.0)
+recover err
+    show "error:", err
+end

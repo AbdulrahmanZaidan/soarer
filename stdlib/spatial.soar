@@ -1,0 +1,158 @@
+-- spatial: a uniform grid for the broad phase of collision detection, which finds the
+-- few pairs of objects that might touch so the exact test runs only on those.
+--
+--   use spatial
+--   grid = SpatialGrid(4.0)            -- cell size: about the size of a typical object
+--   each i, b in boxes
+--       grid.insert(i, b)
+--   end
+--   each pair in grid.pairs()          -- (id, id) whose boxes overlap
+--       resolve(pair.0, pair.1)
+--   end
+--   near = grid.query(AABB(...))      -- ids whose boxes overlap a region
+--
+-- Rebuild the grid each frame (`clear` keeps its memory) or `remove` and `insert` the
+-- objects that moved.
+use math
+
+object SpatialGrid
+    cell: float
+    _ids: [int] = []        -- per slot: the caller's id, or -1 for a free slot
+    _boxes: [AABB] = []
+    _free: [int] = []
+    _slot_of: {int: int} = {}
+    _cells: {int: [int]} = {}   -- cell key -> slots
+    _stamp: [int] = []
+    _query: int = 0
+
+    task init(cell: float)
+        when cell <= 0.0
+            fail "the cell size must be positive, got $cell"
+        end
+        me.cell = cell
+    end
+
+    task count() -> int => _slot_of.len
+
+    task _coord(x: float) -> int => floor(x / cell) as int
+
+    task _key(ix: int, iy: int, iz: int) -> int
+        give ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) & 0x3fffffffffffffff
+    end
+
+    task _cells_of(b: AABB) -> [int]
+        keys: [int] = []
+        loop ix from _coord(b.lo.x) to _coord(b.hi.x)
+            loop iy from _coord(b.lo.y) to _coord(b.hi.y)
+                loop iz from _coord(b.lo.z) to _coord(b.hi.z)
+                    keys.push(_key(ix, iy, iz))
+                end
+            end
+        end
+        give keys
+    end
+
+    -- Add an object; an id already in the grid is moved to the new box.
+    task insert(id: int, box: AABB)
+        when _slot_of.has(id)
+            remove(id)
+        end
+        slot = 0
+        when _free.len > 0
+            slot = _free.pop()
+            _ids[slot] = id
+            _boxes[slot] = box
+        otherwise
+            slot = _ids.len
+            _ids.push(id)
+            _boxes.push(box)
+            _stamp.push(0)
+        end
+        _slot_of[id] = slot
+        each k in _cells_of(box)
+            l = _cells.get(k)
+            when l == empty
+                _cells[k] = [slot]
+            otherwise
+                l.push(slot)
+            end
+        end
+    end
+
+    task remove(id: int)
+        s = _slot_of.get(id)
+        when s == empty
+            give
+        end
+        slot = s
+        each k in _cells_of(_boxes[slot])
+            l = _cells.get(k)
+            when l != empty
+                loop i from 0 until l.len
+                    when l[i] == slot
+                        l[i] = l[l.len - 1]
+                        l.pop()
+                        stop
+                    end
+                end
+                when l.len == 0
+                    _cells.remove(k)
+                end
+            end
+        end
+        _slot_of.remove(id)
+        _ids[slot] = -1
+        _free.push(slot)
+    end
+
+    task clear()
+        _ids.clear()
+        _boxes.clear()
+        _free.clear()
+        _slot_of.clear()
+        _cells.clear()
+        _stamp.clear()
+    end
+
+    -- The ids whose boxes overlap `box`, each once, in the order they were found.
+    task query(box: AABB) -> [int]
+        found: [int] = []
+        _query += 1
+        each k in _cells_of(box)
+            l = _cells.get(k)
+            when l != empty
+                each slot in l
+                    when _stamp[slot] != _query and _boxes[slot].overlaps(box)
+                        _stamp[slot] = _query
+                        found.push(_ids[slot])
+                    end
+                end
+            end
+        end
+        give found
+    end
+
+    -- Every pair of ids whose boxes overlap, each pair once, smaller slot first.
+    task pairs() -> [(int, int)]
+        out: [(int, int)] = []
+        loop a from 0 until _ids.len
+            when _ids[a] < 0
+                skip
+            end
+            _query += 1
+            box = _boxes[a]
+            each k in _cells_of(box)
+                l = _cells.get(k)
+                when l != empty
+                    each b in l
+                        when b > a and _stamp[b] != _query and _boxes[b].overlaps(box)
+                            _stamp[b] = _query
+                            out.push((_ids[a], _ids[b]))
+                        end
+                    end
+                end
+            end
+        end
+        give out
+    end
+end

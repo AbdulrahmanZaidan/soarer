@@ -1,0 +1,295 @@
+-- mesh: triangle meshes for 3D games: vertices with normals and texture coordinates,
+-- an index list, built-in shapes, smooth normals, bounds, ray picking, and loading of
+-- Wavefront OBJ files.
+--
+--   use mesh
+--   cube = mesh_cube(2.0)
+--   ship = load_obj("ship.obj")
+--   show ship.triangle_count(), ship.bounds().size()
+use math
+use fs
+
+shape MeshVertex
+    pos: Vec3
+    normal: Vec3 = Vec3(0.0, 0.0, 0.0)
+    uv: Vec2 = Vec2(0.0, 0.0)
+end
+
+object Mesh
+    vertices: [MeshVertex] = []
+    indices: [int] = []         -- three per triangle, counter-clockwise when seen from outside
+
+    task vertex_count() -> int => vertices.len
+    task triangle_count() -> int => indices.len / 3
+
+    task add_vertex(pos: Vec3, normal: Vec3, uv: Vec2) -> int
+        vertices.push(MeshVertex(pos, normal, uv))
+        give vertices.len - 1
+    end
+
+    task add_triangle(a: int, b: int, c: int)
+        when a < 0 or b < 0 or c < 0 or a >= vertices.len or b >= vertices.len or c >= vertices.len
+            fail "triangle ($a, $b, $c) refers to a vertex that does not exist (the mesh has ${vertices.len})"
+        end
+        indices.push(a)
+        indices.push(b)
+        indices.push(c)
+    end
+
+    task bounds() -> AABB
+        when vertices.len == 0
+            give AABB(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.0))
+        end
+        b = AABB(vertices[0].pos, vertices[0].pos)
+        each v in vertices
+            b = b.expand(v.pos)
+        end
+        give b
+    end
+
+    -- Smooth normals: each vertex gets the average of its triangles' normals, weighted by
+    -- their area. Vertices that are not shared between faces keep a face's normal.
+    task compute_normals()
+        sums: [Vec3] = []
+        loop i from 0 until vertices.len
+            sums.push(Vec3(0.0, 0.0, 0.0))
+        end
+        loop t from 0 until indices.len / 3
+            a = indices[t * 3]
+            b = indices[t * 3 + 1]
+            c = indices[t * 3 + 2]
+            n = (vertices[b].pos - vertices[a].pos).cross(vertices[c].pos - vertices[a].pos)
+            sums[a] = sums[a] + n
+            sums[b] = sums[b] + n
+            sums[c] = sums[c] + n
+        end
+        loop i from 0 until vertices.len
+            l = sums[i].length()
+            vertices[i].normal = when l > 0.0 => sums[i] / l otherwise Vec3(0.0, 1.0, 0.0)
+        end
+    end
+
+    -- A copy moved by `m`. Normals use the inverse transpose, so they stay correct under
+    -- non-uniform scale.
+    task transformed(m: Mat4) -> Mesh
+        nm = (m.inverse() ?? mat4_identity()).transposed()
+        r = Mesh()
+        each v in vertices
+            n = nm.direction(v.normal)
+            l = n.length()
+            r.vertices.push(MeshVertex(m.point(v.pos), when l > 0.0 => n / l otherwise n, v.uv))
+        end
+        r.indices = indices.copy()
+        give r
+    end
+
+    -- Add another mesh's triangles to this one.
+    task append(o: Mesh)
+        base = vertices.len
+        each v in o.vertices
+            vertices.push(v)
+        end
+        each i in o.indices
+            indices.push(base + i)
+        end
+    end
+
+    -- The nearest triangle the ray hits: (distance, triangle number), or empty.
+    task raycast(ray: Ray) -> (float, int)?
+        best = -1.0
+        hit = -1
+        loop t from 0 until indices.len / 3
+            d = ray_triangle(ray, vertices[indices[t * 3]].pos, vertices[indices[t * 3 + 1]].pos,
+                             vertices[indices[t * 3 + 2]].pos)
+            when d != empty and (hit < 0 or d < best)
+                best = d
+                hit = t
+            end
+        end
+        when hit < 0
+            give empty
+        end
+        give (best, hit)
+    end
+end
+
+-- A cube centred on the origin: 24 vertices (each face has its own normals and UVs).
+task mesh_cube(size: float = 1.0) -> Mesh
+    h = size / 2.0
+    m = Mesh()
+    -- normal, then the face's "right" and "up" axes (right x up == normal)
+    faces = [(Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0), Vec3(0.0, 1.0, 0.0)),
+             (Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0), Vec3(0.0, 1.0, 0.0)),
+             (Vec3(0.0, 1.0, 0.0), Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0)),
+             (Vec3(0.0, -1.0, 0.0), Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0)),
+             (Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0)),
+             (Vec3(0.0, 0.0, -1.0), Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0))]
+    each f in faces
+        n = f.0
+        r = f.1
+        u = f.2
+        c = n * h
+        a = m.add_vertex(c - r * h - u * h, n, Vec2(0.0, 1.0))
+        b = m.add_vertex(c + r * h - u * h, n, Vec2(1.0, 1.0))
+        cc = m.add_vertex(c + r * h + u * h, n, Vec2(1.0, 0.0))
+        d = m.add_vertex(c - r * h + u * h, n, Vec2(0.0, 0.0))
+        m.add_triangle(a, b, cc)
+        m.add_triangle(a, cc, d)
+    end
+    give m
+end
+
+-- A flat grid on the XZ plane facing up (+Y), centred on the origin.
+task mesh_plane(width: float, depth: float, segments: int = 1) -> Mesh
+    when segments < 1
+        fail "a plane needs at least 1 segment, got $segments"
+    end
+    m = Mesh()
+    loop j from 0 to segments
+        loop i from 0 to segments
+            u = i as float / segments as float
+            v = j as float / segments as float
+            m.add_vertex(Vec3((u - 0.5) * width, 0.0, (v - 0.5) * depth), Vec3(0.0, 1.0, 0.0), Vec2(u, v))
+        end
+    end
+    row = segments + 1
+    loop j from 0 until segments
+        loop i from 0 until segments
+            a = j * row + i
+            m.add_triangle(a, a + row, a + row + 1)
+            m.add_triangle(a, a + row + 1, a + 1)
+        end
+    end
+    give m
+end
+
+-- A UV sphere centred on the origin.
+task mesh_sphere(radius: float = 1.0, rings: int = 16, segments: int = 32) -> Mesh
+    when rings < 2 or segments < 3
+        fail "a sphere needs at least 2 rings and 3 segments, got $rings and $segments"
+    end
+    m = Mesh()
+    loop j from 0 to rings
+        v = j as float / rings as float
+        th = v * PI
+        loop i from 0 to segments
+            u = i as float / segments as float
+            ph = u * TAU
+            n = Vec3(sin(th) * cos(ph), cos(th), -sin(th) * sin(ph))
+            m.add_vertex(n * radius, n, Vec2(u, v))
+        end
+    end
+    row = segments + 1
+    loop j from 0 until rings
+        loop i from 0 until segments
+            a = j * row + i
+            when j > 0
+                m.add_triangle(a, a + row, a + 1)
+            end
+            when j < rings - 1
+                m.add_triangle(a + 1, a + row, a + row + 1)
+            end
+        end
+    end
+    give m
+end
+
+-- An OBJ face corner ("7", "7/2", "7//3" or "7/2/3") as 0-based (vertex, uv, normal)
+-- indices, -1 where absent. Negative OBJ indices count back from the end.
+task _obj_index(part: str, count: int, what: str, line: int) -> int
+    when part == ""
+        give -1
+    end
+    i = part.toInt()
+    when i > 0 and i <= count
+        give i - 1
+    end
+    when i < 0 and -i <= count
+        give count + i
+    end
+    fail "line $line: $what index $i is out of range (there are $count)"
+end
+
+-- Read a Wavefront OBJ model: `v`, `vt`, `vn` and `f` lines (polygons are split into
+-- triangles). Corners with the same position, UV and normal share one vertex. Faces
+-- without normals get smooth normals. Other lines (materials, groups) are skipped.
+task parse_obj(text: str) -> Mesh
+    ps: [Vec3] = []
+    uvs: [Vec2] = []
+    ns: [Vec3] = []
+    m = Mesh()
+    seen: {str: int} = {}
+    missing_normals = false
+    line_no = 0
+    each raw in text.lines()
+        line_no += 1
+        words: [str] = []
+        each w in raw.replace("\t", " ").trim().split(" ")
+            when w != ""
+                words.push(w)
+            end
+        end
+        when words.len == 0 or words[0].startsWith("#")
+            skip
+        end
+        kind = words[0]
+        attempt
+            when kind == "v"
+                when words.len < 4
+                    fail "a vertex needs 3 numbers"
+                end
+                ps.push(Vec3(words[1].toFloat(), words[2].toFloat(), words[3].toFloat()))
+            otherwise when kind == "vt"
+                when words.len < 3
+                    fail "a texture coordinate needs 2 numbers"
+                end
+                uvs.push(Vec2(words[1].toFloat(), words[2].toFloat()))
+            otherwise when kind == "vn"
+                when words.len < 4
+                    fail "a normal needs 3 numbers"
+                end
+                ns.push(Vec3(words[1].toFloat(), words[2].toFloat(), words[3].toFloat()))
+            otherwise when kind == "f"
+                when words.len < 4
+                    fail "a face needs at least 3 corners"
+                end
+                corners: [int] = []
+                loop k from 1 until words.len
+                    parts = words[k].split("/")
+                    vi = _obj_index(parts[0], ps.len, "vertex", line_no)
+                    when vi < 0
+                        fail "a face corner needs a vertex index"
+                    end
+                    ti = when parts.len > 1 => _obj_index(parts[1], uvs.len, "texture", line_no) otherwise -1
+                    ni = when parts.len > 2 => _obj_index(parts[2], ns.len, "normal", line_no) otherwise -1
+                    key = "$vi/$ti/$ni"
+                    idx = seen.get(key)
+                    when idx == empty
+                        when ni < 0
+                            missing_normals = true
+                        end
+                        n = when ni >= 0 => ns[ni] otherwise Vec3(0.0, 0.0, 0.0)
+                        uv = when ti >= 0 => uvs[ti] otherwise Vec2(0.0, 0.0)
+                        nv = m.add_vertex(ps[vi], n, uv)
+                        seen[key] = nv
+                        corners.push(nv)
+                    otherwise
+                        corners.push(idx)
+                    end
+                end
+                loop k from 1 until corners.len - 1
+                    m.add_triangle(corners[0], corners[k], corners[k + 1])
+                end
+            end
+        recover err
+            msg = "$err"
+            fail when msg.startsWith("line ") => msg otherwise "line $line_no: $msg"
+        end
+    end
+    when missing_normals
+        m.compute_normals()
+    end
+    give m
+end
+
+task load_obj(path: str) -> Mesh => parse_obj(read_file(path))

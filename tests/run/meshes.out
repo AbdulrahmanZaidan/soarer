@@ -1,0 +1,16 @@
+cube 24 12 outward: true normals: true (-1.0, -1.0, -1.0) (1.0, 1.0, 1.0)
+sphere 63 80 outward: true normals: true (-1.5, -1.5, -1.5) (1.5, 1.5, 1.5)
+smoothed sphere 63 80 outward: true normals: true (-1.0, -1.0, -1.0) (1.0, 1.0, 1.0)
+plane 9 8 (-2.0, 0.0, -1.0) (2.0, 0.0, 1.0) (0.5, 0.5)
+hit at 4.0 triangle 8 normal (0.0, 0.0, 1.0)
+miss: true
+transformed normals: true 24 (1.0, -1.0, 1.0)
+appended: 28 14 25
+obj: 4 3 [0, 1, 2, 0, 2, 3, 0, 2, 3] (1.0, 1.0) (0.0, 0.0, 1.0)
+tetrahedron: 4 4 (0.0, 0.0, 1.0)
+error: line 1: a vertex needs 3 numbers
+error: line 2: vertex index 2 is out of range (there are 1)
+error: line 2: cannot convert "a" to a number
+error: line 4: texture index 9 is out of range (there are 0)
+error: line 1: a face needs at least 3 corners
+error: triangle (0, 1, 2) refers to a vertex that does not exist (the mesh has 0)

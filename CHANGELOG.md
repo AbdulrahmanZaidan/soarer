@@ -2,6 +2,11 @@
 
 ## 0.2.0 (in progress)
 
+- Game foundations: `Mat4.inverse` and `determinant`, `Transform`, `quat_euler`,
+  `quat_between`, planes, view frustums for culling, `screen_ray` and `ray_triangle` for
+  picking, more `AABB` helpers (std math); new `mesh` module (built-in shapes, OBJ
+  loading, normals, ray picking) and `spatial` module (broad-phase grid); demo
+  `examples/games/scene_picking.soar`.
 - Object fields and global variables carry alias types for LLVM, so stores to list
   elements no longer force them to be reloaded (ecs_world 12% faster).
 - Storing into a list element or field (`xs[i] = v`, `xs[i] += n`) no longer counts

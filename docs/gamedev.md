@@ -97,7 +97,9 @@ show positions.items
 ```
 
 `examples/games/ecs_swarm.soar` runs 20,000 entities (set `SWARM=n`) with flocking forces
-computed in a `parallel each`.
+computed in a `parallel each`. The `ecs_world` benchmark (50,000 entities, 300 frames of
+movement and damage with despawn and respawn churn) compares the same sparse-set design in
+C, C++, Rust, Go and Python: see [the results](../benchmarks/RESULTS.md).
 
 ## Allocators
 

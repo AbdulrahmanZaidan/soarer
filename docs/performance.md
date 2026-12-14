@@ -278,6 +278,28 @@ mixing old and new elements.
 | records: time (median of 11, interleaved) | 167.3 ms | 152.7 ms |
 | `soarer check selfhost/soarer.soar`: instructions | 1.96 G | 1.96 G |
 
+### Stores through places (compiler)
+
+The new `ecs_world` benchmark spent 53% of its time in `soar_retain` and `soar_release`.
+Each `pos.items[s] = V2(x, y)` retained the list `pos.items` while it found the element's
+address and released it after the store. An assignment computes its value first, and
+`store_at` writes it before it releases the old value (whose `drop` may run program code),
+and touches nothing after that. So nothing of the program runs between finding the
+address and storing, and the containers on the way can be reached like a read place
+(`gen_read_addr`), without counts. Compound assignments (`xs[i] += n`) do the same when the
+right side is simple and the operator is not one of the program's. `tests/run/store_places.soar`
+replaces elements whose `drop` clears, replaces or writes next to the list being stored into.
+
+| Program | Before | After |
+|---|---|---|
+| ecs_world: instructions | 1.79 G | 0.87 G |
+| ecs_world: time (median of 11, interleaved) | 96.6 ms | 40.1 ms |
+| `soarer check selfhost/soarer.soar`: instructions | 1.968 G | 1.963 G |
+
+C, C++, Rust and Go take 24.7, 24.5, 31.6 and 37.0 ms in the same run. What remains in
+Soarer is the loop itself (three bounds checks per entity, global pointers reloaded after
+each store), not reference counting: `soar_retain` and `soar_release` are 0.7% each.
+
 ## Tried and not kept
 
 ### One shared exit block per task

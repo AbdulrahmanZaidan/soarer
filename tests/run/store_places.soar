@@ -1,0 +1,41 @@
+-- Storing into list elements and fields reaches them without counting the containers on
+-- the way. These stores replace values whose `drop` changes those same containers.
+object Thing
+    name: str
+    task drop()
+        show "drop $name"
+        when name == "clears" => box.items.clear()
+        when name == "replaces" => box.items = [Thing("fresh")]
+        when name == "renames" => box.label = "renamed"
+    end
+end
+
+object Box
+    items: [Thing] = []
+    label: str = "box"
+    counts: [int] = [0, 0, 0]
+end
+
+box = Box()
+box.items.push(Thing("clears"))
+box.items.push(Thing("b"))
+box.items[0] = Thing("new")         -- the old element's drop clears the list
+show box.items.len
+
+box.items = [Thing("replaces")]
+box.items[0] = Thing("newer")       -- the old element's drop replaces the list itself
+show box.items.len, box.items[0].name
+
+box.items[0] = Thing("renames")
+box.label = "kept"
+box.items[0] = Thing("last")        -- drop writes the field next to the list
+show box.label
+
+-- compound assignment through places
+loop i from 0 until 9
+    box.counts[i % 3] += i
+end
+show box.counts
+grid = [[1, 2], [3, 4]]
+grid[1][0] *= 10
+show grid

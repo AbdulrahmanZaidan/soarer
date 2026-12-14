@@ -1841,7 +1841,11 @@ class CodeGen:
             if self.may_fail(fi):
                 self.err_check()
             return
-        p = self.gen_addr(t)
+        # The value is already computed, and store_at stores it before it releases the old
+        # one (which may run a `drop`) and touches nothing after: nothing of the program
+        # runs between finding the address and storing, so the containers on the way to it
+        # need no reference counts (see gen_place).
+        p = self.gen_read_addr(t)
         self.store_at(ty, val, p)
 
     def store_at(self, ty, val, p):
@@ -1873,6 +1877,9 @@ class CodeGen:
             return
         elif self.is_narrowed(t):
             p = None  # a narrowed variable has no address of its own: read it, store it back
+        elif getattr(b, "method", None) is None and self.simple(b.right):
+            # no code of the program runs before the store: a read place (see store_lvalue)
+            p = self.gen_read_addr(t)
         else:
             p = self.gen_addr(t)
         lt = self.lt(ty)

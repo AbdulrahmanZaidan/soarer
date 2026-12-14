@@ -1,0 +1,95 @@
+-- Entity-component-system: 50,000 entities in sparse-set stores (std `ecs`), 300 frames
+-- of a movement system (velocity joined to position through the sparse set, bouncing
+-- off the walls) and a damage system whose dead entities are despawned and replaced by
+-- new ones, reusing indexes through the free list. Positions are fixed-point integers so
+-- every language gives the same output (same work as the C, C++, Rust, Go and Python
+-- versions).
+use ecs
+
+shape V2
+    x: int
+    y: int
+end
+
+object Rng
+    s: int = 12345
+    task next() -> int
+        s = (s * 1103515245 + 12345) % 2147483648
+        give s / 65536
+    end
+end
+
+fixed SIZE = 1_000_000
+fixed N = 50_000
+fixed FRAMES = 300
+
+world = World()
+pos = Store<V2>()
+vel = Store<V2>()
+hp = Store<int>()
+rng = Rng()
+
+task spawn_one()
+    e = world.spawn()
+    pos.add(e, V2(rng.next() % SIZE, rng.next() % SIZE))
+    vel.add(e, V2(rng.next() % 2001 - 1000, rng.next() % 2001 - 1000))
+    when e.index % 3 == 0 => hp.add(e, 20 + rng.next() % 200)
+end
+
+loop i from 0 until N
+    spawn_one()
+end
+
+despawned = 0
+loop frame from 0 until FRAMES
+    -- movement
+    loop i from 0 until vel.items.len
+        s = pos.slot(vel.ids[i])
+        p = pos.items[s]
+        v = vel.items[i]
+        x = p.x + v.x
+        y = p.y + v.y
+        vx = v.x
+        vy = v.y
+        when x < 0 or x >= SIZE
+            vx = -vx
+            x = p.x
+        end
+        when y < 0 or y >= SIZE
+            vy = -vy
+            y = p.y
+        end
+        pos.items[s] = V2(x, y)
+        when vx != v.x or vy != v.y => vel.items[i] = V2(vx, vy)
+    end
+    -- damage, then replace the dead
+    dead: [Entity] = []
+    loop i from 0 until hp.items.len
+        h = hp.items[i] - 1 - hp.ids[i] % 3
+        hp.items[i] = h
+        when h <= 0 => dead.push(Entity(hp.ids[i], hp.gens[i]))
+    end
+    each e in dead
+        pos.remove(e)
+        vel.remove(e)
+        hp.remove(e)
+        world.despawn(e)
+    end
+    despawned += dead.len
+    loop i from 0 until dead.len
+        spawn_one()
+    end
+end
+
+sx = 0
+sy = 0
+each p in pos.items
+    sx += p.x
+    sy += p.y
+end
+total_hp = 0
+each h in hp.items
+    total_hp += h
+end
+show "alive ${world.count}, despawned $despawned, with health ${hp.len()}"
+show "position sums $sx $sy, health sum $total_hp"

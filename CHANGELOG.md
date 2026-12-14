@@ -2,6 +2,9 @@
 
 ## 0.2.0 (in progress)
 
+- Storing into a list element or field (`xs[i] = v`, `xs[i] += n`) no longer counts
+  references to the containers on the way. New benchmark `ecs_world` (50k entities in
+  std `ecs` stores, despawn/spawn churn), which this makes 2.4 times faster.
 - `sort_by` sorts a private copy and passes elements to the comparison without reference
   counting: the `records` benchmark is 9% faster. The list is empty while it sorts, and
   changing it from the comparison panics. In `unsafe` code, `f(value p)` passes the value

@@ -20,7 +20,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-BENCHES = ["fib", "sieve", "nbody", "sort", "strings_maps", "entities", "trees", "records"]
+BENCHES = ["fib", "sieve", "nbody", "sort", "strings_maps", "entities", "trees", "records", "ecs_world"]
 NOTES = {
     "fib": "recursive calls, fib(35)",
     "sieve": "sieve of Eratosthenes to 20M (bool list)",
@@ -30,6 +30,7 @@ NOTES = {
     "entities": "1M entity update, 30 serial steps (parallel version: benchmarks/micro/entities_parallel.soar)",
     "trees": "binary trees: 29M nodes allocated, walked and freed (C: malloc/free; C++: unique_ptr; Rust: Box; Go: GC)",
     "records": "300k objects with strings and tag lists: grouped in a map, tags counted, groups sorted by price, 13.6 MB report",
+    "ecs_world": "ECS: 50k entities in sparse-set stores (std `ecs`), 300 frames of movement and damage, 35k despawns and respawns",
 }
 
 

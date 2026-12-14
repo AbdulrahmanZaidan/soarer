@@ -2138,7 +2138,11 @@ object CodeGen
             when may_fail(fi) => check_err()
             give
         end
-        p = gen_addr(t)
+        -- The value is already computed, and store_at stores it before it releases the old
+        -- one (which may run a `drop`) and touches nothing after: nothing of the program
+        -- runs between finding the address and storing, so the containers on the way to it
+        -- need no reference counts (see gen_place).
+        p = gen_read_addr(t)
         store_at(tt, val, p)
     end
 
@@ -2176,6 +2180,9 @@ object CodeGen
             give
         otherwise when is_narrowed(t)
             narrowed = true     -- a narrowed variable has no address of its own: read it, store it back
+        otherwise when b.rfn == empty and simple(b.kids[1])
+            -- no code of the program runs before the store: a read place (see store_lvalue)
+            p = gen_read_addr(t)
         otherwise
             p = gen_addr(t)
         end

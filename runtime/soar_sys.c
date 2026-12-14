@@ -777,6 +777,31 @@ static void proc_start_error(SoarList *args, int err) {
 
 /* Runs a command with this program's standard input, output and error; gives its exit
    status (128 + the signal number when a signal ended it). */
+/* A child process gets only the descriptors it is meant to have: no pipe that another
+   thread is creating for its own child (otherwise that pipe would not see end-of-file until
+   this child exits too). On macOS POSIX_SPAWN_CLOEXEC_DEFAULT closes every descriptor the
+   file actions do not name, and the standard streams in `inherit` (bits 0, 1, 2) are named
+   here; on Linux the runtime's pipes are made close-on-exec instead. */
+static void spawn_setup(posix_spawnattr_t *at, posix_spawn_file_actions_t *fa, int inherit) {
+    posix_spawnattr_init(at);
+#ifdef __APPLE__
+    posix_spawnattr_setflags(at, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    for (int fd = 0; fd < 3; fd++)
+        if (inherit & (1 << fd)) posix_spawn_file_actions_addinherit_np(fa, fd);
+#else
+    (void)fa;
+    (void)inherit;
+#endif
+}
+
+static int make_pipe(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC);
+#else
+    return pipe(fds);
+#endif
+}
+
 int64_t soar_proc_run(SoarList *args) {
     if (args->len == 0) {
         soar_set_error("cannot run an empty command");
@@ -786,7 +811,13 @@ int64_t soar_proc_run(SoarList *args) {
     fflush(stderr);
     char **argv = proc_argv(args);
     pid_t pid;
-    int err = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    posix_spawn_file_actions_init(&fa);
+    spawn_setup(&at, &fa, 7);
+    int err = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
     free(argv);
     if (err != 0) {
         proc_start_error(args, err);
@@ -804,22 +835,27 @@ SoarStr *soar_proc_output(SoarList *args, int64_t *status) {
         return soar_str_new("", 0);
     }
     int fds[2];
-    if (pipe(fds) != 0) {
+    if (make_pipe(fds) != 0) {
         proc_start_error(args, errno);
         return soar_str_new("", 0);
     }
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
+    posix_spawnattr_t at;
+    spawn_setup(&at, &fa, 1);
     posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
     posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
+#ifndef __APPLE__
     posix_spawn_file_actions_addclose(&fa, fds[0]);
     posix_spawn_file_actions_addclose(&fa, fds[1]);
+#endif
     char **argv = proc_argv(args);
     pid_t pid;
     fflush(stdout);
     fflush(stderr);
-    int err = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    int err = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
     free(argv);
     close(fds[1]);
     if (err != 0) {
@@ -938,12 +974,15 @@ int64_t soar_proc_run_files(SoarList *args, SoarStr *in_path, SoarStr *out_path,
     else posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     if (out_path->len) posix_spawn_file_actions_addopen(&fa, 1, out_path->data, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (err_path->len) posix_spawn_file_actions_addopen(&fa, 2, err_path->data, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawnattr_t at;
+    spawn_setup(&at, &fa, (out_path->len ? 0 : 2) | (err_path->len ? 0 : 4));
     char **argv = proc_argv(args);
     pid_t pid;
     fflush(stdout);
     fflush(stderr);
-    int err = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    int err = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
     free(argv);
     if (err != 0) {
         proc_start_error(args, err);

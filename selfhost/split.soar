@@ -1,0 +1,234 @@
+-- Splits an LLVM module into parts that clang can compile at the same time.
+--
+-- Used for debug builds without -g. Every task there is `noinline` and has external
+-- linkage, so compiling the tasks in separate modules loses nothing. Each part gets:
+-- * the module's header: types, declarations, attributes and metadata
+-- * the constants its functions use (directly or through other constants), as private
+--   copies
+-- * the program's variables: defined in part 0, declared `external` everywhere else
+-- * a declaration of every function defined in another part
+-- Functions with internal linkage (helpers) become `hidden`, so other parts can call them
+-- and they stay inside the executable.
+
+-- The parts of a module, split by size; `parts` may be fewer than asked for.
+task split_module(ir: str, want: int) -> [str]
+    lines = ir.split("\n")
+    header: [str] = []
+    consts: {str: str} = {}         -- constant name -> its definition line
+    const_order: [str] = []
+    vars: [str] = []                -- definitions of the program's variables
+    var_decls: [str] = []
+    funcs: [str] = []               -- each function's text
+    fnames: [str] = []
+    fdecls: [str] = []
+    k = 0
+    loop while k < lines.len
+        line = lines[k]
+        when line.startsWith("define ")
+            start = k
+            loop while k < lines.len and lines[k] != "}"
+                k += 1
+            end
+            first = hidden(line)
+            body = [first]
+            loop j from start + 1 until min(k + 1, lines.len)
+                body.push(lines[j])
+            end
+            funcs.push(join(body, "\n"))
+            fnames.push(global_name(first))
+            fdecls.push(declaration(first))
+        otherwise when line.startsWith("@")
+            name = global_name(line)
+            when line.contains(" constant ")
+                consts[name] = line
+                const_order.push(name)
+            otherwise
+                d = line.replace(" internal global ", " hidden global ")
+                d = d.replace(" internal thread_local global ", " hidden thread_local global ")
+                vars.push(d)
+                var_decls.push(var_declaration(d))
+            end
+        otherwise
+            header.push(line)
+        end
+        k += 1
+    end
+    n = max(1, min(want, funcs.len))
+    -- give each function (largest first) to the part with the least code so far
+    order: [int] = []
+    loop i from 0 until funcs.len
+        order.push(i)
+    end
+    sort_by(order, (a: int, b: int) => funcs[a].len > funcs[b].len or
+                                       (funcs[a].len == funcs[b].len and a < b))
+    size: [int] = []
+    members: [[int]] = []
+    loop p from 0 until n
+        size.push(0)
+        members.push([])
+    end
+    each i in order
+        best = 0
+        loop p from 1 until n
+            when size[p] < size[best] => best = p
+        end
+        size[best] += funcs[i].len
+        members[best].push(i)
+    end
+    out: [str] = []
+    loop p from 0 until n
+        mine = members[p]
+        sort(mine)
+        owned: {str: bool} = {}
+        each i in mine
+            owned[fnames[i]] = true
+        end
+        text: [str] = []
+        push_lines(text, header)
+        when p == 0
+            push_lines(text, vars)
+        otherwise
+            push_lines(text, var_decls)
+        end
+        loop i from 0 until funcs.len
+            when not owned.has(fnames[i]) => text.push(fdecls[i])
+        end
+        -- the constants this part uses, and the ones those use
+        used: {str: bool} = {}
+        work: [str] = []
+        each i in mine
+            refs_in(funcs[i], consts, used, work)
+        end
+        loop while work.len > 0
+            c = work.pop()
+            refs_in(consts[c], consts, used, work)
+        end
+        each c in const_order
+            when used.has(c) => text.push(consts[c])
+        end
+        each i in mine
+            text.push(funcs[i])
+        end
+        out.push(join(text, "\n") + "\n")
+    end
+    give out
+end
+
+task push_lines(out: [str], xs: [str])
+    each x in xs
+        out.push(x)
+    end
+end
+
+-- `define internal ...` becomes `define hidden ...`
+task hidden(line: str) -> str
+    when line.startsWith("define internal ")
+        give "define hidden " + line["define internal ".len..<line.len]
+    end
+    give line
+end
+
+-- the `@name` a definition line defines
+task global_name(line: str) -> str
+    at = line.find("@")
+    give symbol_at(line, at)
+end
+
+-- the symbol starting at `at` (`@name` or `@"quoted name"`)
+task symbol_at(s: str, at: int) -> str
+    i = at + 1
+    when i < s.len and s[i] == 34
+        i += 1
+        loop while i < s.len and s[i] != 34
+            i += 1
+        end
+        give s[at..<i + 1]
+    end
+    loop while i < s.len and symbol_char(s[i])
+        i += 1
+    end
+    give s[at..<i]
+end
+
+task symbol_char(c: int) -> bool
+    give (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or
+         c == 95 or c == 46 or c == 36
+end
+
+-- `declare RET @f(PARAMS)` from `define [linkage] RET @f(PARAMS) attributes {`
+task declaration(def: str) -> str
+    at = def.find("@")
+    name = symbol_at(def, at)
+    i = at + name.len
+    depth = 0
+    j = i
+    loop while j < def.len
+        c = def[j]
+        when c == 40
+            depth += 1
+        otherwise when c == 41
+            depth -= 1
+            when depth == 0 => stop
+        end
+        j += 1
+    end
+    head = def["define ".len..<at]
+    -- linkage words are not allowed (or not needed) on a declaration
+    each w in ["hidden ", "internal ", "private ", "dso_local "]
+        when head.startsWith(w) => head = head[w.len..<head.len]
+    end
+    give "declare " + head + def[at..<j + 1]
+end
+
+-- `@x = external [thread_local] global T` from a variable's definition
+task var_declaration(def: str) -> str
+    name = global_name(def)
+    k = def.find(" global ")
+    tl = when def.contains(" thread_local global ") => "thread_local " otherwise ""
+    rest = def[k + " global ".len..<def.len]
+    give "$name = external hidden ${tl}global ${type_prefix(rest)}"
+end
+
+-- the type at the start of `s`: a word, or a bracketed type with its contents
+task type_prefix(s: str) -> str
+    when s.len == 0 => give s
+    c = s[0]
+    when c == 123 or c == 91 or c == 60
+        depth = 0
+        i = 0
+        loop while i < s.len
+            d = s[i]
+            when d == 123 or d == 91 or d == 60
+                depth += 1
+            otherwise when d == 125 or d == 93 or d == 62
+                depth -= 1
+                when depth == 0 => give s[0..<i + 1]
+            end
+            i += 1
+        end
+        give s
+    end
+    when c == 37 and s.len > 1 and s[1] == 34
+        e = s[2..<s.len].find("\"")
+        give s[0..<e + 3]
+    end
+    sp = s.find(" ")
+    give when sp < 0 => s otherwise s[0..<sp]
+end
+
+-- adds the constants `text` refers to that are not in `used` yet
+task refs_in(text: str, consts: {str: str}, used: {str: bool}, work: [str])
+    i = 0
+    loop while i < text.len
+        when text[i] != 64
+            i += 1
+            skip
+        end
+        name = symbol_at(text, i)
+        when consts.has(name) and not used.has(name)
+            used[name] = true
+            work.push(name)
+        end
+        i += max(1, name.len)
+    end
+end

@@ -4,7 +4,8 @@ toolchain (bin/soarer with SOARER_USE_PYTHON=1): on every .soar program of the r
 diagnostics on standard error and the same LLVM IR, in debug and release builds.
 
 It also bootstraps the compiler: stage 0 is built by the Python toolchain, stage 1 by
-stage 0 and stage 2 by stage 1; the three executables and their IR must be identical.
+stage 0 and stage 2 by stage 1. All three must generate the same IR, and stages 1 and 2
+must be the same executable.
 
     python3 tests/selfhost/check_native.py [--no-bootstrap] [--keep DIR] [files...]
 """
@@ -59,12 +60,15 @@ def bootstrap(tmp):
         exes.append(exe)
         irs.append(ir)
         compiler = [exe]
+    # stage 0 is linked by the Python toolchain (one module); stages 1 and 2 by the Soarer
+    # driver, which compiles large release builds in parts with ThinLTO: all three must
+    # generate the same IR, and stages 1 and 2 must be the same executable
     ir_hashes = {sha(p) for p in irs}
-    exe_hashes = {sha(p) for p in exes}
+    exe_hashes = {sha(p) for p in exes[1:]}
     if len(ir_hashes) != 1 or len(exe_hashes) != 1:
         sys.exit(f"bootstrap is not reproducible: IR {sorted(ir_hashes)}, executables {sorted(exe_hashes)}")
-    print(f"bootstrap: stages 0, 1 and 2 identical (IR {ir_hashes.pop()[:12]}, executable {exe_hashes.pop()[:12]}, "
-          f"{os.path.getsize(exes[2])} bytes)")
+    print(f"bootstrap: stages 0, 1 and 2 generate the same IR ({ir_hashes.pop()[:12]}); stages 1 and 2 are the "
+          f"same executable ({exe_hashes.pop()[:12]}, {os.path.getsize(exes[2])} bytes)")
     return exes[2]
 
 

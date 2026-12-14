@@ -6896,8 +6896,11 @@ task copy_tree(n: CNode) -> CNode
     each k in n.kids
         c.kids.push(copy_tree(k))
     end
-    each k in n.extra
-        c.extra.push(copy_tree(k))
+    when n.extra.len > 0
+        c.extra = []
+        each k in n.extra
+            c.extra.push(copy_tree(k))
+        end
     end
     give c
 end

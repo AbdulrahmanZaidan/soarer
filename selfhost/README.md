@@ -53,7 +53,9 @@ python3 tests/selfhost/check_native.py
 
 Measured on an Apple M4 (macOS, ARM64):
 
-- `bootstrap/build.sh`: about 18 s. The three clang and compiler stages are about 6 s each.
+- `bootstrap/build.sh`: about 7 s. Stage 0 is built from the seed without optimization
+  (about 1 s): it only has to compile stage 1, which generates exactly the same IR either
+  way. Stages 1 and 2 are release builds of about 2 s each (see below).
 - The same script under Rosetta with `SOARER_TARGET=x86_64-apple-macos11`: stages 1 and 2
   are x86-64 executables, identical to each other, and stage 2 generates exactly the
   x86-64 seed. That compiler passes the whole test suite (`bin/soarer test`, run through
@@ -262,7 +264,10 @@ the IR and linking:
 | `build --release selfhost/soarer.soar` | 6.97 s (5.38 s after constant tables, see [performance](../docs/performance.md)) | 9.14 s |
 | `test` (59 test programs, debug) | 1.3 to 2.0 s | 3.4 to 3.6 s |
 
-Most of a release build of the compiler is now clang optimizing about 11.7 MB of IR.
+Large programs are compiled in parts at the same time: debug builds as independent
+modules, and release builds with ThinLTO, which still inlines across parts. A release build
+of the compiler now takes about 2.0 s, and a debug build about 1.3 s (see
+[the performance log](../docs/performance.md)).
 
 ## Unicode tables
 

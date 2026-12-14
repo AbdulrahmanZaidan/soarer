@@ -27,6 +27,55 @@ Smaller lists keep the stores, so LLVM still sees their values (it can unroll a 
 `[1, 2, 3]`). Lists with any other item (`-1`, `k * 2`, `true`) are built as before.
 Covered by [`tests/run/list_tables.soar`](../tests/run/list_tables.soar).
 
+### Syntax-tree nodes share their empty lists (compiler memory)
+
+Each node of the compiler's syntax tree had six lists, so checking the compiler's source
+created 1.9 million lists. Five of them (`extra`, `vars`, `nodes`, `modes`, `refs`) are
+empty on almost every node, so they now start out as one shared empty list. Code that
+fills one of them gives the node a list of its own first. The driver and the test dump
+tools fail with an internal error if a shared list is ever changed. It never was, across
+every repository program and the checker, code generator and driver fuzzers.
+
+| `soarer check selfhost/soarer.soar` | Before | After |
+|---|---|---|
+| Peak memory | 300 MB | 201 MB |
+| Time | 192 ms | 169 ms |
+
+### Large programs are compiled in parts, at the same time
+
+clang used one core for the whole program. The driver now splits the IR of a large
+program (1 MB or more) into parts. [`selfhost/split.soar`](../selfhost/split.soar) gives
+each part the shared declarations, the constants it uses, and declarations of the
+functions in other parts.
+
+- **Debug builds** (every task is `noinline` there) compile the parts as ordinary modules,
+  one per core, up to 16.
+- **Release builds** compile them with ThinLTO (`-flto=thin`). The linker still inlines
+  across parts and runs the backend in parallel. The number of parts depends only on the
+  size of the IR, not on the machine, so the executable is the same everywhere. Linking
+  needs a linker that reads LLVM bitcode: macOS's always does, and on Linux the driver
+  uses ThinLTO only when `ld.lld` is installed. Builds for another target
+  (`--target`) and debugger builds (`-g`) stay one module.
+
+| Building the compiler (`selfhost/soarer.soar`, 10-core M4) | Before | After |
+|---|---|---|
+| Debug build | 4.02 s | 1.28 s |
+| Release build | 5.38 s | 2.02 s |
+| `bootstrap/build.sh` (stage 0 now also unoptimized) | 17.1 s | 7.1 s |
+| Release executable | 1,695,896 bytes | 1,763,800 bytes (+4%) |
+| `soarer check selfhost/soarer.soar` with that executable | 169 ms | 162 ms |
+
+The output is still reproducible: building the compiler twice, or from different folders,
+gives the same executable, and bootstrap stages 1 and 2 are identical. A release build
+compiled with ThinLTO is about 4% larger. `SOARER_NO_LTO=1` turns it off, and
+`SOARER_JOBS` limits the number of parts of a debug build. The test suite also runs with
+splitting forced on every program (`SOARER_SPLIT_MIN=0`).
+
+Running clang several times at once exposed a problem in `process.output`: a child could
+inherit the pipe another thread had just created for its own child, so that thread's read
+did not end until both children had exited. Children now get only the descriptors meant
+for them (`POSIX_SPAWN_CLOEXEC_DEFAULT` on macOS, close-on-exec pipes on Linux).
+
 ## Tried and not kept
 
 ### Non-atomic reference counts while the program has one thread
@@ -75,6 +124,6 @@ The Soarer side (loading, checking and generating 11.7 MB of IR) takes about 0.4
 Inside clang, instruction selection, scheduling and register allocation take about 40%:
 the amount of machine code drives the time.
 
-Checking the compiler's source uses about 300 MB of memory. Most of it is the syntax tree:
-316,000 nodes, each with six lists of its own, which makes 1.9 million lists. The same
-profile shows malloc and free taking more time than reference counting.
+Checking the compiler's source uses about 200 MB of memory, most of it the syntax tree
+(316,000 nodes). The profile shows malloc and free taking more time than reference
+counting.

@@ -15,6 +15,7 @@ use fs
 use process
 use project
 use json
+use split
 
 fixed VERSION = "0.1.0"
 fixed RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
@@ -341,6 +342,7 @@ task frontend(home: Home, path: str, o: Options) -> Compilation
         fail "too many errors"
     end
     comp.stop_on_errors()
+    when not shared_lists_ok() => fail SHARED_CHANGED
     give comp
 end
 
@@ -372,6 +374,7 @@ task generate_ir(comp: Compilation, path: str, o: Options, debug: bool, dwarf: b
     when cg.unported.len > 0
         fail "internal compiler error: the self-hosted code generator cannot compile ${cg.unported[0]}"
     end
+    when not shared_lists_ok() => fail SHARED_CHANGED
     give ir
 end
 
@@ -532,10 +535,39 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
     cc = find_cc()
     objs = runtime_objects(home, cc, debug, o)
     ll = output + ".${process.pid()}.ll"
-    write_file(ll, ir)
     -- a debugger build (-g) keeps every variable in memory, so it is compiled without optimisation
     level = when debug and o.g => "-O0" otherwise when debug => "-O1" otherwise "-O2"
-    cmd = [cc, level, "-x", "ir", ll, "-x", "none"]
+    temps: [str] = []
+    cmd = [cc, level]
+    parts = 1
+    lto = false
+    when debug and not o.g and ir.len >= split_min()
+        -- a debug build of a large program: compile pieces of it at the same time (at least
+        -- about 250 KB of IR each: a process per small piece costs more than it saves)
+        parts = min(split_count(), max(2, ir.len / 250_000))
+    otherwise when not debug and not o.g and ir.len >= split_min() and thin_lto_ok(o)
+        -- a release build of a large program: pieces compiled at the same time with ThinLTO,
+        -- which still inlines across them. The number of pieces depends only on the program,
+        -- so the executable is the same on every machine.
+        parts = min(8, max(2, ir.len / 1_000_000))
+        lto = true
+    end
+    when parts > 1
+        flags = [level]
+        when lto
+            flags.push("-flto=thin")
+            cmd.push("-flto=thin")
+            when process.host_os() == "linux" => cmd.push("-fuse-ld=lld")
+        end
+        each obj in compile_parts(cc, flags, split_module(ir, parts), output, o)
+            cmd.push(obj)
+            temps.push(obj)
+        end
+    otherwise
+        write_file(ll, ir)
+        temps.push(ll)
+        push_all(cmd, ["-x", "ir", ll, "-x", "none"])
+    end
     push_all(cmd, objs)
     push_all(cmd, ["-o", output, "-lpthread", "-Wno-override-module"])
     push_all(cmd, target_flags(o))
@@ -553,14 +585,82 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
     push_all(cmd, link_flags(ch.foreign_libs, process.host_os()))
     push_all(cmd, extra)
     res = process.output(cmd)
-    when not o.keep_ir
+    each f in temps
+        when f != ll or not o.keep_ir => remove_quietly(f)
+    end
+    when res.status != 0 => fail link_error_message(res.text, ch.foreign_libs)
+end
+
+-- debug builds whose IR is at least this big are compiled in parts at the same time
+fixed SPLIT_MIN = 1_000_000
+
+-- ThinLTO needs a linker that reads LLVM bitcode: macOS's does; on Linux, LLD
+task thin_lto_ok(o: Options) -> bool
+    when host_target(o) != "" or env("SOARER_NO_LTO") != empty => give false
+    give match process.host_os()
+        "macos" => true
+        "linux" => on_path("ld.lld")
+        default => false
+    end
+end
+
+-- SOARER_SPLIT_MIN changes the size (0 splits every debug build: the tests use it)
+task split_min() -> int
+    s = env("SOARER_SPLIT_MIN")
+    when s != empty
         attempt
-            remove_file(ll)
+            give s.toInt()
         recover
             skip_nothing()
         end
     end
-    when res.status != 0 => fail link_error_message(res.text, ch.foreign_libs)
+    give SPLIT_MIN
+end
+
+task split_count() -> int
+    n = process.cpu_count()
+    s = env("SOARER_JOBS")
+    when s != empty
+        attempt
+            n = s.toInt()
+        recover
+            skip_nothing()
+        end
+    end
+    give max(1, min(n, 16))
+end
+
+-- compiles each part to an object file, all at the same time; gives the object files
+task compile_parts(cc: str, flags: [str], parts: [str], output: str, o: Options) -> [str]
+    base = output + ".${process.pid()}"
+    objs: [str] = []
+    futures: [Future<str>] = []
+    loop i from 0 until parts.len
+        ll = "$base.part$i.ll"
+        obj = "$base.part$i.o"
+        write_file(ll, parts[i])
+        objs.push(obj)
+        cmd = [cc]
+        push_all(cmd, flags)
+        push_all(cmd, ["-c", "-x", "ir", ll, "-o", obj, "-Wno-override-module"])
+        push_all(cmd, target_flags(o))
+        futures.push(spawn(task() -> str
+            res = process.output(cmd)
+            remove_quietly(ll)
+            give when res.status == 0 => "" otherwise res.text
+        end))
+    end
+    problems = ""
+    each f in futures
+        problems += wait f
+    end
+    when problems != ""
+        each obj in objs
+            remove_quietly(obj)
+        end
+        fail "native code generation failed (this is a compiler bug):\n$problems"
+    end
+    give objs
 end
 
 -- Undefined symbols allowed in a freestanding object
@@ -719,6 +819,8 @@ task parse_args(argv: [str]) -> Options
 end
 
 -- the file to compile: the argument, or the project's entry point
+fixed SHARED_CHANGED = "internal compiler error: a shared empty list of the syntax tree was changed"
+
 task entry(o: Options) -> str
     when o.file != "" => give o.file
     root = project.find_root(process.cwd())

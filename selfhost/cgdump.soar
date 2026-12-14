@@ -65,3 +65,9 @@ idx = std_index(files[1])
 loop k from 6 until files.len
     show dump(files[1], files[2], files[3], files[4], files[5], idx, files[k])
 end
+
+-- the syntax tree's shared empty lists must still be empty (see types.soar)
+when not shared_lists_ok()
+    show "error: internal: a shared empty list of the syntax tree was changed"
+    exit(3)
+end

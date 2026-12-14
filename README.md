@@ -57,7 +57,7 @@ only there so far (`format`, `lint`, `lsp`, `docs`, `repl`, `bench`, `profile`).
 git clone https://github.com/AbdulrahmanZaidan/soarer && cd soarer
 ```
 
-Build the compiler, which is written in Soarer, from its seed with clang (about 20 s):
+Build the compiler, which is written in Soarer, from its seed with clang (about 7 s on an Apple M4):
 
 ```bash
 bootstrap/build.sh

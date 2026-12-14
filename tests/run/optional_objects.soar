@@ -83,3 +83,40 @@ ch = channel<str>(4)
 ch.send("one")
 ch.close()
 show ch.receive(), ch.receive()
+
+-- objects outside inheritance and traits have no vtable: `as` and `is` are decided by
+-- the static type
+object Rock
+    weight: int
+end
+
+object Box<T>
+    item: T
+end
+
+trait Named
+    task label() -> str
+end
+
+object Robot from Named
+    id: int
+    task label() -> str => "robot $id"
+end
+
+object Plant from Named
+    task label() -> str => "plant"
+end
+
+r = Rock(5)
+rr = r as Rock?
+show rr != empty, r is Rock, (rr ?? Rock(0)).weight
+bi = Box(1)
+show bi as Box<int>? != empty
+things: [Named] = [Robot(1), Plant(), Robot(2)]
+robots = 0
+each t in things
+    when t is Robot => robots += 1
+    bot = t as Robot?
+    when bot != empty => show bot.label()
+end
+show robots

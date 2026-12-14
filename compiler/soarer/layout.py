@@ -101,6 +101,18 @@ class Layout:
             self.defs.append(f"{name} = type {{ {body} }}")
         return name
 
+    @staticmethod
+    def has_vtable(t) -> bool:
+        """Objects carry a vtable pointer (virtual calls, `as T?`, `is T`) only when the type
+        takes part in inheritance or traits: it names a base or trait, or another object
+        names it as base. Other objects are { refcount, drop, fields... }."""
+        info = resolve(t).info
+        return bool(info.decl.bases) or bool(getattr(info, "subs", None))
+
+    def field_base(self, t) -> int:
+        """Index of an object's first field in its LLVM struct."""
+        return 3 if self.has_vtable(t) else 2
+
     def object_struct(self, t: NominalT):
         key = ("obj",) + t.key()
         if key in self.named:
@@ -108,7 +120,8 @@ class Layout:
         name = f'%"O.{t}"'
         self.named[key] = name
         self.ensure_fields(t)
-        fields = ["i64", "ptr", "ptr"] + [self.lt(f[1]) for f in t.fields]
+        head = ["i64", "ptr", "ptr"] if self.has_vtable(t) else ["i64", "ptr"]
+        fields = head + [self.lt(f[1]) for f in t.fields]
         self.defs.append(f"{name} = type {{ {', '.join(fields)} }}")
         return name
 

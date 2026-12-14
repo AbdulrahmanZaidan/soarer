@@ -15,6 +15,8 @@ safety by default and explicit, greppable escape hatches.
 - The counts are atomic, so references can be shared between threads. (On Linux and
   x86-64, where an atomic add is costly, they are plain until the program starts its first
   thread.)
+- An object is a header `{refcount, drop function}` and its fields. Types that take part in
+  inheritance or traits also carry a pointer to their method table.
 - An optional reference (`Node?`, `str?`, `[int]?`, ...) is a single pointer, null when
   `empty`, so an optional field costs 8 bytes like a plain one. Other optionals (`int?`,
   `Vec3?`) are the value plus a flag.

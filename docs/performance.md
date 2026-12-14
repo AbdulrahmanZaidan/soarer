@@ -235,6 +235,31 @@ the inlined retain and drop helpers, which test for null first, as they tested t
 | `soarer check selfhost/soarer.soar`: time (median of 15) | 125.3 ms | 124.4 ms |
 | records: instructions | 2.64 G | 2.66 G |
 
+### A vtable pointer only where inheritance or traits need it (compiler)
+
+Every object started with `{ refcount, drop, vtable }`. The vtable pointer is read only by
+virtual calls, `as T?` and `is T`, so it is now kept only by types that take part in
+inheritance or traits: a type that names a base or a trait, or that another object names as
+its base. Other objects start with `{ refcount, drop }`, 8 bytes less. For an object without
+a vtable, `as T?` and `is T` are answered from the static type: it is exactly that type. The
+tree node of the `trees` benchmark goes from 40 to 32 bytes (C's is 16).
+
+| Program | Before | After |
+|---|---|---|
+| trees: peak memory, macOS | 25.8 MB | 17.8 MB |
+| trees: peak memory, Linux ARM64 VM | 35.6 MB | 27.6 MB |
+| trees: instructions | 6.19 G | 6.07 G |
+| trees: time (median of 11, interleaved) | 316.3 ms | 308.9 ms |
+| `soarer check selfhost/soarer.soar`: instructions | 1.98 G | 1.96 G |
+| `soarer check selfhost/soarer.soar`: time (median of 15) | 124.5 ms | 122.4 ms |
+| `soarer check selfhost/soarer.soar`: peak memory, Linux | 182.3 / 181.9 / 182.6 MB | 181.6 / 182.5 / 182.1 MB |
+| `soarer check selfhost/soarer.soar`: peak memory, macOS | 187.0 MB | 191.8 MB |
+| native compiler size | 1717352 bytes | 1697304 bytes |
+
+The compiler's own peak memory is unchanged on Linux but 2.6% higher on macOS, consistently
+over four runs. No object grew, so this comes from how the macOS allocator places blocks of
+the new sizes; the cause has not been pinned down further.
+
 ## Tried and not kept
 
 ### One shared exit block per task

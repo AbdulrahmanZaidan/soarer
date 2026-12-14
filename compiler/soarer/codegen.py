@@ -252,8 +252,9 @@ class CodeGen:
             self.di_types[key] = r = self.di_ptr(node)
             self.checker.ensure_fields(t)
             tys = [f[1] for f in t.fields]
-            offs = self.di_fields(tys, 24)
-            size = (offs[-1][0] + offs[-1][1] + 7) // 8 * 8 if offs else 24
+            head = 8 * self.layout.field_base(t)
+            offs = self.di_fields(tys, head)
+            size = (offs[-1][0] + offs[-1][1] + 7) // 8 * 8 if offs else head
             mem = [("refs", self.di_type(INT), 0, 8)]
             for f, (o, sz) in zip(t.fields, offs):
                 mem.append((f[0], self.di_type(f[1]), o, sz))
@@ -994,7 +995,7 @@ class CodeGen:
         with self.new_fn(None, "ptr"):
             st = self.layout.object_struct(et)
             idx = et.field_index("message")
-            p = self.gep(st, "%e", 0, 3 + idx)
+            p = self.gep(st, "%e", 0, self.layout.field_base(et) + idx)
             v = self.load("ptr", p)
             self.ret(f"ret ptr {v}")
             self.finish_helper("define ptr @soar_error_text(ptr %e)")
@@ -1500,7 +1501,6 @@ class CodeGen:
     def rewrap(self, val, inner_t, outer_t):
         ot = resolve(outer_t)
         if isinstance(ot, OptT):
-            lt = self.lt(ot)
             if resolve(ot.inner) != resolve(inner_t):
                 val = self.rewrap(val, inner_t, ot.inner)
             return self.opt_some(ot, val)
@@ -2606,11 +2606,20 @@ class CodeGen:
             return self.load("i1", res)
         v = self.load(lt, ptr)
         obj = self.extract(lt, v, 0) if isinstance(t, NominalT) and t.info.kind == "trait" else v
-        return self.is_instance(obj, target)
+        return self.is_instance(obj, target, t)
 
-    def is_instance(self, obj, target):
+    def is_instance(self, obj, target, src):
+        """Is the object `obj` (of static type `src`) a `target`?"""
         if not is_object(target):
             return "false"
+        s = resolve(src)
+        if is_object(s) and not self.layout.has_vtable(s):
+            # no base, subclasses or traits: it is exactly its static type
+            if zonk(s).key() != zonk(target).key():
+                return "false"
+            c = self.tmp()
+            self.emit(f"{c} = icmp ne ptr {obj}, null")
+            return c
         res = self.alloca("i1")
         self.store("i1", "false", res)
         nn, done = self.label("in"), self.label("id")
@@ -2830,7 +2839,7 @@ class CodeGen:
             ot = e.owner_type
             if ot.info.kind == "object":
                 obj = self.gen_place(e.obj)
-                return self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
+                return self.gep(self.layout.object_struct(ot), obj, 0, self.layout.field_base(ot) + e.index)
             if self.is_addressable(e.obj):
                 return self.gep(self.lt(ot), self.gen_read_addr(e.obj), 0, e.index)
         if isinstance(e, A.Index) and getattr(e, "ikind", None) == "list" and self.simple(e.index):
@@ -2938,7 +2947,7 @@ class CodeGen:
     def field_addr_me(self, me, nt, idx):
         if nt.info.kind == "object":
             mp = self.load_var(me)
-            return self.gep(self.layout.object_struct(nt), mp, 0, 3 + idx)
+            return self.gep(self.layout.object_struct(nt), mp, 0, self.layout.field_base(nt) + idx)
         return self.gep(self.lt(nt), self.var_addr(me), 0, idx)
 
     def enum_const(self, nt, idx):
@@ -4142,7 +4151,8 @@ class CodeGen:
         if pre:
             pre()
         p = self.rt("soar_alloc", "ptr", ["i64", "ptr"], [size, drop])
-        self.store("ptr", self.vtable_ref(nt), self.gep(st, p, 0, 2))
+        if self.layout.has_vtable(nt):
+            self.store("ptr", self.vtable_ref(nt), self.gep(st, p, 0, 2))
         for i, f in enumerate(nt.fields):
             if i in given:
                 v = given[i]
@@ -4151,7 +4161,7 @@ class CodeGen:
                     v = self.gen_expr(f[2])
             else:
                 continue
-            self.store(self.lt(f[1]), v, self.gep(st, p, 0, 3 + i))
+            self.store(self.lt(f[1]), v, self.gep(st, p, 0, self.layout.field_base(nt) + i))
         return p
 
     def gen_ctor(self, e):
@@ -4241,7 +4251,7 @@ class CodeGen:
                 self.rt("soar_set_error_obj", "void", ["ptr"], [saved])
             for i, f in enumerate(nt.fields):
                 if self.needs_drop(f[1]):
-                    self.drop_at(f[1], self.gep(st, "%p", 0, 3 + i))
+                    self.drop_at(f[1], self.gep(st, "%p", 0, self.layout.field_base(nt) + i))
             self.ret("ret void")
             self.finish_helper(f"define {self.drop_linkage()}void {name}(ptr %p)")
         return name
@@ -4398,7 +4408,7 @@ class CodeGen:
             ot = e.owner_type
             if ot.info.kind == "object":
                 obj = self.gen_place(e.obj)
-                p = self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
+                p = self.gep(self.layout.object_struct(ot), obj, 0, self.layout.field_base(ot) + e.index)
                 v = self.load(self.lt(t), p)
                 self.retain(t, v)
                 return v
@@ -4556,7 +4566,7 @@ class CodeGen:
                 ot = e.owner_type
                 if ot.info.kind == "object":
                     obj = self.gen_borrow(e.obj)
-                    return self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
+                    return self.gep(self.layout.object_struct(ot), obj, 0, self.layout.field_base(ot) + e.index)
                 base = self.gen_addr(e.obj) if self.is_addressable(e.obj) else self.spill(ot, self.gen_borrow(e.obj))
                 return self.gep(self.lt(ot), base, 0, e.index)
             if k == "tuple":
@@ -4776,7 +4786,7 @@ class CodeGen:
             target = resolve(resolve(t).inner)
             s = resolve(st)
             obj = self.extract(self.lt(s), v, 0) if isinstance(s, NominalT) and s.info.kind == "trait" else v
-            ok = self.is_instance(obj, target)
+            ok = self.is_instance(obj, target, s)
             lt = self.lt(t)
             res = self.alloca(lt)
             self.store(lt, "zeroinitializer", res)
@@ -5236,7 +5246,7 @@ class CodeGen:
                 if i:
                     self.sbc(sb, ", ")
                 self.sbc(sb, f"{f[0]}: ")
-                fv = self.load(self.lt(f[1]), self.gep(st, v, 0, 3 + i))
+                fv = self.load(self.lt(f[1]), self.gep(st, v, 0, self.layout.field_base(t) + i))
                 ft = resolve(f[1])
                 if is_object(ft) and ft.is_subclass_of(t) or is_object(ft) and t.is_subclass_of(ft):
                     self.sbc(sb, f"<{ft}>")

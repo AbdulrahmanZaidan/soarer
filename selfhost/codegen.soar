@@ -590,6 +590,17 @@ object CodeGen
         give name
     end
 
+    -- Objects carry a vtable pointer (virtual calls, `as T?`, `is T`) only when the type
+    -- takes part in inheritance or traits: it names a base or trait, or another object
+    -- names it as base. Other objects are { refcount, drop, fields... }.
+    task has_vtable(t: Ty) -> bool
+        info = info_of(resolve(t))
+        give info.decl.kids[1].kids.len > 0 or info.subs.len > 0
+    end
+
+    -- index of an object's first field in its LLVM struct
+    task field_base(t: Ty) -> int => when has_vtable(t) => 3 otherwise 2
+
     task object_struct(t: Ty) -> str
         key = "obj\t" + key_of(t)
         old = named.get(key)
@@ -597,7 +608,7 @@ object CodeGen
         name = "%\"O.${tstr(t)}\""
         named[key] = name
         ch.ensure_fields(t)
-        parts = ["i64", "ptr", "ptr"]
+        parts = when has_vtable(t) => ["i64", "ptr", "ptr"] otherwise ["i64", "ptr"]
         each f in t.fields
             parts.push(lt(f.ty))
         end
@@ -1280,7 +1291,7 @@ object CodeGen
         saved2 = begin_fn(empty, "ptr")
         st = object_struct(et)
         idx = field_index(et, "message")
-        p = gep(st, "%e", ["0", "${3 + idx}"])
+        p = gep(st, "%e", ["0", "${field_base(et) + idx}"])
         v = load("ptr", p)
         ret("ret ptr $v")
         finish_helper("define ptr @soar_error_text(ptr %e)")
@@ -2576,7 +2587,7 @@ object CodeGen
             ot = e.rtype ?? ERR
             when info_of(ot).kind == "object"
                 obj = gen_place(e.kids[0])
-                give gep(object_struct(ot), obj, ["0", "${3 + e.ridx}"])
+                give gep(object_struct(ot), obj, ["0", "${field_base(ot) + e.ridx}"])
             end
             when is_addressable(e.kids[0])
                 give gep(lt(ot), gen_read_addr(e.kids[0]), ["0", "${e.ridx}"])
@@ -2669,7 +2680,7 @@ object CodeGen
         nt = e.rtype ?? ERR
         when info_of(nt).kind == "object"
             mp = load_var(mv)
-            give gep(object_struct(nt), mp, ["0", "${3 + e.ridx}"])
+            give gep(object_struct(nt), mp, ["0", "${field_base(nt) + e.ridx}"])
         end
         give gep(lt(nt), var_addr(mv), ["0", "${e.ridx}"])
     end
@@ -3974,7 +3985,7 @@ object CodeGen
         drop = object_drop_fn(nt, true)
         when pre != empty => pre()
         p = rt("soar_alloc", "ptr", ["i64", "ptr"], [size, drop])
-        store("ptr", vtable_ref(nt), gep(st, p, ["0", "2"]))
+        when has_vtable(nt) => store("ptr", vtable_ref(nt), gep(st, p, ["0", "2"]))
         loop i from 0 until nt.fields.len
             fd = nt.fields[i]
             v = ""
@@ -3987,7 +3998,7 @@ object CodeGen
             otherwise
                 skip
             end
-            store(lt(fd.ty), v, gep(st, p, ["0", "${3 + i}"]))
+            store(lt(fd.ty), v, gep(st, p, ["0", "${field_base(nt) + i}"]))
         end
         give p
     end
@@ -4099,7 +4110,7 @@ object CodeGen
         end
         loop i from 0 until nt.fields.len
             fd = nt.fields[i]
-            when needs_drop(fd.ty) => drop_at(fd.ty, gep(st, "%p", ["0", "${3 + i}"]))
+            when needs_drop(fd.ty) => drop_at(fd.ty, gep(st, "%p", ["0", "${field_base(nt) + i}"]))
         end
         ret("ret void")
         finish_helper("define ${drop_linkage()}void $name(ptr %p)")
@@ -4304,7 +4315,7 @@ object CodeGen
                 ot = e.rtype ?? ERR
                 when info_of(ot).kind == "object"
                     o = gen_place(obj)
-                    p = gep(object_struct(ot), o, ["0", "${3 + e.ridx}"])
+                    p = gep(object_struct(ot), o, ["0", "${field_base(ot) + e.ridx}"])
                     v = load(lt(t), p)
                     retain(t, v)
                     give v
@@ -4499,7 +4510,7 @@ object CodeGen
                 ot = e.rtype ?? ERR
                 when info_of(ot).kind == "object"
                     o = gen_borrow(e.kids[0])
-                    give gep(object_struct(ot), o, ["0", "${3 + e.ridx}"])
+                    give gep(object_struct(ot), o, ["0", "${field_base(ot) + e.ridx}"])
                 end
                 b = base_addr(e.kids[0], ot)
                 give gep(lt(ot), b, ["0", "${e.ridx}"])
@@ -4766,7 +4777,7 @@ object CodeGen
                 sx = resolve(st)
                 obj = when sx.tag == TK.Nominal and info_of(sx).kind == "trait" => extract(lt(sx), v,
                                                                                            0) otherwise v
-                ok = is_instance(obj, target)
+                ok = is_instance(obj, target, sx)
                 l = lt(t)
                 res = alloca(l)
                 store(l, "zeroinitializer", res)
@@ -5268,7 +5279,7 @@ object CodeGen
                 fd = t.fields[i]
                 when i > 0 => sbc(sb, ", ")
                 sbc(sb, "${fd.name}: ")
-                fv = load(lt(fd.ty), gep(st, v, ["0", "${3 + i}"]))
+                fv = load(lt(fd.ty), gep(st, v, ["0", "${field_base(t) + i}"]))
                 ft = resolve(fd.ty)
                 when is_object(ft) and (is_subclass_of(ft, t) or is_subclass_of(t, ft))
                     sbc(sb, "<${tstr(ft)}>")
@@ -6279,11 +6290,20 @@ object CodeGen
         end
         v = load(l, ptr)
         obj = when t.tag == TK.Nominal and info_of(t).kind == "trait" => extract(l, v, 0) otherwise v
-        give is_instance(obj, target)
+        give is_instance(obj, target, t)
     end
 
-    task is_instance(obj: str, target: Ty) -> str
+    -- is the object `obj` (of static type `src`) a `target`?
+    task is_instance(obj: str, target: Ty, src: Ty) -> str
         when not is_object(target) => give "false"
+        sx = resolve(src)
+        when is_object(sx) and not has_vtable(sx)
+            -- no base, subclasses or traits: it is exactly its static type
+            when key_of(zonk(sx)) != key_of(zonk(target)) => give "false"
+            c = tmp()
+            emit("$c = icmp ne ptr $obj, null")
+            give c
+        end
         res = alloca("i1")
         store("i1", "false", res)
         nn = label("in")
@@ -7070,8 +7090,9 @@ object CodeGen
                     each fl in t.fields
                         tys.push(fl.ty)
                     end
-                    offs = di_fields(tys, 24)
-                    size = 24
+                    head = 8 * field_base(t)
+                    offs = di_fields(tys, head)
+                    size = head
                     when offs.len > 0
                         last = offs[offs.len - 1]
                         size = (last.0 + last.1 + 7) / 8 * 8

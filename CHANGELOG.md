@@ -2,6 +2,8 @@
 
 ## 0.2.0 (in progress)
 
+- Objects outside inheritance and traits no longer carry a method-table pointer: 8 bytes
+  less per object. The `trees` benchmark uses 17.8 MB instead of 25.8 MB on macOS.
 - An optional reference (`Node?`, `str?`, `[T]?`, ...) is one pointer, null when empty,
   instead of a flag and a pointer: 8 bytes instead of 16. The `trees` benchmark uses 24%
   less memory, and checking the compiler 11% less.

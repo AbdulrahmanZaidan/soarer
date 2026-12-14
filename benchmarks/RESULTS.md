@@ -2,18 +2,20 @@
 
 Measured 2026-12-14 on Apple M4 (10 cores), Darwin 27.2.0; Apple clang version 21.0.0 (clang-2100.4.1.1); rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew); go version go1.27.5 darwin/arm64; Python 3.13.5.
 
-System load average when the run finished: 2.6 (1 min). Background load makes the absolute times noisy; the compiled programs' runs are interleaved, so their ratios are less affected.
+System load average when the run finished: 3.2 (1 min). Background load makes the absolute times noisy; the compiled programs' runs are interleaved, so their ratios are less affected.
 
-Wall-clock time per program run, median of 11 runs after one warm-up run (Python: median of up to 3). Lower is better. Includes process start-up.
+Wall-clock time per program run, median of 7 runs after one warm-up run (Python: median of up to 3). Lower is better. Includes process start-up.
 
 | benchmark | Soarer (release) | C (clang -O2) | C++ (clang++ -O2) | Rust (opt-level=3) | Go | Python 3 | Soarer / C | Soarer / C++ | Soarer / Rust | Soarer / Go |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 0.019 s | 0.019 s | 0.018 s | 0.018 s | 0.023 s | 0.602 s | 0.97x | 1.04x | 1.06x | 0.83x |
-| sieve | 0.030 s | 0.027 s | 0.027 s | 0.027 s | 0.040 s | 1.758 s | 1.10x | 1.11x | 1.11x | 0.75x |
-| nbody | 0.068 s | 0.067 s | 0.067 s | 0.053 s | 0.069 s | 5.203 s | 1.02x | 1.02x | 1.29x | 0.99x |
-| sort | 0.038 s | 0.162 s | 0.044 s | 0.028 s | 0.134 s | 0.814 s | 0.24x | 0.88x | 1.36x | 0.28x |
-| strings_maps | 0.059 s | 0.073 s | 0.036 s | 0.062 s | 0.033 s | 0.279 s | 0.81x | 1.62x | 0.95x | 1.76x |
-| entities | 0.050 s | 0.044 s | 0.050 s | 0.048 s | 0.076 s | 6.306 s | 1.13x | 1.00x | 1.05x | 0.66x |
+| fib | 0.019 s | 0.020 s | 0.018 s | 0.018 s | 0.023 s | 0.579 s | 0.94x | 1.02x | 1.03x | 0.80x |
+| sieve | 0.030 s | 0.028 s | 0.028 s | 0.028 s | 0.041 s | 1.828 s | 1.10x | 1.09x | 1.08x | 0.75x |
+| nbody | 0.066 s | 0.066 s | 0.065 s | 0.053 s | 0.067 s | 4.823 s | 1.01x | 1.01x | 1.26x | 0.98x |
+| sort | 0.038 s | 0.160 s | 0.042 s | 0.027 s | 0.131 s | 0.721 s | 0.24x | 0.91x | 1.41x | 0.29x |
+| strings_maps | 0.050 s | 0.066 s | 0.033 s | 0.057 s | 0.030 s | 0.240 s | 0.75x | 1.51x | 0.88x | 1.63x |
+| entities | 0.041 s | 0.035 s | 0.041 s | 0.037 s | 0.061 s | 5.279 s | 1.17x | 1.01x | 1.10x | 0.67x |
+| trees | 0.279 s | 0.222 s | 0.274 s | 0.250 s | 0.136 s | 2.001 s | 1.26x | 1.02x | 1.12x | 2.05x |
+| records | 0.164 s | 0.117 s | 0.108 s | 0.169 s | 0.101 s | 0.587 s | 1.40x | 1.52x | 0.97x | 1.62x |
 
 What each benchmark measures:
 
@@ -23,6 +25,8 @@ What each benchmark measures:
 - **sort**: sort 2M integers (Soarer: runtime pattern-defeating quicksort; C: libc qsort with a comparison callback; C++: std::sort; Rust: sort_unstable; Go: slices.Sort; Python: timsort)
 - **strings_maps**: 1M string concatenations + hash-map counts; join/split 200k items
 - **entities**: 1M entity update, 30 serial steps (parallel version: benchmarks/micro/entities_parallel.soar)
+- **trees**: binary trees: 29M nodes allocated, walked and freed (C: malloc/free; C++: unique_ptr; Rust: Box; Go: GC)
+- **records**: 300k objects with strings and tag lists: grouped in a map, tags counted, groups sorted by price, 13.6 MB report
 
 Programs print their results so outputs can be compared below; the `entities` programs also report their own per-step timings.
 
@@ -174,31 +178,239 @@ python:
 
 soarer:
 ```
-serial:   1.66 ms/step
+serial:   1.1 ms/step
 check: 17.0
 ```
 c:
 ```
-serial:   1.52 ms/step
+serial:   0.99 ms/step
 check: 17
 ```
 c++:
 ```
-serial:   1.63 ms/step
+serial:   1.11 ms/step
 check: 17
 ```
 rust:
 ```
-serial:   1.61 ms/step
+serial:   1.06 ms/step
 check: 17
 ```
 go:
 ```
-serial:   2.45 ms/step
+serial:   1.78 ms/step
 check: 17
 ```
 python:
 ```
-serial:   196.00 ms/step 
+serial:   162.10 ms/step 
 check: 17
+```
+### trees
+
+soarer:
+```
+stretch tree of depth 17: 262143 nodes
+65536 trees of depth 4: 2031616 nodes
+16384 trees of depth 6: 2080768 nodes
+4096 trees of depth 8: 2093056 nodes
+1024 trees of depth 10: 2096128 nodes
+256 trees of depth 12: 2096896 nodes
+64 trees of depth 14: 2097088 nodes
+16 trees of depth 16: 2097136 nodes
+long-lived tree of depth 16: 131071 nodes
+```
+c:
+```
+stretch tree of depth 17: 262143 nodes
+65536 trees of depth 4: 2031616 nodes
+16384 trees of depth 6: 2080768 nodes
+4096 trees of depth 8: 2093056 nodes
+1024 trees of depth 10: 2096128 nodes
+256 trees of depth 12: 2096896 nodes
+64 trees of depth 14: 2097088 nodes
+16 trees of depth 16: 2097136 nodes
+long-lived tree of depth 16: 131071 nodes
+```
+c++:
+```
+stretch tree of depth 17: 262143 nodes
+65536 trees of depth 4: 2031616 nodes
+16384 trees of depth 6: 2080768 nodes
+4096 trees of depth 8: 2093056 nodes
+1024 trees of depth 10: 2096128 nodes
+256 trees of depth 12: 2096896 nodes
+64 trees of depth 14: 2097088 nodes
+16 trees of depth 16: 2097136 nodes
+long-lived tree of depth 16: 131071 nodes
+```
+rust:
+```
+stretch tree of depth 17: 262143 nodes
+65536 trees of depth 4: 2031616 nodes
+16384 trees of depth 6: 2080768 nodes
+4096 trees of depth 8: 2093056 nodes
+1024 trees of depth 10: 2096128 nodes
+256 trees of depth 12: 2096896 nodes
+64 trees of depth 14: 2097088 nodes
+16 trees of depth 16: 2097136 nodes
+long-lived tree of depth 16: 131071 nodes
+```
+go:
+```
+stretch tree of depth 17: 262143 nodes
+65536 trees of depth 4: 2031616 nodes
+16384 trees of depth 6: 2080768 nodes
+4096 trees of depth 8: 2093056 nodes
+1024 trees of depth 10: 2096128 nodes
+256 trees of depth 12: 2096896 nodes
+64 trees of depth 14: 2097088 nodes
+16 trees of depth 16: 2097136 nodes
+long-lived tree of depth 16: 131071 nodes
+```
+python:
+```
+stretch tree of depth 17: 262143 nodes
+65536 trees of depth 4: 2031616 nodes
+16384 trees of depth 6: 2080768 nodes
+4096 trees of depth 8: 2093056 nodes
+1024 trees of depth 10: 2096128 nodes
+256 trees of depth 12: 2096896 nodes
+64 trees of depth 14: 2097088 nodes
+16 trees of depth 16: 2097136 nodes
+long-lived tree of depth 16: 131071 nodes
+```
+### records
+
+soarer:
+```
+weapon: 37546 items, total 186147280, cheapest item75262 item157664 item239799
+armor: 37327 items, total 186394258, cheapest item20101 item38138 item203969
+potion: 37202 items, total 185759404, cheapest item62587 item181602 item202831
+scroll: 37751 items, total 187447078, cheapest item16682 item96443 item221346
+food: 37686 items, total 187843712, cheapest item16756 item142972 item202105
+tool: 37571 items, total 187778438, cheapest item72352 item96954 item170706
+gem: 37405 items, total 185683768, cheapest item69760 item91578 item251084
+key: 37512 items, total 186789625, cheapest item2061 item28862 item40086
+rare: 89652
+common: 90004
+heavy: 89607
+light: 90074
+magic: 90380
+cursed: 90560
+blessed: 89839
+old: 89605
+new: 90162
+shiny: 90117
+report: 13643189 bytes
+```
+c:
+```
+weapon: 37546 items, total 186147280, cheapest item75262 item157664 item239799
+armor: 37327 items, total 186394258, cheapest item20101 item38138 item203969
+potion: 37202 items, total 185759404, cheapest item62587 item181602 item202831
+scroll: 37751 items, total 187447078, cheapest item16682 item96443 item221346
+food: 37686 items, total 187843712, cheapest item16756 item142972 item202105
+tool: 37571 items, total 187778438, cheapest item72352 item96954 item170706
+gem: 37405 items, total 185683768, cheapest item69760 item91578 item251084
+key: 37512 items, total 186789625, cheapest item2061 item28862 item40086
+rare: 89652
+common: 90004
+heavy: 89607
+light: 90074
+magic: 90380
+cursed: 90560
+blessed: 89839
+old: 89605
+new: 90162
+shiny: 90117
+report: 13643189 bytes
+```
+c++:
+```
+weapon: 37546 items, total 186147280, cheapest item75262 item157664 item239799
+armor: 37327 items, total 186394258, cheapest item20101 item38138 item203969
+potion: 37202 items, total 185759404, cheapest item62587 item181602 item202831
+scroll: 37751 items, total 187447078, cheapest item16682 item96443 item221346
+food: 37686 items, total 187843712, cheapest item16756 item142972 item202105
+tool: 37571 items, total 187778438, cheapest item72352 item96954 item170706
+gem: 37405 items, total 185683768, cheapest item69760 item91578 item251084
+key: 37512 items, total 186789625, cheapest item2061 item28862 item40086
+rare: 89652
+common: 90004
+heavy: 89607
+light: 90074
+magic: 90380
+cursed: 90560
+blessed: 89839
+old: 89605
+new: 90162
+shiny: 90117
+report: 13643189 bytes
+```
+rust:
+```
+weapon: 37546 items, total 186147280, cheapest item75262 item157664 item239799
+armor: 37327 items, total 186394258, cheapest item20101 item38138 item203969
+potion: 37202 items, total 185759404, cheapest item62587 item181602 item202831
+scroll: 37751 items, total 187447078, cheapest item16682 item96443 item221346
+food: 37686 items, total 187843712, cheapest item16756 item142972 item202105
+tool: 37571 items, total 187778438, cheapest item72352 item96954 item170706
+gem: 37405 items, total 185683768, cheapest item69760 item91578 item251084
+key: 37512 items, total 186789625, cheapest item2061 item28862 item40086
+rare: 89652
+common: 90004
+heavy: 89607
+light: 90074
+magic: 90380
+cursed: 90560
+blessed: 89839
+old: 89605
+new: 90162
+shiny: 90117
+report: 13643189 bytes
+```
+go:
+```
+weapon: 37546 items, total 186147280, cheapest item75262 item157664 item239799
+armor: 37327 items, total 186394258, cheapest item20101 item38138 item203969
+potion: 37202 items, total 185759404, cheapest item62587 item181602 item202831
+scroll: 37751 items, total 187447078, cheapest item16682 item96443 item221346
+food: 37686 items, total 187843712, cheapest item16756 item142972 item202105
+tool: 37571 items, total 187778438, cheapest item72352 item96954 item170706
+gem: 37405 items, total 185683768, cheapest item69760 item91578 item251084
+key: 37512 items, total 186789625, cheapest item2061 item28862 item40086
+rare: 89652
+common: 90004
+heavy: 89607
+light: 90074
+magic: 90380
+cursed: 90560
+blessed: 89839
+old: 89605
+new: 90162
+shiny: 90117
+report: 13643189 bytes
+```
+python:
+```
+weapon: 37546 items, total 186147280, cheapest item75262 item157664 item239799
+armor: 37327 items, total 186394258, cheapest item20101 item38138 item203969
+potion: 37202 items, total 185759404, cheapest item62587 item181602 item202831
+scroll: 37751 items, total 187447078, cheapest item16682 item96443 item221346
+food: 37686 items, total 187843712, cheapest item16756 item142972 item202105
+tool: 37571 items, total 187778438, cheapest item72352 item96954 item170706
+gem: 37405 items, total 185683768, cheapest item69760 item91578 item251084
+key: 37512 items, total 186789625, cheapest item2061 item28862 item40086
+rare: 89652
+common: 90004
+heavy: 89607
+light: 90074
+magic: 90380
+cursed: 90560
+blessed: 89839
+old: 89605
+new: 90162
+shiny: 90117
+report: 13643189 bytes
 ```

@@ -1,0 +1,38 @@
+-- Allocation: binary trees built and walked, then freed (same work as the C, C++, Rust,
+-- Go and Python versions). 4.2M short-lived objects per depth row, and one long-lived tree.
+object Node
+    left: Node? = empty
+    right: Node? = empty
+end
+
+task make(d: int) -> Node
+    when d == 0 => give Node()
+    give Node(left: make(d - 1), right: make(d - 1))
+end
+
+task count(n: Node) -> int
+    total = 1
+    l = n.left
+    when l != empty => total += count(l)
+    r = n.right
+    when r != empty => total += count(r)
+    give total
+end
+
+fixed MIN_DEPTH = 4
+fixed MAX_DEPTH = 16
+
+stretch = make(MAX_DEPTH + 1)
+show "stretch tree of depth ${MAX_DEPTH + 1}: ${count(stretch)} nodes"
+long_lived = make(MAX_DEPTH)
+d = MIN_DEPTH
+loop while d <= MAX_DEPTH
+    trees = 1 << (MAX_DEPTH - d + MIN_DEPTH)
+    nodes = 0
+    loop i from 0 until trees
+        nodes += count(make(d))
+    end
+    show "$trees trees of depth $d: $nodes nodes"
+    d += 2
+end
+show "long-lived tree of depth $MAX_DEPTH: ${count(long_lived)} nodes"

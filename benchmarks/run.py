@@ -20,7 +20,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-BENCHES = ["fib", "sieve", "nbody", "sort", "strings_maps", "entities"]
+BENCHES = ["fib", "sieve", "nbody", "sort", "strings_maps", "entities", "trees", "records"]
 NOTES = {
     "fib": "recursive calls, fib(35)",
     "sieve": "sieve of Eratosthenes to 20M (bool list)",
@@ -28,6 +28,8 @@ NOTES = {
     "sort": "sort 2M integers (Soarer: runtime pattern-defeating quicksort; C: libc qsort with a comparison callback; C++: std::sort; Rust: sort_unstable; Go: slices.Sort; Python: timsort)",
     "strings_maps": "1M string concatenations + hash-map counts; join/split 200k items",
     "entities": "1M entity update, 30 serial steps (parallel version: benchmarks/micro/entities_parallel.soar)",
+    "trees": "binary trees: 29M nodes allocated, walked and freed (C: malloc/free; C++: unique_ptr; Rust: Box; Go: GC)",
+    "records": "300k objects with strings and tag lists: grouped in a map, tags counted, groups sorted by price, 13.6 MB report",
 }
 
 

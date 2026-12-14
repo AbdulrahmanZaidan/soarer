@@ -1,0 +1,51 @@
+-- Objects, strings and collections: 300,000 records with names and tag lists, grouped by
+-- category in a map, tags counted, each group sorted by price, and a text report built
+-- (same work as the C, C++, Rust, Go and Python versions).
+object Item
+    id: int
+    name: str
+    category: str
+    tags: [str]
+    price: int
+end
+
+CATEGORIES = ["weapon", "armor", "potion", "scroll", "food", "tool", "gem", "key"]
+TAGS = ["rare", "common", "heavy", "light", "magic", "cursed", "blessed", "old", "new", "shiny"]
+
+items: [Item] = []
+seed = 12345
+loop i from 0 until 300_000
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    tags = [TAGS[seed % 10], TAGS[(seed / 10) % 10], TAGS[(seed / 100) % 10]]
+    items.push(Item(i, "item" + str(i), CATEGORIES[(seed / 1000) % 8], tags, (seed / 8000) % 10000))
+end
+
+by_category: {str: [Item]} = {}
+tag_counts: {str: int} = {}
+each it in items
+    when not by_category.has(it.category) => by_category[it.category] = []
+    by_category[it.category].push(it)
+    each t in it.tags
+        tag_counts[t] = (tag_counts.get(t) ?? 0) + 1
+    end
+end
+
+each c in CATEGORIES
+    xs = by_category[c]
+    sort_by(xs, (a, b) => a.price < b.price or (a.price == b.price and a.id < b.id))
+    total = 0
+    each x in xs
+        total += x.price
+    end
+    show "$c: ${xs.len} items, total $total, cheapest ${xs[0].name} ${xs[1].name} ${xs[2].name}"
+end
+each t in TAGS
+    show "$t: ${tag_counts[t]}"
+end
+
+lines: [str] = []
+each x in items
+    lines.push("${x.id};${x.name};${x.category};${x.price};${x.tags.join("|")}")
+end
+report = lines.join("\n")
+show "report: ${report.len} bytes"

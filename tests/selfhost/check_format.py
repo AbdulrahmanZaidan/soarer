@@ -1,5 +1,5 @@
-"""Checks `soarer format` and `soarer lint` of the self-hosted compiler (build/soarer)
-against the Python toolchain (compiler/soarer/fmt.py and cli.py).
+"""Checks `soarer format`, `soarer lint` and `soarer docs` of the self-hosted compiler
+(build/soarer) against the Python toolchain (compiler/soarer/fmt.py, docgen.py and cli.py).
 
 `format`: every .soar file of the repository, and mangled copies of them (lines re-indented
 at random, tabs, trailing spaces, extra blank lines, Windows line ends), are formatted by
@@ -8,6 +8,9 @@ without --check.
 
 `lint`: run by both on a sample of the files and of the mangled copies; the output and the
 exit status must be the same.
+
+`docs`: both write the pages for all the files (except those made to stop the parser, on
+which the Python version fails); the pages must be the same.
 
     python3 tests/selfhost/check_format.py [--native PATH] [--seed N] [--copies N]
 """
@@ -85,10 +88,13 @@ def main():
     tmp = tempfile.mkdtemp(prefix="soarer-fmtcheck-")
     try:
         src = os.path.join(tmp, "src")
+        stoppers = set()      # files made to stop the parser (the Python docs command fails on them)
         for i, f in enumerate(files):
             with open(f, "rb") as fh:
                 data = fh.read()
             name = f"f{i:04d}"
+            if os.path.basename(f).startswith("_too_many"):
+                stoppers.add(name)
             dst = os.path.join(src, "orig", name + ".soar")
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as fh:
@@ -134,12 +140,25 @@ def main():
                 problems.append(f"lint {rel}: native {r[0]!r:.1500} vs Python {r[1]!r:.1500}")
             else:
                 lint_same += 1
+        # docs
+        doc_files = [k for k in sorted(tree(src)) if os.path.basename(k)[:-5] not in stoppers]
+        pages = {}
+        for side, python in (("native", False), ("python", True)):
+            d = os.path.join(tmp, "docs-" + side)
+            r = run(([] if python else [native]) + ["docs"] + doc_files + ["-o", d], src, python)
+            if r[0] != 0:
+                problems.append(f"docs ({side}) failed: {r[2][-1500:]}")
+            pages[side] = tree(d) if os.path.isdir(d) else {}
+        if pages["native"] != pages["python"]:
+            diff = sorted(k for k in set(pages["native"]) | set(pages["python"])
+                          if pages["native"].get(k) != pages["python"].get(k))
+            problems.append(f"docs: {len(diff)} page(s) differ, e.g. {diff[:5]}")
         if problems:
             for p in problems[:10]:
                 print(p)
             sys.exit(f"format: {len(problems)} difference(s)")
         print(f"format: {n_files} files formatted alike (with and without --check); "
-              f"lint: {lint_same}/{len(sample)} files alike")
+              f"lint: {lint_same}/{len(sample)} files alike; docs: {len(pages['native'])} pages alike")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

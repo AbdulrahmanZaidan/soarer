@@ -230,7 +230,8 @@ The registry is a directory: by default `~/.soarer/registry`, or the path in `SO
 
 `soarer docs [paths] [-o dir]` writes HTML pages for the public declarations of each module,
 using the `--` comments directly above them, with search and a dark theme. Without paths it
-documents the standard library.
+documents the standard library. It is part of the self-hosted compiler
+(`selfhost/docgen.soar`): the standard library's pages take about 0.01 s.
 
 ## Editor support
 

@@ -17,6 +17,7 @@ use project
 use json
 use split
 use fmt
+use docgen
 
 fixed VERSION = "0.1.0"
 fixed RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
@@ -775,6 +776,7 @@ task usage() -> str
          "  test      run test programs (default: tests/); -j N, -k TEXT, -v, --release\n" +
          "  format    re-indent and tidy source files in place (--check: only report)\n" +
          "  lint      report warnings and style issues\n" +
+         "  docs      HTML API documentation from doc comments (default: stdlib; -o DIR)\n" +
          "  new       create a project;  add NAME [VERSION] [--path DIR], remove NAME, update, publish\n\n" +
          "options for build: -o FILE, --release, --emit-ir FILE, --keep-ir, -g, --freestanding,\n" +
          "  --target TRIPLE, -q\n" +
@@ -1111,12 +1113,40 @@ task cmd_lint(argv: [str]) -> int
     give when issues > 0 => 1 otherwise 0
 end
 
+-- `soarer docs [paths] [-o DIR]`: HTML API documentation (default: stdlib, into docs-api)
+task cmd_docs(argv: [str]) -> int
+    paths: [str] = []
+    out = "docs-api"
+    k = 2
+    loop while k < argv.len
+        a = argv[k]
+        when a == "-o" or a == "--output"
+            when k + 1 >= argv.len => fail "soarer docs: `$a` needs a folder"
+            out = argv[k + 1]
+            k += 2
+            skip
+        end
+        when a.startsWith("--output=")
+            out = a["--output=".len..<a.len]
+        otherwise when a.startsWith("-") and a != "-"
+            fail "soarer docs: unknown option `$a`"
+        otherwise
+            paths.push(a)
+        end
+        k += 1
+    end
+    files = soar_files(when paths.len > 0 => paths otherwise ["stdlib"])
+    show "wrote documentation to ${generate_docs(files, out)}"
+    give 0
+end
+
 task main_cli(argv: [str]) -> int
     when argv.len >= 2 and ["new", "add", "remove", "update", "publish"].contains(argv[1])
         give cmd_project(argv)
     end
     when argv.len >= 2 and argv[1] == "format" => give cmd_format(argv)
     when argv.len >= 2 and argv[1] == "lint" => give cmd_lint(argv)
+    when argv.len >= 2 and argv[1] == "docs" => give cmd_docs(argv)
     when argv.len >= 2 and (argv[1] == "test" or argv[1] == "__test-one")
         home = find_home()
         when argv[1] == "test" => give cmd_test(home, argv)
@@ -1142,7 +1172,7 @@ end
 
 task unknown_command(cmd: str) -> int
     fail "soarer: `$cmd` is not a command of the self-hosted compiler yet " +
-         "(it has build, run, check, test, format, lint, new, add, remove, update and publish)" +
+         "(it has build, run, check, test, format, lint, docs, new, add, remove, update and publish)" +
          "\n  help: the Python toolchain (bin/soarer) has every command"
 end
 

@@ -1,0 +1,237 @@
+-- `soarer docs`: HTML API documentation from `--` doc comments, as compiler/soarer/docgen.py
+-- writes it (the two must write the same pages).
+--
+-- A doc comment is the block of `--` lines directly above a declaration.
+use parser
+use fmt
+use fs
+use loader
+
+CSS = "\n:root{--bg:#fff;--fg:#1d2330;--mut:#5b6478;--acc:#7a3cff;--code:#f3f1fb;--line:#e4e2ee}\n" +
+      "@media (prefers-color-scheme:dark){:root{--bg:#14151c;--fg:#e6e6ef;--mut:#9aa0b4;--acc:#b28cff;" +
+      "--code:#1f2030;--line:#2a2b3a}}\n" +
+      "body{font:16px/1.55 system-ui,sans-serif;background:var(--bg);color:var(--fg);margin:0;" +
+      "display:flex}\n" +
+      "nav{width:240px;padding:20px;border-right:1px solid var(--line);height:100vh;overflow:auto;" +
+      "position:sticky;top:0}\n" +
+      "main{padding:24px 40px;max-width:900px}\n" +
+      "a{color:var(--acc);text-decoration:none} code,pre{font-family:ui-monospace,Menlo,monospace;" +
+      "background:var(--code)}\n" +
+      "pre{padding:10px 14px;border-radius:8px;overflow:auto} .item{border-top:1px solid var(--line);" +
+      "padding:10px 0}\n" +
+      ".kind{color:var(--mut);font-size:13px;text-transform:uppercase;letter-spacing:.05em}\n" +
+      "input{width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--line);" +
+      "background:var(--bg);color:var(--fg)}\n"
+
+-- html.escape
+task escape(s: str) -> str
+    when not (s.contains("&") or s.contains("<") or s.contains(">") or s.contains("\"") or s.contains("'"))
+        give s
+    end
+    e = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    give e.replace("\"", "&quot;").replace("'", "&#x27;")
+end
+
+-- the doc comment above line LINE_NO (from 1), skipping attribute lines
+task doc_above(lines: [str], line_no: int) -> str
+    out: [str] = []
+    i = line_no - 2
+    loop while i >= 0 and strip(lines[i]).startsWith("@")
+        i -= 1
+    end
+    loop while i >= 0 and strip(lines[i]).startsWith("--")
+        t = strip(lines[i])
+        out.push(strip(t[2..<t.len]))
+        i -= 1
+    end
+    rev: [str] = []
+    k = out.len - 1
+    loop while k >= 0
+        rev.push(out[k])
+        k -= 1
+    end
+    give rev.join("\n")
+end
+
+shape Member
+    kind: str
+    sig: str
+    doc: str
+end
+
+shape Item
+    kind: str
+    name: str
+    sig: str
+    doc: str
+    members: [Member]
+end
+
+object DocModule
+    name: str
+    head: str = ""
+    items: [Item] = []
+end
+
+-- the line (from 1) of byte offset OFF in TEXT
+task line_at_offset(starts: [int], off: int) -> int
+    lo = 0
+    hi = starts.len - 1
+    loop while lo < hi
+        mid = (lo + hi + 1) / 2
+        when starts[mid] <= off
+            lo = mid
+        otherwise
+            hi = mid - 1
+        end
+    end
+    give lo + 1
+end
+
+-- `@cname(...)` and the spaces after it, at the start of a signature
+task drop_cname(sig: str) -> str
+    when not sig.startsWith("@cname(") => give sig
+    i = 7
+    loop while i < sig.len and sig[i] != 41
+        i += 1
+    end
+    when i >= sig.len => give sig
+    i += 1
+    loop while i < sig.len and is_space(sig[i])
+        i += 1
+    end
+    give sig[i..<sig.len]
+end
+
+task decl_kind(d: Node) -> str
+    give match d.kind
+        "FuncDecl" => "task"
+        "EnumDecl" => "choices"
+        "AliasDecl" => "alias"
+        "TypeDecl" => d.text
+        default => ""
+    end
+end
+
+task decl_name(d: Node) -> str => when d.kind == "TypeDecl" => d.text2 otherwise d.text
+
+task doc_module(path: str) -> DocModule
+    text = normalize_newlines(read_file(path))
+    lines = text.split("\n")
+    starts = [0]
+    loop i from 0 until text.len
+        when text[i] == 10 => starts.push(i + 1)
+    end
+    m = DocModule(module_name(path))
+    parsed = parse_text(text)
+    each s in parsed.body
+        decls: [Node] = [s]
+        when s.kind == "ForeignBlock" => decls = s.kids[1].kids
+        each d in decls
+            kind = decl_kind(d)
+            name = decl_name(d)
+            when kind == "" or name == "" or name.startsWith("_") => skip
+            ln = line_at_offset(starts, d.span.a)
+            sig = drop_cname(strip(lines[ln - 1]))
+            members: [Member] = []
+            when d.kind == "TypeDecl"
+                each f in d.kids[2].kids
+                    when f.text.startsWith("_") => skip
+                    fl = line_at_offset(starts, f.span.a)
+                    members.push(Member("field", strip(lines[fl - 1]), doc_above(lines, fl)))
+                end
+                each t in d.kids[3].kids
+                    when t.text.startsWith("_") => skip
+                    tl = line_at_offset(starts, t.span.a)
+                    members.push(Member("task", strip(lines[tl - 1]), doc_above(lines, tl)))
+                end
+            end
+            m.items.push(Item(kind, name, sig, doc_above(lines, ln), members))
+        end
+    end
+    head: [str] = []
+    each l in lines
+        when not l.startsWith("--") => stop
+        head.push(strip(l[2..<l.len]))
+    end
+    m.head = head.join("\n")
+    give m
+end
+
+-- the file name without its folder and extension (os.path.splitext(os.path.basename(f))[0])
+task module_name(path: str) -> str
+    base = path
+    k = base.len - 1
+    loop while k >= 0 and base[k] != 47
+        k -= 1
+    end
+    base = base[k + 1..<base.len]
+    dot = base.len - 1
+    loop while dot > 0 and base[dot] != 46
+        dot -= 1
+    end
+    -- a leading dot (".hidden") is not an extension
+    lead = 0
+    loop while lead < base.len and base[lead] == 46
+        lead += 1
+    end
+    when dot > 0 and dot >= lead => give base[0..<dot]
+    give base
+end
+
+-- writes the pages; gives the folder
+task generate_docs(files: [str], outdir: str) -> str
+    make_dirs(outdir)
+    mods: [DocModule] = []
+    each f in files
+        mods.push(doc_module(f))
+    end
+    nav_parts = ["<nav><h3>Modules</h3><input id=q placeholder='Search...' oninput='filter()'>"]
+    each m in mods
+        nav_parts.push("<p><a href='${m.name}.html'>${m.name}</a></p>")
+    end
+    nav_parts.push("</nav>")
+    nav = nav_parts.join("")
+    js = "<script>function filter(){var q=document.getElementById('q').value.toLowerCase();" +
+         "document.querySelectorAll('.item').forEach(function(e){e.style.display=" +
+         "e.textContent.toLowerCase().indexOf(q)>=0?'':'none'})}</script>"
+    each m in mods
+        body = ["<h1>${m.name}</h1><p>${escape(m.head)}</p>"]
+        each it in m.items
+            body.push("<div class=item id='${it.name}'><div class=kind>${it.kind}</div>" +
+                      "<pre>${escape(it.sig)}</pre><p>${escape(it.doc)}</p>")
+            each mb in it.members
+                body.push("<div style='margin-left:20px'><pre>${escape(mb.sig)}</pre>" +
+                          "<p>${escape(mb.doc)}</p></div>")
+            end
+            body.push("</div>")
+        end
+        page = "<!DOCTYPE html><html><head><meta charset=utf-8><title>${m.name} - Soarer API</title>" +
+               "<style>$CSS</style></head><body>$nav<main>${body.join("")}</main>$js</body></html>"
+        write_file(path_join(outdir, m.name + ".html"), page)
+    end
+    links: [str] = []
+    each m in mods
+        first = when m.head != "" => m.head.split("\n")[0] otherwise ""
+        links.push("<p><a href='${m.name}.html'>${m.name}</a> - ${escape(first)}</p>")
+    end
+    index = "<!DOCTYPE html><html><head><meta charset=utf-8><title>Soarer API</title>" +
+            "<style>$CSS</style></head>" +
+            "<body>$nav<main><h1>Soarer standard library</h1>${links.join("")}</main>$js</body></html>"
+    write_file(path_join(outdir, "index.html"), index)
+    give outdir
+end
+
+-- os.makedirs(path, exist_ok=True)
+task make_dirs(path: str)
+    when path == "" or is_dir(path) => give
+    k = path.len - 1
+    loop while k > 0 and path[k] == 47
+        k -= 1
+    end
+    loop while k > 0 and path[k] != 47
+        k -= 1
+    end
+    when k > 0 => make_dirs(path[0..<k])
+    make_dir(path)
+end

@@ -15,6 +15,7 @@
   a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
   debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
   which also lists measured experiments that did not help.
+- `soarer docs` is part of the self-hosted compiler too, and writes the same pages.
 - `soarer format` and `soarer lint` are part of the self-hosted compiler (no Python needed),
   with the same results as the Python versions: formatting every source folder takes
   0.14 s instead of 2.6 s, linting the compiler 1.3 s instead of 22 s.

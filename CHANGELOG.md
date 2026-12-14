@@ -2,6 +2,9 @@
 
 ## 0.2.0 (in progress)
 
+- New `scene` module (scene graph with weak parents) and `physics` module (spheres and
+  axis-aligned boxes, impulses with restitution and friction, stacking, ray casts), and
+  `FixedStep` in `time`; demo `examples/games/physics_playground.soar`.
 - Game foundations: `Mat4.inverse` and `determinant`, `Transform`, `quat_euler`,
   `quat_between`, planes, view frustums for culling, `screen_ray` and `ray_triangle` for
   picking, more `AABB` helpers (std math); new `mesh` module (built-in shapes, OBJ

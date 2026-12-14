@@ -1,0 +1,141 @@
+-- scene: a scene graph. Each `Node` has a name, a local `Transform` (relative to its
+-- parent), its children, and a weak reference to its parent (`get_parent()`), so a
+-- tree never keeps itself alive.
+--
+--   use scene
+--   root = Node("world")
+--   ship = root.add(Node("ship"))
+--   turret = ship.add(Node("turret"))
+--   turret.local = Transform(Vec3(0.0, 1.0, 0.0))
+--   each item in root.flatten()        -- (node, world matrix), parents first
+--       draw(item.0.tag, item.1)
+--   end
+use math
+
+object Node
+    name: str
+    local: Transform = Transform()
+    _parent: Weak<Node>
+    _attached: bool = false
+    children: [Node] = []
+    visible: bool = true        -- `flatten` skips hidden nodes and everything below them
+    tag: int = 0                -- free for the game: a mesh number, an entity index
+
+    -- Make `child` a child of this node (moving it from its old parent). Gives the child.
+    task add(child: Node) -> Node
+        when _is_or_below(child)
+            fail "cannot add `${child.name}` under `$name`: it would become its own ancestor"
+        end
+        child.detach()
+        child._parent = me
+        child._attached = true
+        children.push(child)
+        give child
+    end
+
+    task _is_or_below(n: Node) -> bool
+        when me == n
+            give true
+        end
+        p = get_parent()
+        give p != empty and p._is_or_below(n)
+    end
+
+    -- Take this node out of its parent's children (it keeps its own children).
+    task detach()
+        p = get_parent()
+        _attached = false
+        when p == empty
+            give
+        end
+        loop i from 0 until p.children.len
+            when p.children[i] == me
+                p.children.remove(i)
+                stop
+            end
+        end
+    end
+
+    -- The parent, or empty for a root (or when the parent has been freed).
+    task get_parent() -> Node?
+        when not _attached
+            give empty
+        end
+        give _parent.get()
+    end
+
+    task root() -> Node
+        p = get_parent()
+        give when p != empty => p.root() otherwise me
+    end
+
+    -- Local to world, through every parent: exact for any scales.
+    task world_matrix() -> Mat4
+        p = get_parent()
+        when p == empty
+            give local.matrix()
+        end
+        give p.world_matrix() * local.matrix()
+    end
+
+    -- A point given in this node's space, in world space.
+    task to_world(point: Vec3) -> Vec3 => world_matrix().point(point)
+
+    -- The first node named `n` in this subtree (depth-first, this node included).
+    task find(n: str) -> Node?
+        when name == n
+            give me
+        end
+        each c in children
+            r = c.find(n)
+            when r != empty
+                give r
+            end
+        end
+        give empty
+    end
+
+    -- Number of nodes in this subtree, this node included.
+    task count() -> int
+        total = 1
+        each c in children
+            total += c.count()
+        end
+        give total
+    end
+
+    -- Names from the root down to this node, separated by "/".
+    task path() -> str
+        p = get_parent()
+        when p == empty
+            give name
+        end
+        give p.path() + "/" + name
+    end
+
+    -- Every visible node of this subtree with its world matrix, parents before children,
+    -- each matrix computed once. This node's matrix includes its parents' transforms.
+    task flatten() -> [(Node, Mat4)]
+        out: [(Node, Mat4)] = []
+        when not visible
+            give out
+        end
+        p = get_parent()
+        base = when p != empty => p.world_matrix() otherwise mat4_identity()
+        stack: [(Node, Mat4)] = [(me, base * local.matrix())]
+        loop while stack.len > 0
+            item = stack.pop()
+            out.push(item)
+            -- reversed, so children come out in their order
+            k = item.0.children.len - 1
+            loop while k >= 0
+                c = item.0.children[k]
+                when c.visible
+                    stack.push((c, item.1 * c.local.matrix()))
+                end
+                k -= 1
+            end
+        end
+        give out
+    end
+end

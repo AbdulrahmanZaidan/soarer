@@ -5,11 +5,13 @@
 | prelude | always available | `show`/`ask` helpers, `clock`, `random`, `random_int`, `seed_random`, `args`, `env`, `read_line`, `min`, `max`, `clamp`, `abs`, `sign`, `map`, `filter`, `reduce`, `any`, `all`, `count`, `find_first`, `sum`, `product`, `min_of`, `max_of`, `join`, `range_list`, `zip`, `enumerate`, `reversed`, `unique`, `sort`, `sorted`, `sort_by`, `search`, `Error`, `Mutex`, `Atomic` |
 | math | `use math` | constants, trigonometry and other libm functions, vectors, quaternions, 4x4 matrices with inverse, `Transform`, colors, rectangles, boxes, rays, planes, view frustums, picking rays and collision tests |
 | mesh | `use mesh` | `Mesh` (vertices with normals and UVs, triangle indices), `mesh_cube`, `mesh_plane`, `mesh_sphere`, `parse_obj`, `load_obj`, smooth normals, transforms, bounds, ray picking |
+| scene | `use scene` | `Node` scene graph: local transforms, children, weak parents, `flatten` to world matrices, `find`, `path`, `detach` |
+| physics | `use physics` | `PhysicsWorld`, `Body` (spheres and axis-aligned boxes), `sphere_body`, `box_body`, contacts, impulses with restitution and friction, ray casts |
 | spatial | `use spatial` | `SpatialGrid`: broad-phase collision over 3D boxes (`insert`, `remove`, `query`, `pairs`) |
 | fs | `use fs` | `read_file`, `write_file`, `append_file`, `read_lines` (lazy), `exists`, `is_dir`, `file_size`, `remove_file`, `make_dir`, `list_dir`, `join_path`, `base_name`, `extension` |
 | json | `use json` | `parse_json`, `to_json`, the `Json` value type (`get`, `at`, `size`, `members`, `text_or`, `number_or`, `bool_or`, `is_null`), `json_object`, `with_member` |
 | net | `use net` | `connect`, `listen` (TCP `Connection` / `Listener`), `udp_open` (`UdpSocket`), `resolve`, `http_get`, `http_post`, `http_request` (HTTP/1.1, no TLS) |
-| time | `use time` | `now`, `local_time`, `utc_time`, `time_of`, `DateTime`, `format_time`, `iso_time`, `format_duration`, `Stopwatch`, `is_leap_year`, `days_in_month` |
+| time | `use time` | `now`, `local_time`, `utc_time`, `time_of`, `DateTime`, `format_time`, `iso_time`, `format_duration`, `Stopwatch`, `FixedStep` (a fixed-rate game step), `is_leap_year`, `days_in_month` |
 | window | `use window` | SDL2 window, keyboard and mouse input, 2D drawing, text, screenshots |
 | gl | `use gl` | OpenGL window/context and OpenGL functions |
 | ecs | `use ecs` | `World` with generational `Entity` handles, `Store<T>` component storage (a stale handle to a despawned entity never sees another entity's component) |

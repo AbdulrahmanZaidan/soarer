@@ -1,0 +1,149 @@
+-- Rigid-body physics with std physics, scene and time: towers of crates on static ground,
+-- a turret built as a scene graph (base -> head -> barrel) that aims at the mouse, and
+-- balls fired from the barrel tip. Physics runs at a fixed 120 steps per second whatever
+-- the frame rate. Click (or wait: with SOARER_FRAMES set, it fires on its own).
+use window
+use math
+use mesh
+use physics
+use scene
+use time
+
+fixed W = 960
+fixed H = 600
+
+shape DrawTri
+    p0: Vec2
+    p1: Vec2
+    p2: Vec2
+    depth: float
+    color: Color
+end
+
+task shade(c: Color, k: float) -> Color
+    give Color((c.r * k) as u8, (c.g * k) as u8, (c.b * k) as u8, 255)
+end
+
+task add_tris(tris: [DrawTri], m: Mesh, model: Mat4, vp: Mat4, eye: Vec3, light: Vec3, color: Color)
+    world: [Vec3] = []
+    clip: [Vec4] = []
+    each v in m.vertices
+        w = model.point(v.pos)
+        world.push(w)
+        clip.push(vp.transform(Vec4(w.x, w.y, w.z, 1.0)))
+    end
+    loop t from 0 until m.triangle_count()
+        ia = m.indices[t * 3]
+        ib = m.indices[t * 3 + 1]
+        ic = m.indices[t * 3 + 2]
+        ca = clip[ia]
+        cb = clip[ib]
+        cc = clip[ic]
+        when ca.w < 0.1 or cb.w < 0.1 or cc.w < 0.1
+            skip
+        end
+        a = world[ia]
+        n = (world[ib] - a).cross(world[ic] - a)
+        when n.dot(a - eye) >= 0.0
+            skip
+        end
+        k = 0.3 + 0.7 * max(0.0, n.normalized().dot(light.neg()))
+        tris.push(DrawTri(Vec2((ca.x / ca.w + 1.0) * W / 2.0, (1.0 - ca.y / ca.w) * H / 2.0),
+                          Vec2((cb.x / cb.w + 1.0) * W / 2.0, (1.0 - cb.y / cb.w) * H / 2.0),
+                          Vec2((cc.x / cc.w + 1.0) * W / 2.0, (1.0 - cc.y / cc.w) * H / 2.0),
+                          (ca.w + cb.w + cc.w) / 3.0, shade(color, k)))
+    end
+end
+
+cube = mesh_cube(1.0)
+ball_mesh = mesh_sphere(0.5, 6, 10)
+
+world = PhysicsWorld(1.5)
+world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(14.0, 0.5, 14.0), 0.0))
+-- three towers of crates
+loop t from 0 until 3
+    loop i from 0 until 6
+        b = world.add(box_body(Vec3(-5.0 + t as float * 5.0, 0.5 + i as float, -4.0), Vec3(0.5, 0.5, 0.5)))
+        world.bodies[b].tag = 1 + (t + i) % 3
+    end
+end
+
+-- the turret: rotating the head moves the barrel with it
+scene_root = Node("scene")
+base = scene_root.add(Node("turret base"))
+base.local = Transform(Vec3(0.0, 0.5, 9.0), Quat(), Vec3(1.6, 1.0, 1.6))
+head = scene_root.add(Node("turret head"))
+head.local = Transform(Vec3(0.0, 1.4, 9.0))
+barrel = head.add(Node("barrel"))
+barrel.local = Transform(Vec3(0.0, 0.0, -1.0), Quat(), Vec3(0.35, 0.35, 2.0))
+
+crate_colors = [rgb(120, 120, 120), rgb(240, 150, 70), rgb(230, 200, 90), rgb(200, 110, 80)]
+win = Window("Soarer physics", W, H)
+proj = mat4_perspective(radians(55.0), W / (H as float), 0.1, 200.0)
+eye = Vec3(0.0, 7.0, 18.0)
+view = mat4_look_at(eye, Vec3(0.0, 2.0, 0.0), Vec3(0.0, 1.0, 0.0))
+vp = proj * view
+inv_vp = vp.inverse() ?? mat4_identity()
+light = Vec3(-0.5, -1.0, -0.4).normalized()
+steps = FixedStep(1.0 / 120.0)
+auto = env("SOARER_FRAMES") != empty
+fired = 0
+loop while win.is_open()
+    win.poll()
+    frame_dt = when auto => 1.0 / 60.0 otherwise win.dt
+
+    -- aim the turret head at the point under the mouse on the ground
+    mx = when auto => W / 2.0 + sin(win.frame() as float * 0.05) * 250.0 otherwise win.mouse_x as float
+    my = when auto => H * 0.55 otherwise win.mouse_y as float
+    ray = screen_ray(mx, my, W as float, H as float, inv_vp)
+    hit = ray_plane(ray, plane_at(Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 0.0)))
+    target = when hit != empty => ray.at(hit) + Vec3(0.0, 1.0, 0.0) otherwise Vec3(0.0, 1.0, 0.0)
+    head.local = Transform(head.local.pos, quat_between(Vec3(0.0, 0.0, -1.0), target - head.local.pos))
+
+    shoot = when auto => win.frame() % 25 == 10 otherwise win.mouse_clicked()
+    when shoot
+        tip = barrel.to_world(Vec3(0.0, 0.0, -0.5))
+        dir = (tip - head.to_world(Vec3(0.0, 0.0, 0.0))).normalized()
+        shot = sphere_body(tip + dir * 0.4, 0.35, 3.0)
+        shot.restitution = 0.5
+        shot.vel = dir * 22.0
+        world.add(shot)
+        fired += 1
+    end
+
+    loop i from 0 until steps.advance(frame_dt)
+        world.step(steps.dt)
+    end
+
+    tris: [DrawTri] = []
+    each b in world.bodies
+        when b.box
+            col = when b.is_static() => rgb(52, 60, 84) otherwise crate_colors[b.tag]
+            add_tris(tris, cube, mat4_translate(b.pos) * mat4_scale(b.half * 2.0), vp, eye, light, col)
+        otherwise
+            d = b.radius * 2.0
+            model = mat4_translate(b.pos) * mat4_scale(Vec3(d, d, d))
+            add_tris(tris, ball_mesh, model, vp, eye, light, rgb(90, 200, 255))
+        end
+    end
+    each item in scene_root.flatten()
+        when item.0 != scene_root
+            add_tris(tris, cube, item.1, vp, eye, light, rgb(150, 230, 130))
+        end
+    end
+    tris.sort_by((x, y) => x.depth > y.depth)
+    verts: [Vertex] = []
+    verts.reserve(tris.len * 3)
+    each t in tris
+        verts.push(Vertex(t.p0.x as f32, t.p0.y as f32, t.color.r, t.color.g, t.color.b, 255))
+        verts.push(Vertex(t.p1.x as f32, t.p1.y as f32, t.color.r, t.color.g, t.color.b, 255))
+        verts.push(Vertex(t.p2.x as f32, t.p2.y as f32, t.color.r, t.color.g, t.color.b, 255))
+    end
+    win.clear(rgb(14, 16, 26))
+    win.draw_triangles(verts)
+    stats = "BODIES ${world.bodies.len}  CONTACTS ${world.contacts.len}  FIRED $fired"
+    win.draw_text(stats, 14.0, 14.0, 2.0, rgb(220, 225, 240))
+    win.draw_text("CLICK TO FIRE", 14.0, 36.0, 2.0, rgb(180, 190, 210))
+    win.present()
+end
+show "frames ${win.frame()}: ${world.bodies.len} bodies, $fired fired, ${world.contacts.len} contacts"

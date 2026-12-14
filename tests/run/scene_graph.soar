@@ -1,0 +1,62 @@
+-- The scene graph (std scene): world matrices through parents, flattening, finding,
+-- moving and detaching nodes, cycles refused, and no reference cycles left behind.
+use math
+use scene
+
+task near3(a: Vec3, b: Vec3) -> bool => (a - b).length() < 0.000001
+task r(x: float) -> float => round(x * 1000.0) / 1000.0 + 0.0     -- + 0.0 turns -0.0 into 0.0
+task r3(v: Vec3) -> str => "(${r(v.x)}, ${r(v.y)}, ${r(v.z)})"
+
+root = Node("world")
+ship = root.add(Node("ship"))
+ship.local = Transform(Vec3(10.0, 0.0, 0.0), quat_euler(0.0, PI / 2.0, 0.0), Vec3(2.0, 2.0, 2.0))
+turret = ship.add(Node("turret"))
+turret.local = Transform(Vec3(0.0, 1.0, 0.0))
+barrel = turret.add(Node("barrel"))
+barrel.local = Transform(Vec3(0.0, 0.0, -1.5), Quat(), Vec3(1.0, 1.0, 3.0))
+light = root.add(Node("light"))
+light.local = Transform(Vec3(0.0, 20.0, 0.0))
+
+show barrel.path(), root.count(), ship.count(), barrel.root().name
+show "barrel tip:", r3(barrel.to_world(Vec3(0.0, 0.0, -0.5)))
+show "matches combined transforms:", near3(barrel.to_world(Vec3(0.3, 0.2, 0.1)),
+     ship.local.combine(turret.local).point(barrel.local.point(Vec3(0.3, 0.2, 0.1))))
+
+each item in root.flatten()
+    origin = item.1.point(Vec3(0.0, 0.0, 0.0))
+    show item.0.name, r3(origin), near3(origin, item.0.to_world(Vec3(0.0, 0.0, 0.0)))
+end
+
+turret.visible = false
+names: [str] = []
+each item in root.flatten()
+    names.push(item.0.name)
+end
+show "hidden turret:", names
+turret.visible = true
+show "flatten from a child:", ship.flatten().len, r3(turret.flatten()[0].1.point(Vec3(0.0, 0.0, 0.0)))
+
+found = root.find("barrel")
+show "find:", found != empty, root.find("nothing") == empty
+when found != empty
+    show found.path()
+end
+
+-- moving a node keeps its local transform; its world position follows the new parent
+light.add(turret)
+show "moved:", turret.path(), ship.children.len, light.children.len, r3(barrel.to_world(Vec3(0.0, 0.0, 0.0)))
+turret.detach()
+show "detached:", turret.path(), turret.get_parent() == empty, light.children.len, root.count(),
+     turret.count()
+turret.detach()     -- already a root: nothing happens
+
+attempt
+    barrel.add(turret)
+recover err
+    show "error:", err
+end
+attempt
+    ship.add(ship)
+recover err
+    show "error:", err
+end

@@ -113,3 +113,42 @@ task days_in_month(y: int, m: int) -> int
         default => 31
     end
 end
+
+-- A fixed-rate game step: run physics at a steady rate whatever the frame rate, so the
+-- simulation behaves the same on every machine.
+--
+--   steps = FixedStep(1.0 / 60.0)
+--   loop while win.is_open()
+--       loop i from 0 until steps.advance(win.dt)
+--           world.step(steps.dt)
+--       end
+--       draw(steps.alpha())    -- 0..1: how far between the last two steps, to interpolate
+--   end
+object FixedStep
+    dt: float
+    max_steps: int = 8      -- after a long stall, drop the backlog instead of catching up
+    _acc: float = 0.0
+
+    task init(dt: float)
+        when dt <= 0.0
+            fail "the step must be positive, got $dt"
+        end
+        me.dt = dt
+    end
+
+    -- Add a frame's time; gives how many steps to run now.
+    task advance(frame_dt: float) -> int
+        _acc += max(frame_dt, 0.0)
+        n = 0
+        loop while _acc >= dt and n < max_steps
+            _acc -= dt
+            n += 1
+        end
+        when n == max_steps and _acc >= dt
+            _acc = 0.0
+        end
+        give n
+    end
+
+    task alpha() -> float => _acc / dt
+end

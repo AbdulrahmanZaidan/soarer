@@ -1,0 +1,12 @@
+ball rests: true bounced above 0.6: true speed 0.0
+crate rests: true x kept: 3.0 energy 0.0
+ground did not move: true contacts 2
+stack standing: true settled: true
+momentum kept: true energy kept: true
+velocities after: -5.0 1.0
+rough stopped: true after true icy speed: 5.0
+force: 2.0 impulse: 3.0
+ray hit body 2 at true
+ray miss: true
+steps: 3 0.5 0 1 8 0.0
+error: the step must be positive, got 0.0

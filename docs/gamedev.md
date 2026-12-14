@@ -2,7 +2,8 @@
 
 Soarer ships with the foundations for games: a window with input and 2D drawing, vector and
 matrix math with transforms, frustum culling and picking, triangle meshes with OBJ loading,
-a broad-phase collision grid, an entity-component store, custom allocators, parallel loops,
+a scene graph, rigid-body physics with a fixed time step, a broad-phase collision grid,
+an entity-component store, custom allocators, parallel loops,
 and direct OpenGL access. Everything below compiles and runs today; the demos are in
 [examples/games](../examples/games).
 
@@ -119,6 +120,65 @@ show ship.triangle_count(), ship.vertices[0].normal      -- 1 (0.0, 0.0, 1.0)
 a typical object; then the exact test runs only on the pairs the grid returns.
 `tests/run/spatial_grid.soar` checks it against a brute-force search.
 
+## Scene graph
+
+`use scene` gives `Node`: a name, a `local` transform relative to its parent, `children`,
+`visible` and a free `tag`. Parents are held weakly, so a tree never forms a reference cycle.
+
+```soarer
+use math
+use scene
+
+root = Node("world")
+ship = root.add(Node("ship"))
+ship.local = Transform(Vec3(10.0, 0.0, 0.0), quat_euler(0.0, PI / 2.0, 0.0))
+gun = ship.add(Node("gun"))
+gun.local = Transform(Vec3(0.0, 0.0, -2.0))
+show gun.path(), gun.to_world(Vec3(0.0, 0.0, 0.0))      -- world/ship/gun, about (8, 0, 0)
+each item in root.flatten()                             -- (node, world matrix), parents first
+    show item.0.name
+end
+```
+
+Also `detach()`, `get_parent()`, `root()`, `find(name)`, `count()` and `world_matrix()`.
+`add` moves a node from its old parent and refuses to make a node its own ancestor.
+
+## Physics
+
+`use physics` gives `PhysicsWorld` with `Body` values: spheres (`sphere_body(pos, radius,
+mass)`) and axis-aligned boxes (`box_body(pos, half_size, mass)`); mass 0 makes a body
+static. `step(dt)` applies gravity and forces, finds contacts through a `SpatialGrid`, and
+resolves them with impulses (restitution and friction per body), then pushes overlapping
+bodies apart. A final bottom-up pass treats each supporting body as immovable, so stacks
+come to rest. `contacts` lists what touched in the last step; `raycast(ray)` finds the
+nearest body; `apply_force` and `apply_impulse` push bodies; `kinetic_energy()` shows
+when a scene has settled.
+
+`FixedStep(dt)` from `use time` runs the simulation at a steady rate whatever the frame rate:
+
+```soarer
+use math
+use physics
+use time
+
+world = PhysicsWorld()
+world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))     -- static ground
+ball = world.add(sphere_body(Vec3(0.0, 5.0, 0.0), 0.5))
+steps = FixedStep(1.0 / 60.0)
+loop frame from 0 until 180
+    loop i from 0 until steps.advance(1.0 / 60.0)      -- in a game: win.dt
+        world.step(steps.dt)
+    end
+end
+show round(world.bodies[ball].pos.y * 100.0) / 100.0   -- 0.5: resting on the ground
+```
+
+Limits, for now: bodies do not rotate (fine for characters, crates and projectiles, not for
+tumbling objects), boxes stay axis-aligned, and there is no continuous collision detection,
+so a small body moving more than its own size in one step can pass through a thin one. Use
+a smaller step for fast projectiles. `tests/run/physics_sim.soar` checks resting, stacking,
+conservation of momentum and energy, friction, forces and ray casts.
+
 ## Entities and components
 
 `use ecs` gives generational entity handles and sparse-set component stores. A despawned
@@ -211,6 +271,7 @@ Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way w
 | `allocators.soar` | arena vs pool vs reference-counted allocation |
 | `gpu_interop.soar` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
 | `scene_picking.soar` | 400 moving bodies from `mesh` shapes: transforms, a `SpatialGrid` finding the ones that touch, frustum culling, and mouse picking against bounding boxes then triangles |
+| `physics_playground.soar` | crate towers knocked down by balls from a turret built as a scene graph that aims at the mouse; physics at a fixed 120 steps per second |
 | `gpu_particles.soar` | 100k particles simulated with `f32x4` SIMD vectors, drawn by OpenGL straight from the simulation's list; checked against a scalar version |
 
 ```bash

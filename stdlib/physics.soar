@@ -1,0 +1,321 @@
+-- physics: rigid bodies for games. Spheres and axis-aligned boxes fall under gravity,
+-- collide, bounce and come to rest on each other and on static bodies. A `SpatialGrid`
+-- finds the pairs that might touch; contacts are solved with impulses (no rotation:
+-- bodies keep their orientation, as for characters, crates and projectiles).
+--
+--   use physics
+--   world = PhysicsWorld()
+--   world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))   -- static ground
+--   ball = world.add(sphere_body(Vec3(0.0, 5.0, 0.0), 0.5))
+--   steps = FixedStep(1.0 / 60.0)
+--   loop ...
+--       loop i from 0 until steps.advance(frame_seconds)
+--           world.step(steps.dt)
+--       end
+--       show world.bodies[ball].pos
+use math
+use spatial
+
+fixed SLOP = 0.002     -- overlap left in place, so resting contacts stay found
+
+object Body
+    pos: Vec3
+    vel: Vec3 = Vec3(0.0, 0.0, 0.0)
+    box: bool = false           -- an axis-aligned box of half size `half`, else a sphere
+    radius: float = 0.5
+    half: Vec3 = Vec3(0.5, 0.5, 0.5)
+    mass: float = 1.0           -- 0 makes a static body: it never moves
+    restitution: float = 0.3    -- bounciness: 0 stops dead, 1 keeps all its speed
+    friction: float = 0.5
+    tag: int = 0                -- free for the game
+    _force: Vec3 = Vec3(0.0, 0.0, 0.0)
+
+    task is_static() -> bool => mass <= 0.0
+    task inv_mass() -> float => when mass > 0.0 => 1.0 / mass otherwise 0.0
+    task bounds() -> AABB
+        e = when box => half otherwise Vec3(radius, radius, radius)
+        give AABB(pos - e, pos + e)
+    end
+    -- A force for the next step only (in newtons, with mass in kilograms).
+    task apply_force(f: Vec3)
+        _force = _force + f
+    end
+    -- A sudden change of momentum, such as a jump or a hit.
+    task apply_impulse(j: Vec3)
+        vel = vel + j * inv_mass()
+    end
+end
+
+task sphere_body(pos: Vec3, radius: float, mass: float = 1.0) -> Body
+    b = Body(pos)
+    b.radius = radius
+    b.mass = mass
+    give b
+end
+
+task box_body(pos: Vec3, half: Vec3, mass: float = 1.0) -> Body
+    b = Body(pos)
+    b.box = true
+    b.half = half
+    b.mass = mass
+    give b
+end
+
+-- Two bodies touching: `normal` points from `a` to `b`, `depth` is how far they overlap.
+shape Contact
+    a: int
+    b: int
+    normal: Vec3
+    depth: float
+    point: Vec3
+end
+
+-- The point of the box nearest to `p` (p itself when it is inside).
+task _closest_in_box(p: Vec3, lo: Vec3, hi: Vec3) -> Vec3
+    give Vec3(clamp(p.x, lo.x, hi.x), clamp(p.y, lo.y, hi.y), clamp(p.z, lo.z, hi.z))
+end
+
+-- Sphere `a` against box `b`: (normal from the sphere to the box, depth, point), or empty.
+task _sphere_box(c: Vec3, r: float, lo: Vec3, hi: Vec3) -> (Vec3, float, Vec3)?
+    q = _closest_in_box(c, lo, hi)
+    d = q - c
+    l2 = d.length_sq()
+    when l2 > 0.0
+        when l2 >= r * r
+            give empty
+        end
+        l = sqrt(l2)
+        give (d / l, r - l, q)
+    end
+    -- the centre is inside the box: leave through the nearest face
+    gaps = [c.x - lo.x, hi.x - c.x, c.y - lo.y, hi.y - c.y, c.z - lo.z, hi.z - c.z]
+    best = 0
+    loop i from 1 until 6
+        when gaps[i] < gaps[best]
+            best = i
+        end
+    end
+    axes = [Vec3(1.0, 0.0, 0.0), Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, -1.0, 0.0),
+            Vec3(0.0, 0.0, 1.0), Vec3(0.0, 0.0, -1.0)]
+    give (axes[best], r + gaps[best], c)
+end
+
+-- Box against box: the axis of least overlap.
+task _box_box(a: Body, b: Body) -> (Vec3, float, Vec3)?
+    d = b.pos - a.pos
+    ox = a.half.x + b.half.x - abs(d.x)
+    oy = a.half.y + b.half.y - abs(d.y)
+    oz = a.half.z + b.half.z - abs(d.z)
+    when ox <= 0.0 or oy <= 0.0 or oz <= 0.0
+        give empty
+    end
+    lo = Vec3(max(a.pos.x - a.half.x, b.pos.x - b.half.x), max(a.pos.y - a.half.y, b.pos.y - b.half.y),
+              max(a.pos.z - a.half.z, b.pos.z - b.half.z))
+    hi = Vec3(min(a.pos.x + a.half.x, b.pos.x + b.half.x), min(a.pos.y + a.half.y, b.pos.y + b.half.y),
+              min(a.pos.z + a.half.z, b.pos.z + b.half.z))
+    point = (lo + hi) * 0.5
+    when ox <= oy and ox <= oz
+        give (Vec3(when d.x >= 0.0 => 1.0 otherwise -1.0, 0.0, 0.0), ox, point)
+    end
+    when oy <= oz
+        give (Vec3(0.0, when d.y >= 0.0 => 1.0 otherwise -1.0, 0.0), oy, point)
+    end
+    give (Vec3(0.0, 0.0, when d.z >= 0.0 => 1.0 otherwise -1.0), oz, point)
+end
+
+-- (normal from a to b, depth, point) when the two bodies overlap.
+task collide(a: Body, b: Body) -> (Vec3, float, Vec3)?
+    when not a.box and not b.box
+        d = b.pos - a.pos
+        r = a.radius + b.radius
+        l2 = d.length_sq()
+        when l2 >= r * r
+            give empty
+        end
+        l = sqrt(l2)
+        n = when l > 0.0 => d / l otherwise Vec3(0.0, 1.0, 0.0)
+        give (n, r - l, a.pos + n * a.radius)
+    end
+    when not a.box
+        give _sphere_box(a.pos, a.radius, b.pos - b.half, b.pos + b.half)
+    end
+    when not b.box
+        h = _sphere_box(b.pos, b.radius, a.pos - a.half, a.pos + a.half)
+        when h == empty
+            give empty
+        end
+        give (h.0.neg(), h.1, h.2)
+    end
+    give _box_box(a, b)
+end
+
+object PhysicsWorld
+    gravity: Vec3 = Vec3(0.0, -9.81, 0.0)
+    bodies: [Body] = []
+    contacts: [Contact] = []    -- the contacts found by the last step
+    iterations: int = 6         -- solver passes per step: more is stiffer stacking
+    _grid: SpatialGrid = SpatialGrid(2.0)
+
+    -- `cell`: the broad-phase grid's cell size, about the size of a typical body.
+    task init(cell: float = 2.0)
+        _grid = SpatialGrid(cell)
+    end
+
+    -- Add a body; gives its index in `bodies`.
+    task add(b: Body) -> int
+        bodies.push(b)
+        give bodies.len - 1
+    end
+
+    task step(dt: float)
+        when dt <= 0.0
+            give
+        end
+        -- semi-implicit Euler: velocity first, then position with the new velocity
+        each b in bodies
+            when b.is_static()
+                b._force = Vec3(0.0, 0.0, 0.0)
+                skip
+            end
+            b.vel = b.vel + (gravity + b._force * b.inv_mass()) * dt
+            b.pos = b.pos + b.vel * dt
+            b._force = Vec3(0.0, 0.0, 0.0)
+        end
+        _find_contacts()
+        loop k from 0 until iterations
+            each c in contacts
+                _resolve(c, dt, false)
+            end
+        end
+        -- shock propagation: one last pass from the bottom up in which the lower body of
+        -- each supporting contact counts as immovable, so a stack stops as a whole
+        -- instead of keeping a little of each step's fall
+        when gravity.length_sq() > 0.0
+            down = gravity.normalized()
+            order: [(float, int)] = []
+            each i, c in contacts
+                order.push((-(bodies[c.a].pos + bodies[c.b].pos).dot(down), i))
+            end
+            order.sort_by((x, y) => x.0 < y.0)
+            each o in order
+                _resolve(contacts[o.1], dt, true)
+            end
+        end
+        -- push overlapping bodies apart, measuring each overlap again on every pass, so a
+        -- correction that pushes a body into the next one is fixed too (stacks)
+        loop k from 0 until iterations
+            moved = false
+            each c in contacts
+                a = bodies[c.a]
+                b = bodies[c.b]
+                hit = collide(a, b)
+                when hit == empty or hit.1 <= SLOP
+                    skip
+                end
+                corr = (hit.1 - SLOP) * 0.8 / (a.inv_mass() + b.inv_mass())
+                a.pos = a.pos - hit.0 * (corr * a.inv_mass())
+                b.pos = b.pos + hit.0 * (corr * b.inv_mass())
+                moved = true
+            end
+            when not moved
+                stop
+            end
+        end
+    end
+
+    task _find_contacts()
+        contacts.clear()
+        _grid.clear()
+        each i, b in bodies
+            _grid.insert(i, b.bounds())
+        end
+        each pair in _grid.pairs()
+            i = min(pair.0, pair.1)
+            j = max(pair.0, pair.1)
+            a = bodies[i]
+            b = bodies[j]
+            when a.is_static() and b.is_static()
+                skip
+            end
+            hit = collide(a, b)
+            when hit != empty
+                contacts.push(Contact(i, j, hit.0, hit.1, hit.2))
+            end
+        end
+    end
+
+    task _resolve(c: Contact, dt: float, shock: bool)
+        a = bodies[c.a]
+        b = bodies[c.b]
+        ia = a.inv_mass()
+        ib = b.inv_mass()
+        when shock
+            down = gravity.normalized()
+            support = c.normal.dot(down)
+            when abs(support) < 0.7
+                give        -- a side contact: nothing rests on it
+            end
+            -- the normal points from a to b: along gravity means b is below a
+            when support > 0.0
+                ib = 0.0
+            otherwise
+                ia = 0.0
+            end
+            when ia + ib == 0.0
+                give
+            end
+        end
+        rv = b.vel - a.vel
+        vn = rv.dot(c.normal)
+        when vn >= 0.0
+            give        -- already separating
+        end
+        -- slow contacts do not bounce, so resting bodies settle instead of jittering
+        e = when -vn > 9.81 * dt * 4.0 => min(a.restitution, b.restitution) otherwise 0.0
+        j = -(1.0 + e) * vn / (ia + ib)
+        imp = c.normal * j
+        a.vel = a.vel - imp * ia
+        b.vel = b.vel + imp * ib
+        -- friction along the sliding direction, at most mu times the normal impulse
+        rv = b.vel - a.vel
+        tang = rv - c.normal * rv.dot(c.normal)
+        tl = tang.length()
+        when tl > 0.000001
+            t = tang / tl
+            jt = -rv.dot(t) / (ia + ib)
+            mu = sqrt(a.friction * b.friction)
+            jt = clamp(jt, -j * mu, j * mu)
+            fimp = t * jt
+            a.vel = a.vel - fimp * ia
+            b.vel = b.vel + fimp * ib
+        end
+    end
+
+    -- The nearest body the ray hits: (index, distance), or empty.
+    task raycast(ray: Ray) -> (int, float)?
+        best = -1
+        dist = 0.0
+        each i, b in bodies
+            d = when b.box => ray_aabb(ray, b.bounds()) otherwise ray_sphere(ray, b.pos, b.radius)
+            when d != empty and (best < 0 or d < dist)
+                best = i
+                dist = d
+            end
+        end
+        when best < 0
+            give empty
+        end
+        give (best, dist)
+    end
+
+    -- Total kinetic energy of the moving bodies (useful to see when a scene has settled).
+    task kinetic_energy() -> float
+        total = 0.0
+        each b in bodies
+            when not b.is_static()
+                total += 0.5 * b.mass * b.vel.length_sq()
+            end
+        end
+        give total
+    end
+end

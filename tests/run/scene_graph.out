@@ -1,0 +1,16 @@
+world/ship/turret/barrel 5 3 world
+barrel tip: (4.0, 2.0, 0.0)
+matches combined transforms: true
+world (0.0, 0.0, 0.0) true
+ship (10.0, 0.0, 0.0) true
+turret (10.0, 2.0, 0.0) true
+barrel (7.0, 2.0, 0.0) true
+light (0.0, 20.0, 0.0) true
+hidden turret: ["world", "ship", "light"]
+flatten from a child: 3 (10.0, 2.0, 0.0)
+find: true true
+world/ship/turret/barrel
+moved: world/light/turret 0 1 (0.0, 21.0, -1.5)
+detached: turret true 0 3 2
+error: cannot add `turret` under `barrel`: it would become its own ancestor
+error: cannot add `ship` under `ship`: it would become its own ancestor

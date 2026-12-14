@@ -1,0 +1,119 @@
+-- Rigid bodies (std physics) and the fixed game step (std time): falling, resting,
+-- stacking, conserving momentum, static bodies, friction and ray casts.
+use math
+use physics
+use time
+
+task r3(x: float) -> float => round(x * 1000.0) / 1000.0
+
+-- a ball and a crate dropped on static ground settle on it and stop
+world = PhysicsWorld()
+ground = world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))
+ball = world.add(sphere_body(Vec3(0.0, 5.0, 0.0), 0.5))
+crate = world.add(box_body(Vec3(3.0, 2.0, 0.0), Vec3(0.5, 0.5, 0.5), 2.0))
+steps = FixedStep(1.0 / 60.0)
+peak_after_bounce = 0.0
+landed = false
+loop f from 0 until 240
+    loop i from 0 until steps.advance(1.0 / 60.0)
+        world.step(steps.dt)
+    end
+    y = world.bodies[ball].pos.y
+    when world.bodies[ball].vel.y > 0.0
+        landed = true
+    end
+    when landed
+        peak_after_bounce = max(peak_after_bounce, y)
+    end
+end
+b = world.bodies[ball]
+c = world.bodies[crate]
+show "ball rests:", abs(b.pos.y - 0.5) < 0.01, "bounced above 0.6:", r3(peak_after_bounce) > 0.6,
+     "speed", r3(b.vel.length())
+show "crate rests:", abs(c.pos.y - 0.5) < 0.01, "x kept:", r3(c.pos.x), "energy", r3(world.kinetic_energy())
+show "ground did not move:", world.bodies[ground].pos == Vec3(0.0, -0.5, 0.0), "contacts", world.contacts.len
+
+-- a stack of five crates stays standing
+stack = PhysicsWorld()
+stack.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(10.0, 0.5, 10.0), 0.0))
+loop i from 0 until 5
+    stack.add(box_body(Vec3(0.0, 0.5 + i as float * 1.0, 0.0), Vec3(0.5, 0.5, 0.5)))
+end
+loop i from 0 until 600
+    stack.step(1.0 / 60.0)
+end
+standing = true
+loop i from 1 until 6
+    p = stack.bodies[i].pos
+    when abs(p.x) > 0.001 or abs(p.z) > 0.001 or abs(p.y - (i as float - 0.5)) > 0.05
+        standing = false
+        show "crate", i, "at", p
+    end
+end
+show "stack standing:", standing, "settled:", stack.kinetic_energy() < 0.001
+
+-- no gravity: a head-on collision keeps momentum; restitution 1 keeps energy too
+space = PhysicsWorld()
+space.gravity = Vec3(0.0, 0.0, 0.0)
+s1 = sphere_body(Vec3(-3.0, 0.0, 0.0), 0.5, 1.0)
+s1.vel = Vec3(4.0, 0.0, 0.0)
+s1.restitution = 1.0
+s2 = sphere_body(Vec3(3.0, 0.0, 0.0), 0.5, 3.0)
+s2.vel = Vec3(-2.0, 0.0, 0.0)
+s2.restitution = 1.0
+space.add(s1)
+space.add(s2)
+before_p = s1.vel * s1.mass + s2.vel * s2.mass
+before_e = space.kinetic_energy()
+loop i from 0 until 120
+    space.step(1.0 / 120.0)
+end
+after_p = s1.vel * s1.mass + s2.vel * s2.mass
+show "momentum kept:", (after_p - before_p).length() < 0.000001,
+     "energy kept:", abs(space.kinetic_energy() - before_e) < 0.000001
+show "velocities after:", r3(s1.vel.x), r3(s2.vel.x)          -- elastic: -5 and 1
+
+-- friction: a crate sliding on the ground slows down and stops; a frictionless one keeps going
+slide = PhysicsWorld()
+floor_body = box_body(Vec3(0.0, -0.5, 0.0), Vec3(50.0, 0.5, 50.0), 0.0)
+slide.add(floor_body)
+rough = box_body(Vec3(0.0, 0.5, 0.0), Vec3(0.5, 0.5, 0.5))
+rough.vel = Vec3(5.0, 0.0, 0.0)
+slide.add(rough)
+icy = box_body(Vec3(0.0, 0.5, 5.0), Vec3(0.5, 0.5, 0.5))
+icy.vel = Vec3(5.0, 0.0, 0.0)
+icy.friction = 0.0
+slide.add(icy)
+loop i from 0 until 180
+    slide.step(1.0 / 60.0)
+end
+show "rough stopped:", r3(rough.vel.x) == 0.0, "after", r3(rough.pos.x) > 1.0, "icy speed:", r3(icy.vel.x)
+
+-- forces and impulses
+fw = PhysicsWorld()
+fw.gravity = Vec3(0.0, 0.0, 0.0)
+rocket = sphere_body(Vec3(0.0, 0.0, 0.0), 0.5, 2.0)
+fw.add(rocket)
+loop i from 0 until 60
+    rocket.apply_force(Vec3(4.0, 0.0, 0.0))      -- 2 m/s² for one second
+    fw.step(1.0 / 60.0)
+end
+rocket.apply_impulse(Vec3(0.0, 6.0, 0.0))
+show "force:", r3(rocket.vel.x), "impulse:", r3(rocket.vel.y)
+
+-- ray casts pick the nearest body
+hit = world.raycast(Ray(Vec3(3.0, 10.0, 0.0), Vec3(0.0, -1.0, 0.0)))
+when hit != empty
+    show "ray hit body", hit.0, "at", r3(hit.1) > 8.9 and r3(hit.1) < 9.1
+end
+show "ray miss:", world.raycast(Ray(Vec3(0.0, 10.0, 0.0), Vec3(0.0, 1.0, 0.0))) == empty
+
+-- the fixed step: steady rate, a capped backlog, interpolation
+fs = FixedStep(0.01)
+first = fs.advance(0.035)
+show "steps:", first, r3(fs.alpha()), fs.advance(0.004), fs.advance(0.002), fs.advance(5.0), r3(fs.alpha())
+attempt
+    FixedStep(0.0)
+recover err
+    show "error:", err
+end

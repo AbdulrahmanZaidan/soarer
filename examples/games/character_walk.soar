@@ -1,0 +1,172 @@
+-- A character controller (std physics) walking through a small level: stairs, a ramp, a
+-- ledge to jump onto, a platform that slides back and forth, and crates to push. WASD or
+-- arrow keys walk, Space jumps, the camera follows. With SOARER_FRAMES set it walks a
+-- fixed route on its own.
+use window
+use math
+use mesh
+use physics
+use time
+
+fixed W = 960
+fixed H = 600
+
+shape DrawTri
+    p0: Vec2
+    p1: Vec2
+    p2: Vec2
+    depth: float
+    color: Color
+end
+
+task shade(c: Color, k: float) -> Color
+    give Color((c.r * k) as u8, (c.g * k) as u8, (c.b * k) as u8, 255)
+end
+
+task add_tris(tris: [DrawTri], m: Mesh, model: Mat4, vp: Mat4, eye: Vec3, light: Vec3, color: Color)
+    world: [Vec3] = []
+    clip: [Vec4] = []
+    each v in m.vertices
+        w = model.point(v.pos)
+        world.push(w)
+        clip.push(vp.transform(Vec4(w.x, w.y, w.z, 1.0)))
+    end
+    loop t from 0 until m.triangle_count()
+        ia = m.indices[t * 3]
+        ib = m.indices[t * 3 + 1]
+        ic = m.indices[t * 3 + 2]
+        ca = clip[ia]
+        cb = clip[ib]
+        cc = clip[ic]
+        when ca.w < 0.1 or cb.w < 0.1 or cc.w < 0.1
+            skip
+        end
+        a = world[ia]
+        n = (world[ib] - a).cross(world[ic] - a)
+        when n.dot(a - eye) >= 0.0
+            skip
+        end
+        k = 0.3 + 0.7 * max(0.0, n.normalized().dot(light.neg()))
+        tris.push(DrawTri(Vec2((ca.x / ca.w + 1.0) * W / 2.0, (1.0 - ca.y / ca.w) * H / 2.0),
+                          Vec2((cb.x / cb.w + 1.0) * W / 2.0, (1.0 - cb.y / cb.w) * H / 2.0),
+                          Vec2((cc.x / cc.w + 1.0) * W / 2.0, (1.0 - cc.y / cc.w) * H / 2.0),
+                          (ca.w + cb.w + cc.w) / 3.0, shade(color, k)))
+    end
+end
+
+cube = mesh_cube(1.0)
+hero_mesh = mesh_capsule(0.4, 0.5, 4, 12)
+floor_mesh = mesh_plane(40.0, 40.0, 40)       -- small tiles, so none reaches behind the camera
+
+world = PhysicsWorld()
+world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))
+-- stairs of 0.2 m steps up to a landing
+loop i from 0 until 6
+    h = 0.1 + i as float * 0.1
+    world.add(box_body(Vec3(4.0 + i as float * 0.6, h, -4.0), Vec3(0.3, h, 1.5), 0.0))
+end
+world.add(box_body(Vec3(9.0, 0.6, -4.0), Vec3(1.5, 0.6, 1.5), 0.0))
+-- a ramp of 25 degrees and a ledge too high to step onto
+ramp = box_body(Vec3(-5.0, 0.4, -4.0), Vec3(3.0, 0.5, 1.5), 0.0)
+ramp.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(25.0))
+world.add(ramp)
+world.add(box_body(Vec3(-5.0, 0.4, 4.0), Vec3(1.5, 0.4, 1.5), 0.0))
+-- a sliding platform
+lift = box_body(Vec3(2.0, 0.6, 6.0), Vec3(1.2, 0.15, 1.2), 0.0)
+world.add(lift)
+-- crates to push
+loop i from 0 until 4
+    world.add(box_body(Vec3(3.0 + i as float * 1.2, 0.4, 2.0), Vec3(0.4, 0.4, 0.4), 4.0))
+end
+
+hero = Character(world, Vec3(0.0, 1.0, 0.0))
+win = Window("Soarer character", W, H)
+proj = mat4_perspective(radians(60.0), W / (H as float), 0.1, 200.0)
+light = Vec3(-0.4, -1.0, -0.3).normalized()
+steps = FixedStep(1.0 / 120.0)
+auto = env("SOARER_FRAMES") != empty
+-- the route walked on its own: (direction, frames)
+route = [(Vec3(1.0, 0.0, -1.0), 60), (Vec3(1.0, 0.0, 0.0), 90), (Vec3(-1.0, 0.0, 0.5), 120),
+         (Vec3(0.0, 0.0, 1.0), 80), (Vec3(-1.0, 0.0, 0.0), 120)]
+sim_time = 0.0
+total_route = 0
+each r in route
+    total_route += r.1
+end
+loop while win.is_open()
+    win.poll()
+    frame_dt = when auto => 1.0 / 60.0 otherwise win.dt
+    when win.key_pressed(KEY_ESCAPE)
+        stop
+    end
+    dir = Vec3(0.0, 0.0, 0.0)
+    jump = false
+    when auto
+        f = win.frame() % total_route
+        each r in route
+            when f < r.1
+                dir = r.0
+                stop
+            end
+            f -= r.1
+        end
+        jump = win.frame() % 100 == 50
+    otherwise
+        when win.key_down(KEY_W) or win.key_down(KEY_UP)
+            dir = dir + Vec3(0.0, 0.0, -1.0)
+        end
+        when win.key_down(KEY_S) or win.key_down(KEY_DOWN)
+            dir = dir + Vec3(0.0, 0.0, 1.0)
+        end
+        when win.key_down(KEY_A) or win.key_down(KEY_LEFT)
+            dir = dir + Vec3(-1.0, 0.0, 0.0)
+        end
+        when win.key_down(KEY_D) or win.key_down(KEY_RIGHT)
+            dir = dir + Vec3(1.0, 0.0, 0.0)
+        end
+        jump = win.key_pressed(KEY_SPACE)
+    end
+    when dir.length_sq() > 0.0
+        dir = dir.normalized()
+    end
+    when jump and hero.on_ground
+        hero.jump(5.5)
+    end
+    loop i from 0 until steps.advance(frame_dt)
+        sim_time += steps.dt
+        lift.vel = Vec3(cos(sim_time * 0.8) * 2.0, 0.0, 0.0)     -- back and forth, 2.5 m each way
+        lift.pos = lift.pos + lift.vel * steps.dt
+        hero.move(dir * 4.0, steps.dt)
+        world.step(steps.dt)
+    end
+
+    eye = hero.pos() + Vec3(0.0, 6.0, 9.0)
+    vp = proj * mat4_look_at(eye, hero.pos(), Vec3(0.0, 1.0, 0.0))
+    tris: [DrawTri] = []
+    add_tris(tris, floor_mesh, mat4_identity(), vp, eye, light, rgb(44, 50, 70))
+    each i, b in world.bodies
+        when i == 0
+            skip            -- the ground: drawn as the floor plane
+        otherwise when i == hero.body
+            add_tris(tris, hero_mesh, b.matrix(), vp, eye, light, rgb(120, 220, 140))
+        otherwise when b.box
+            col = when b.is_static() => rgb(70, 80, 110) otherwise rgb(230, 160, 80)
+            add_tris(tris, cube, b.matrix(), vp, eye, light, col)
+        end
+    end
+    tris.sort_by((x, y) => x.depth > y.depth)
+    verts: [Vertex] = []
+    verts.reserve(tris.len * 3)
+    each t in tris
+        verts.push(Vertex(t.p0.x as f32, t.p0.y as f32, t.color.r, t.color.g, t.color.b, 255))
+        verts.push(Vertex(t.p1.x as f32, t.p1.y as f32, t.color.r, t.color.g, t.color.b, 255))
+        verts.push(Vertex(t.p2.x as f32, t.p2.y as f32, t.color.r, t.color.g, t.color.b, 255))
+    end
+    win.clear(rgb(16, 18, 30))
+    win.draw_triangles(verts)
+    state = when hero.on_ground => "ON GROUND" otherwise "IN THE AIR"
+    win.draw_text("WASD WALK  SPACE JUMP  $state", 14.0, 14.0, 2.0, rgb(220, 225, 240))
+    win.present()
+end
+p = hero.pos()
+show "frames ${win.frame()}: character at ${round(p.x)} ${round(p.y * 10.0) / 10.0} ${round(p.z)}"

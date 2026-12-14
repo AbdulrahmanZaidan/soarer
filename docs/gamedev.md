@@ -202,6 +202,39 @@ hinge.lower = radians(-90.0)
 hinge.upper = radians(90.0)
 ```
 
+### Character controller
+
+`Character(world, pos, radius, half_height)` is a capsule that walks rather than tumbles:
+the game moves it, forces do not. Each frame, `move(wish, dt)` takes the wanted level
+velocity and:
+
+- slides it along walls instead of stopping dead;
+- walks it up steps (edges up to `step_height`, 0.3 m) and slopes up to `max_slope` (45
+  degrees), and treats steeper ground as a wall;
+- keeps it on the ground walking down slopes and stairs;
+- carries it on a moving body it stands on;
+- pushes dynamic bodies in its way, no harder than `strength` (500 N), so a light crate
+  slides and a heavy one stops it.
+
+`on_ground`, `ground_normal` and `ground_body` say what it stands on; `jump(speed)` jumps;
+`teleport(p)` puts it somewhere. It sits in the world as a static capsule (`body`), so
+balls bounce off it. `examples/games/character_walk.soar` walks one through stairs, a
+ramp, a ledge, a moving platform and crates.
+
+```soarer
+use math
+use physics
+
+world = PhysicsWorld()
+world.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))
+hero = Character(world, Vec3(0.0, 1.0, 0.0))
+loop frame from 0 until 60
+    hero.move(Vec3(3.0, 0.0, 0.0), 1.0 / 60.0)           -- 3 m/s along x
+    world.step(1.0 / 60.0)
+end
+show hero.on_ground, round(hero.pos().x)               -- true 3.0
+```
+
 `FixedStep(dt)` from `use time` runs the simulation at a steady rate whatever the frame rate:
 
 ```soarer
@@ -240,7 +273,9 @@ rolling (a sliding ball keeps 5/7 of its speed), ramps that hold or let a crate 
 stacking on a turned crate, and ray casts against turned boxes;
 `tests/run/physics_joints.soar` checks capsules resting, falling over and stacking,
 capsule ray casts and meshes, a pendulum, a swinging chain, hinge limits and motors, ropes,
-springs, joints that do not collide, and a ragdoll that falls and sleeps.
+springs, joints that do not collide, and a ragdoll that falls and sleeps;
+`tests/run/character.soar` checks the character controller on walls, steps, ledges,
+jumps, slopes, stairs, a moving platform, crates and a thrown ball.
 
 ## Entities and components
 
@@ -334,6 +369,7 @@ Other OpenGL functions, or Vulkan/Metal wrappers, can be declared the same way w
 | `allocators.soar` | arena vs pool vs reference-counted allocation |
 | `gpu_interop.soar` | OpenGL rendering with zero-copy vertex upload and GPU read-back |
 | `scene_picking.soar` | 400 moving bodies from `mesh` shapes: transforms, a `SpatialGrid` finding the ones that touch, frustum culling, and mouse picking against bounding boxes then triangles |
+| `character_walk.soar` | a capsule character controller: WASD and Space through stairs, a ramp, a ledge, a sliding platform and crates, with a following camera |
 | `physics_playground.soar` | crate towers knocked down (they tumble, then sleep) by a wrecking ball on a chain of capsules and by balls fired from a turret built as a scene graph that aims at the mouse; capsule logs and a gate on a motor-driven hinge; physics at a fixed 120 steps per second |
 | `gpu_particles.soar` | 100k particles simulated with `f32x4` SIMD vectors, drawn by OpenGL straight from the simulation's list; checked against a scalar version |
 

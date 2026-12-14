@@ -1,0 +1,15 @@
+landed: 0.9 true feet: 0.0
+stopped by the wall: 4.6 and does not climb it: 0.9
+slides along it: 4.6 true
+up the step: 1.15 true
+down again: 0.9 true
+the ledge stops it: -2.6 0.9
+jumping: false
+on the ledge: 1.5 true
+up 30 degrees: true true
+stands on it: true true
+60 degrees stops it: true
+down the stairs on its feet: true at the bottom: 0.4
+carried by the platform: 0.0 1.0
+pushes a 5 kg crate: true a 2000 kg one barely: true
+the ball bounced back: true the character stood: 0.0

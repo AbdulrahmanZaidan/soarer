@@ -145,7 +145,7 @@ pass "fuzz and stress (short pass)"
 
 # headless demos (SDL dummy video driver + software renderer)
 export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
-for demo in window_input comet_garden render3d ecs_swarm scene_picking physics_playground; do
+for demo in window_input comet_garden render3d ecs_swarm scene_picking physics_playground character_walk; do
   SOARER_FRAMES=20 SWARM=2000 COMET_BOT=1 "$SOARER" run --release "examples/games/$demo.soar" > "$TMP/$demo.txt"
 done
 pass "demos (headless)"

@@ -1,0 +1,120 @@
+-- The character controller (std physics): standing, walls, steps, ledges, jumping,
+-- slopes it can and cannot climb, walking down stairs, a moving platform, pushing crates,
+-- and balls bouncing off it.
+use math
+use physics
+
+task r2(x: float) -> float => round(x * 100.0) / 100.0 + 0.0
+task go(hero: Character, w: PhysicsWorld, wish: Vec3, seconds: float)
+    loop i from 0 until (seconds * 60.0) as int
+        hero.move(wish, 1.0 / 60.0)
+        w.step(1.0 / 60.0)
+    end
+end
+task level() -> PhysicsWorld
+    w = PhysicsWorld()
+    w.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(40.0, 0.5, 40.0), 0.0))
+    give w
+end
+task ramp(w: PhysicsWorld, x: float, degrees: float)
+    r = box_body(Vec3(x, 0.0, 0.0), Vec3(4.0, 0.5, 2.0), 0.0)
+    r.rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(-degrees))
+    w.add(r)
+end
+
+-- it stands (capsule radius 0.4, half height 0.5: its centre 0.9 up) and stops at walls
+w = level()
+w.add(box_body(Vec3(5.5, 2.0, 0.0), Vec3(0.5, 2.0, 3.0), 0.0))      -- a wall 4 m high
+hero = Character(w, Vec3(0.0, 2.0, 0.0))
+go(hero, w, Vec3(0.0, 0.0, 0.0), 1.0)
+show "landed:", r2(hero.pos().y), hero.on_ground, "feet:", r2(hero.feet().y)
+go(hero, w, Vec3(4.0, 0.0, 0.0), 2.0)
+show "stopped by the wall:", r2(hero.pos().x), "and does not climb it:", r2(hero.pos().y)
+go(hero, w, Vec3(4.0, 0.0, 3.0), 1.0)
+show "slides along it:", r2(hero.pos().x), hero.pos().z > 2.5
+
+-- a step 0.25 high it walks up; a ledge 0.6 high stops it until it jumps
+w = level()
+w.add(box_body(Vec3(0.0, 0.125, 5.0), Vec3(2.0, 0.125, 2.0), 0.0))
+w.add(box_body(Vec3(0.0, 0.3, -5.0), Vec3(2.0, 0.3, 2.0), 0.0))
+hero = Character(w, Vec3(0.0, 0.9, 0.0))
+go(hero, w, Vec3(0.0, 0.0, 4.0), 1.5)
+show "up the step:", r2(hero.pos().y), hero.on_ground
+go(hero, w, Vec3(0.0, 0.0, -4.0), 1.5)
+show "down again:", r2(hero.pos().y), hero.on_ground
+go(hero, w, Vec3(0.0, 0.0, -4.0), 1.0)
+show "the ledge stops it:", r2(hero.pos().z), r2(hero.pos().y)
+hero.jump(5.0)
+show "jumping:", hero.on_ground
+go(hero, w, Vec3(0.0, 0.0, -4.0), 1.0)
+show "on the ledge:", r2(hero.pos().y), hero.on_ground
+
+-- slopes: up 30 degrees and stays there; 60 degrees is a wall
+w = level()
+ramp(w, -6.0, 30.0)
+hero = Character(w, Vec3(-1.0, 0.9, 0.0))
+go(hero, w, Vec3(-3.0, 0.0, 0.0), 1.5)
+show "up 30 degrees:", hero.pos().y > 1.1, hero.on_ground
+height = hero.pos().y
+go(hero, w, Vec3(0.0, 0.0, 0.0), 2.0)
+show "stands on it:", abs(hero.pos().y - height) < 0.01, hero.on_ground
+w = level()
+ramp(w, -6.0, 60.0)
+hero = Character(w, Vec3(-1.0, 0.9, 0.0))
+go(hero, w, Vec3(-3.0, 0.0, 0.0), 2.0)
+show "60 degrees stops it:", hero.pos().y < 1.3
+
+-- down a staircase of 0.2 m steps it stays on its feet
+w = level()
+loop i from 0 until 5
+    h = 0.5 - i as float * 0.1
+    w.add(box_body(Vec3(i as float * 0.6, h, 0.0), Vec3(0.3, h, 1.0), 0.0))
+end
+hero = Character(w, Vec3(0.0, 1.9, 0.0))
+go(hero, w, Vec3(0.0, 0.0, 0.0), 0.5)
+grounded = 0
+frames = 0
+loop i from 0 until 60
+    hero.move(Vec3(2.0, 0.0, 0.0), 1.0 / 60.0)
+    w.step(1.0 / 60.0)
+    frames += 1
+    when hero.on_ground
+        grounded += 1
+    end
+end
+show "down the stairs on its feet:", grounded == frames, "at the bottom:", r2(hero.feet().y)
+
+-- a platform moving sideways carries it
+w = level()
+lift = box_body(Vec3(0.0, 0.25, 0.0), Vec3(1.5, 0.25, 1.5), 0.0)
+w.add(lift)
+hero = Character(w, Vec3(0.0, 1.5, 0.0))
+go(hero, w, Vec3(0.0, 0.0, 0.0), 0.5)
+loop i from 0 until 60
+    lift.vel = Vec3(1.0, 0.0, 0.0)
+    lift.pos = lift.pos + lift.vel / 60.0
+    hero.move(Vec3(0.0, 0.0, 0.0), 1.0 / 60.0)
+    w.step(1.0 / 60.0)
+end
+show "carried by the platform:", r2(hero.pos().x - lift.pos.x), r2(lift.pos.x)
+
+-- it pushes a light crate; a heavy one barely moves
+task push(mass: float) -> float
+    w = level()
+    crate = box_body(Vec3(1.5, 0.5, 0.0), Vec3(0.5, 0.5, 0.5), mass)
+    w.add(crate)
+    hero = Character(w, Vec3(0.0, 0.9, 0.0))
+    go(hero, w, Vec3(3.0, 0.0, 0.0), 1.0)
+    give crate.pos.x - 1.5
+end
+show "pushes a 5 kg crate:", push(5.0) > 1.5, "a 2000 kg one barely:", push(2000.0) < 0.3
+
+-- a ball thrown at it bounces off
+w = level()
+hero = Character(w, Vec3(0.0, 0.9, 0.0))
+ball = sphere_body(Vec3(-3.0, 1.0, 0.0), 0.2)
+ball.vel = Vec3(8.0, 0.0, 0.0)
+ball.restitution = 0.8
+w.add(ball)
+go(hero, w, Vec3(0.0, 0.0, 0.0), 1.0)
+show "the ball bounced back:", ball.vel.x < 0.0 or ball.pos.x < -0.7, "the character stood:", r2(hero.pos().x)

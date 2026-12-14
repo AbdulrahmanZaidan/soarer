@@ -2,6 +2,12 @@
 
 ## 0.2.0 (in progress)
 
+- Physics: a character controller (`Character`): a capsule moved by collide-and-slide
+  that climbs steps and walkable slopes, keeps to the ground going down, rides moving
+  bodies, jumps and pushes dynamic bodies. Demo `examples/games/character_walk.soar`,
+  test `character`.
+- A manual benchmark workflow (`.github/workflows/bench.yml`) runs the full set on an
+  x86-64 Linux runner.
 - Physics: capsule bodies (`capsule_body`, `mesh_capsule`) and joints: ball joints, hinges
   with limits and motors, distance joints, ropes and springs (`add_ball_joint`,
   `add_hinge_joint`, `add_distance_joint`). New test `physics_joints` (chains, doors,

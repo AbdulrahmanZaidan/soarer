@@ -1476,3 +1476,198 @@ task _ray_capsule(ray: Ray, b: Body) -> float?
     end
     give best
 end
+
+-- A character controller: a capsule that walks rather than tumbles. It is moved by the
+-- game, not by forces: `move` slides it along walls, keeps it on the ground going down
+-- slopes and stairs, climbs steps up to `step_height`, stops it on slopes steeper than
+-- `max_slope`, carries it on moving bodies it stands on, and pushes dynamic bodies out of
+-- its way. It also sits in the world as a static capsule, so balls bounce off it.
+--
+--   hero = Character(world, Vec3(0.0, 1.0, 0.0))
+--   loop ...
+--       hero.move(Vec3(input_x, 0.0, input_z) * 5.0, dt)      -- metres per second
+--       when jump_pressed and hero.on_ground
+--           hero.jump(6.0)
+--       end
+--       world.step(dt)
+object Character
+    world: PhysicsWorld
+    body: int                   -- its capsule in world.bodies
+    vel: Vec3 = Vec3(0.0, 0.0, 0.0)     -- its velocity in the last move (falling included)
+    on_ground: bool = false
+    ground_normal: Vec3 = Vec3(0.0, 1.0, 0.0)
+    ground_body: int = -1       -- what it stands on, or -1
+    max_slope: float = 0.7854   -- radians (45 degrees): steeper ground is a wall
+    step_height: float = 0.3    -- it walks up ledges this high
+    mass: float = 80.0          -- for pushing: light bodies move, heavy ones stop it
+    strength: float = 500.0     -- the most it pushes with (newtons)
+    _dt: float = 0.016666666666666666
+
+    task init(world: PhysicsWorld, pos: Vec3, radius: float = 0.4, half_height: float = 0.5)
+        me.world = world
+        b = capsule_body(pos, radius, half_height, 0.0)
+        b.lock_rotation = true
+        body = world.add(b)
+    end
+
+    task pos() -> Vec3 => world.bodies[body].pos
+    -- The point under its feet.
+    task feet() -> Vec3
+        b = world.bodies[body]
+        give b.pos - Vec3(0.0, b.half_height + b.radius, 0.0)
+    end
+    task teleport(p: Vec3)
+        world.bodies[body].pos = p
+        vel = Vec3(0.0, 0.0, 0.0)
+        on_ground = false
+    end
+
+    task jump(speed: float)
+        vel = Vec3(vel.x, speed, vel.z)
+        on_ground = false
+    end
+
+    -- Move for `dt` seconds wanting to go at `wish` (metres per second; only its level
+    -- part counts, gravity does the rest).
+    task move(wish: Vec3, dt: float)
+        when dt <= 0.0
+            give
+        end
+        _dt = dt
+        me_body = world.bodies[body]
+        -- ride what it stands on
+        when on_ground and ground_body >= 0
+            g = world.bodies[ground_body]
+            me_body.pos = me_body.pos + g.velocity_at(feet()) * dt
+        end
+        fall = vel.y + world.gravity.y * dt
+        when on_ground and fall < 0.0
+            fall = 0.0
+        end
+        vel = Vec3(wish.x, fall, wish.z)
+        was_on_ground = on_ground
+        start = me_body.pos
+        _slide(Vec3(wish.x, 0.0, wish.z) * dt, true)
+        on_ground = false
+        ground_body = -1
+        _slide(Vec3(0.0, vel.y * dt, 0.0), true)
+        -- keep to the ground walking down slopes and stairs
+        when not on_ground and was_on_ground and vel.y <= 0.0
+            before = me_body.pos
+            _slide(Vec3(0.0, -step_height, 0.0), true)
+            when not on_ground
+                me_body.pos = before
+            end
+        end
+        when on_ground and vel.y < 0.0
+            vel = Vec3(vel.x, 0.0, vel.z)
+        end
+        -- what the solver sees: its velocity, for bouncing balls off it
+        me_body.vel = (me_body.pos - start) / dt
+    end
+
+    -- Move by `d` in small steps (so it cannot pass through thin walls), pushing out of
+    -- whatever it overlaps after each one. `ground`: contacts underfoot count as ground.
+    task _slide(d: Vec3, ground: bool)
+        me_body = world.bodies[body]
+        l = d.length()
+        when l == 0.0
+            give
+        end
+        n = max(1, ceil(l / (me_body.radius * 0.5)) as int)
+        part = d / n as float
+        loop k from 0 until n
+            me_body.pos = me_body.pos + part
+            loop pass from 0 until 4
+                pushed = false
+                box = me_body.bounds()
+                each i, b in world.bodies
+                    when i == body or not b.bounds().overlaps(box)
+                        skip
+                    end
+                    -- the deepest point only: a capsule touching at both ends would
+                    -- otherwise be pushed out twice
+                    deepest = 0.0005
+                    hit = (Vec3(0.0, 0.0, 0.0), 0.0, Vec3(0.0, 0.0, 0.0))
+                    each h in collide(me_body, b)
+                        when h.1 > deepest
+                            deepest = h.1
+                            hit = h
+                        end
+                    end
+                    when hit.1 > 0.0
+                        _resolve(i, b, hit.0, hit.1, hit.2, ground)
+                        pushed = true
+                        box = me_body.bounds()
+                    end
+                end
+                when not pushed
+                    stop
+                end
+            end
+        end
+    end
+
+    -- The outward normal of the face of b at `point` that faces most upward (an edge or
+    -- corner of a box lies on two or three faces; other shapes have one surface normal).
+    task _top_face(b: Body, point: Vec3) -> Vec3
+        when not b.box
+            ends = b.segment()
+            give (point - _seg_point(ends.0, ends.1, point)).normalized()
+        end
+        lp = b.rot.conjugate().rotate(point - b.pos)
+        best = Vec3(0.0, -1.0, 0.0)
+        coords = [lp.x, lp.y, lp.z]
+        halves = [b.half.x, b.half.y, b.half.z]
+        loop i from 0 until 3
+            when abs(abs(coords[i]) - halves[i]) < 0.01
+                f = b.axis(i) * (when coords[i] > 0.0 => 1.0 otherwise -1.0)
+                when f.y > best.y
+                    best = f
+                end
+            end
+        end
+        give best
+    end
+
+    -- One overlap: `n` points from the character into body b, `depth` deep.
+    task _resolve(i: int, b: Body, n: Vec3, depth: float, point: Vec3, ground: bool)
+        me_body = world.bodies[body]
+        up = -n.y               -- how much the push out points up
+        walkable = up >= cos(max_slope)
+        -- an edge low enough to step onto: what counts is the face on top of it
+        when not walkable and point.y <= feet().y + step_height and _top_face(b, point).y >= cos(max_slope)
+            walkable = true
+        end
+        when not walkable and (b.inv_mass() > 0.0 or (b.sleeping and not b.is_static()))
+            -- a dynamic body in the way: push it, no harder than `strength`; it gives way if
+            -- that beats its friction, and the character follows as it moves
+            b.wake()
+            closing = vel.dot(n) - b.vel.dot(n)
+            when closing > 0.0
+                j = min(closing * b.mass * mass / (b.mass + mass), strength * _dt)
+                b.apply_impulse_at(n * j, point)
+            end
+        end
+        when walkable and ground
+            -- standing on it: straight up, so it does not slide down slopes
+            me_body.pos = me_body.pos + Vec3(0.0, depth / max(up, 0.2), 0.0)
+            on_ground = true
+            ground_normal = n.neg()
+            ground_body = i
+            give
+        end
+        me_body.pos = me_body.pos - n * depth
+        -- stop moving into it; hitting a ceiling ends a jump
+        closing = vel.dot(n)
+        when closing > 0.0
+            slid = vel - n * closing
+            -- a wall or an edge it cannot stand on never lifts it (that would launch it
+            -- up the edge of every step); it may only slow a rise or a fall
+            when slid.y > vel.y
+                slid = Vec3(slid.x, vel.y, slid.z)
+            end
+            vel = slid
+        end
+    end
+end

@@ -2,20 +2,20 @@
 
 Measured 2026-12-14 on Apple M4 (10 cores), Darwin 27.2.0; Apple clang version 21.0.0 (clang-2100.4.1.1); rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew); go version go1.27.5 darwin/arm64; Python 3.13.5.
 
-System load average when the run finished: 3.2 (1 min). Background load makes the absolute times noisy; the compiled programs' runs are interleaved, so their ratios are less affected.
+System load average when the run finished: 4.5 (1 min). Background load makes the absolute times noisy; the compiled programs' runs are interleaved, so their ratios are less affected.
 
 Wall-clock time per program run, median of 7 runs after one warm-up run (Python: median of up to 3). Lower is better. Includes process start-up.
 
 | benchmark | Soarer (release) | C (clang -O2) | C++ (clang++ -O2) | Rust (opt-level=3) | Go | Python 3 | Soarer / C | Soarer / C++ | Soarer / Rust | Soarer / Go |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 0.019 s | 0.020 s | 0.018 s | 0.018 s | 0.023 s | 0.579 s | 0.94x | 1.02x | 1.03x | 0.80x |
-| sieve | 0.030 s | 0.028 s | 0.028 s | 0.028 s | 0.041 s | 1.828 s | 1.10x | 1.09x | 1.08x | 0.75x |
-| nbody | 0.066 s | 0.066 s | 0.065 s | 0.053 s | 0.067 s | 4.823 s | 1.01x | 1.01x | 1.26x | 0.98x |
-| sort | 0.038 s | 0.160 s | 0.042 s | 0.027 s | 0.131 s | 0.721 s | 0.24x | 0.91x | 1.41x | 0.29x |
-| strings_maps | 0.050 s | 0.066 s | 0.033 s | 0.057 s | 0.030 s | 0.240 s | 0.75x | 1.51x | 0.88x | 1.63x |
-| entities | 0.041 s | 0.035 s | 0.041 s | 0.037 s | 0.061 s | 5.279 s | 1.17x | 1.01x | 1.10x | 0.67x |
-| trees | 0.279 s | 0.222 s | 0.274 s | 0.250 s | 0.136 s | 2.001 s | 1.26x | 1.02x | 1.12x | 2.05x |
-| records | 0.164 s | 0.117 s | 0.108 s | 0.169 s | 0.101 s | 0.587 s | 1.40x | 1.52x | 0.97x | 1.62x |
+| fib | 0.019 s | 0.020 s | 0.018 s | 0.018 s | 0.023 s | 0.663 s | 0.95x | 1.03x | 1.04x | 0.80x |
+| sieve | 0.029 s | 0.026 s | 0.026 s | 0.026 s | 0.039 s | 1.933 s | 1.14x | 1.14x | 1.15x | 0.75x |
+| nbody | 0.066 s | 0.066 s | 0.067 s | 0.057 s | 0.073 s | 5.212 s | 1.00x | 0.99x | 1.17x | 0.90x |
+| sort | 0.038 s | 0.160 s | 0.042 s | 0.027 s | 0.132 s | 0.813 s | 0.24x | 0.90x | 1.40x | 0.29x |
+| strings_maps | 0.053 s | 0.070 s | 0.035 s | 0.062 s | 0.033 s | 0.273 s | 0.76x | 1.53x | 0.87x | 1.64x |
+| entities | 0.044 s | 0.037 s | 0.045 s | 0.040 s | 0.070 s | 6.096 s | 1.18x | 0.98x | 1.10x | 0.63x |
+| trees | 0.309 s | 0.259 s | 0.311 s | 0.284 s | 0.156 s | 2.262 s | 1.19x | 0.99x | 1.09x | 1.98x |
+| records | 0.172 s | 0.138 s | 0.122 s | 0.198 s | 0.117 s | 0.654 s | 1.24x | 1.42x | 0.87x | 1.48x |
 
 What each benchmark measures:
 
@@ -178,32 +178,32 @@ python:
 
 soarer:
 ```
-serial:   1.1 ms/step
+serial:   1.38 ms/step
 check: 17.0
 ```
 c:
 ```
-serial:   0.99 ms/step
+serial:   1.33 ms/step
 check: 17
 ```
 c++:
 ```
-serial:   1.11 ms/step
+serial:   1.46 ms/step
 check: 17
 ```
 rust:
 ```
-serial:   1.06 ms/step
+serial:   1.39 ms/step
 check: 17
 ```
 go:
 ```
-serial:   1.78 ms/step
+serial:   2.43 ms/step
 check: 17
 ```
 python:
 ```
-serial:   162.10 ms/step 
+serial:   197.13 ms/step 
 check: 17
 ```
 ### trees

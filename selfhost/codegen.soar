@@ -756,12 +756,14 @@ object CodeGen
         give p
     end
 
-    -- Type-based alias information: list header fields and list elements live in
-    -- different allocations, so a store to an element never changes a header field.
+    -- Type-based alias information: list header fields, list elements, object fields and
+    -- global variables live in different memory, so a store to one never changes another.
+    -- Untagged accesses (raw pointers, `ref` parameters, the runtime) may alias anything.
     task tbaa_tag(kind: str) -> str
         when tbaa_tags.len == 0
             root = md("!{!\"soarer tbaa\"}")
-            each pair in [("hdr", "list header"), ("elem", "list element")]
+            each pair in [("hdr", "list header"), ("elem", "list element"), ("obj", "object field"),
+                          ("glob", "global variable")]
                 tyn = md("!{!\"${pair.1}\", $root, i64 0}")
                 tbaa_tags[pair.0] = md("!{$tyn, $tyn, i64 0}")
             end
@@ -769,14 +771,20 @@ object CodeGen
         give tbaa_tags[kind]
     end
 
+    task tbaa_kind(p: str) -> str
+        kind = f.tbaa.get(p) ?? ""
+        when kind == "" and p.startsWith("@\"g.") => give "glob"
+        give kind
+    end
+
     task load(l: str, p: str) -> str
         t = tmp()
-        kind = f.tbaa.get(p)
-        when kind is empty
+        kind = tbaa_kind(p)
+        when kind == ""
             emit("$t = load $l, ptr $p")
             give t
         end
-        tag = tbaa_tag(when kind == "elem" => "elem" otherwise "hdr")
+        tag = tbaa_tag(when kind == "data" => "hdr" otherwise kind)
         when l == "i1"
             -- a bool in memory is one byte: load it as i8, as clang does for C's bool
             b = tmp()
@@ -790,12 +798,12 @@ object CodeGen
     end
 
     task store(l: str, v: str, p: str)
-        kind = f.tbaa.get(p)
-        when kind is empty
+        kind = tbaa_kind(p)
+        when kind == ""
             emit("store $l $v, ptr $p")
             give
         end
-        tag = tbaa_tag(when kind == "elem" => "elem" otherwise "hdr")
+        tag = tbaa_tag(when kind == "data" => "hdr" otherwise kind)
         when l == "i1"
             b = ""
             when v == "true" or v == "false"
@@ -822,6 +830,11 @@ object CodeGen
             f.tbaa[t] = when idx[1] == "5" => "data" otherwise "hdr"
         otherwise when (f.data_bases.has(p) and idx.len == 1) or f.tbaa.get(p) == "elem"
             f.tbaa[t] = "elem"      -- an element, or a field inside one
+        otherwise when l.startsWith("%\"O.") and idx.len == 2
+            f.tbaa[t] = "obj"
+        otherwise
+            pk = tbaa_kind(p)
+            when pk == "obj" or pk == "glob" => f.tbaa[t] = pk     -- a field of a shape stored in one
         end
         give t
     end

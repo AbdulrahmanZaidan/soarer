@@ -612,28 +612,36 @@ class CodeGen:
         self.emit(f"store {lt} {v}, ptr {p}")
         return p
 
-    # Type-based alias information: list header fields and list elements live in
-    # different allocations, so a store to an element never changes a header field.
-    # Telling LLVM lets it keep a list's length and data pointer in registers across
-    # element writes. Only accesses recognised here are tagged; all others stay
-    # conservative (untagged accesses may alias anything).
+    # Type-based alias information: list header fields, list elements, object fields and
+    # global variables live in different memory, so a store to one never changes another.
+    # Telling LLVM lets it keep a list's length and data pointer, an object's fields and a
+    # global's value in registers across element writes. Only accesses recognised here
+    # are tagged; all others (raw pointers, `ref` parameters, the runtime) stay untagged,
+    # and an untagged access may alias anything.
     def tbaa_tag(self, kind):
         tags = getattr(self, "_tbaa", None)
         if tags is None:
             root = self.md('!{!"soarer tbaa"}')
             tags = self._tbaa = {}
-            for k, nm in (("hdr", "list header"), ("elem", "list element")):
+            for k, nm in (("hdr", "list header"), ("elem", "list element"),
+                          ("obj", "object field"), ("glob", "global variable")):
                 ty = self.md(f'!{{!"{nm}", {root}, i64 0}}')
                 tags[k] = self.md(f"!{{{ty}, {ty}, i64 0}}")
         return tags[kind]
 
+    def tbaa_kind(self, p):
+        kind = self.f.tbaa.get(p)
+        if kind is None and p.startswith('@"g.'):
+            return "glob"
+        return kind
+
     def load(self, lt, p):
         t = self.tmp()
-        kind = self.f.tbaa.get(p)
+        kind = self.tbaa_kind(p)
         if kind is None:
             self.emit(f"{t} = load {lt}, ptr {p}")
             return t
-        tag = self.tbaa_tag('elem' if kind == 'elem' else 'hdr')
+        tag = self.tbaa_tag("hdr" if kind == "data" else kind)
         if lt == "i1":
             # a bool in memory is one byte: load it as i8 (as clang does for C's bool), so
             # LLVM's cost model sees byte loads it can vectorise instead of i1 vectors
@@ -647,11 +655,11 @@ class CodeGen:
         return t
 
     def store(self, lt, v, p):
-        kind = self.f.tbaa.get(p)
+        kind = self.tbaa_kind(p)
         if kind is None:
             self.emit(f"store {lt} {v}, ptr {p}")
         else:
-            tag = self.tbaa_tag('elem' if kind == 'elem' else 'hdr')
+            tag = self.tbaa_tag("hdr" if kind == "data" else kind)
             if lt == "i1":
                 if v in ("true", "false"):
                     b = "1" if v == "true" else "0"
@@ -670,6 +678,10 @@ class CodeGen:
             self.f.tbaa[t] = "data" if idx[1] == 5 else "hdr"
         elif (p in self.f.data_bases and len(idx) == 1) or self.f.tbaa.get(p) == "elem":
             self.f.tbaa[t] = "elem"  # an element, or a field inside one
+        elif lt.startswith('%"O.') and len(idx) == 2:
+            self.f.tbaa[t] = "obj"
+        elif self.tbaa_kind(p) in ("obj", "glob"):
+            self.f.tbaa[t] = self.tbaa_kind(p)  # a field of a shape stored in one
         return t
 
     def extract(self, lt, v, i):

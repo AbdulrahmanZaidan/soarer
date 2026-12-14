@@ -1,0 +1,54 @@
+-- Globals, object fields and list elements are told apart for LLVM's alias analysis.
+-- A `ref` parameter or a raw pointer may point at any of them: these loops read a value
+-- after writing it through such a path, so a stale register copy would show.
+shape P
+    x: int
+    y: int
+end
+
+object Holder
+    n: int = 0
+    p: P = P(0, 0)
+    xs: [int] = [0, 0]
+end
+
+counter = 0
+spot = P(1, 2)
+h = Holder()
+
+task bump(ref a: int)
+    a += 1
+end
+
+total = 0
+loop i from 0 until 5
+    bump(counter)           -- a global through a ref
+    bump(h.n)               -- an object field through a ref
+    bump(h.p.y)             -- a shape inside an object field through a ref
+    unsafe
+        bump(h.xs[1])       -- a list element through a ref
+    end
+    total += counter + h.n + h.p.y + h.xs[1]
+end
+show total, counter, h.n, h.p.y, h.xs
+
+pc = address counter
+loop i from 0 until 3
+    value pc = value pc + 10
+    h.xs[0] = counter       -- the element store must not hide the global's new value
+end
+show counter, h.xs[0]
+
+ps = address spot
+loop i from 0 until 3
+    value ps = P(spot.x + 1, spot.y * 2)
+    h.p = spot
+end
+show spot.x, spot.y, h.p.x, h.p.y
+
+pn = address h.n
+loop i from 0 until 4
+    value pn = h.n * 2
+    h.xs[1] = h.n
+end
+show h.n, h.xs

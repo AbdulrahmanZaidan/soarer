@@ -2,6 +2,8 @@
 
 ## 0.2.0 (in progress)
 
+- Object fields and global variables carry alias types for LLVM, so stores to list
+  elements no longer force them to be reloaded (ecs_world 12% faster).
 - Storing into a list element or field (`xs[i] = v`, `xs[i] += n`) no longer counts
   references to the containers on the way. New benchmark `ecs_world` (50k entities in
   std `ecs` stores, despawn/spawn churn), which this makes 2.4 times faster.

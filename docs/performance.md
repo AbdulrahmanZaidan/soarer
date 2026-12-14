@@ -300,6 +300,28 @@ C, C++, Rust and Go take 24.7, 24.5, 31.6 and 37.0 ms in the same run. What rema
 Soarer is the loop itself (three bounds checks per entity, global pointers reloaded after
 each store), not reference counting: `soar_retain` and `soar_release` are 0.7% each.
 
+### Alias types for object fields and globals (compiler)
+
+After the stores above, LLVM still reloaded `pos.items` and the global `pos` for every
+entity: those loads had no alias tag, so a store to a list element might, as far as LLVM
+knew, have changed them. Object fields (a `getelementptr` into an object's struct) and
+global variables now get their own TBAA types next to "list header" and "list element".
+Accesses through raw pointers, `ref` parameters and the runtime stay untagged, and an
+untagged access may alias anything; `tests/run/alias_kinds.soar` writes globals, object
+fields, shapes inside fields and list elements through such paths inside loops that read
+them back.
+
+| Program | Before | After |
+|---|---|---|
+| ecs_world: instructions | 0.872 G | 0.782 G |
+| ecs_world: time (median of 11, interleaved) | 38.6 ms | 33.9 ms |
+| records: instructions | 2.417 G | 2.392 G |
+| `soarer check selfhost/soarer.soar`: instructions | 1.963 G | 1.975 G (+0.6%) |
+
+C, Rust and Go took 23.1, 30.0 and 35.8 ms in the same run. Some loads in the movement
+loop are still repeated per entity because they come after a bounds check that may
+panic, so LLVM cannot move them out of the loop.
+
 ## Tried and not kept
 
 ### One shared exit block per task

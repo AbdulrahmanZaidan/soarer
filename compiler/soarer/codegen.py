@@ -516,12 +516,18 @@ class CodeGen:
         return t.managed and self.lt(t) == "ptr"
 
     # ================================================================ RC helpers
+    @staticmethod
+    def is_static_ref(v):
+        """A constant string or null: reference counts do not apply to it."""
+        return v == "null" or (v.startswith("@.s") and v[3:].isdigit())
+
     def retain(self, t, v):
         t = resolve(t)
         if not self.needs_drop(t):
             return
         if self.is_managed_ptr(t):
-            self.rt("soar_retain", "void", ["ptr"], [v])
+            if not self.is_static_ref(v):
+                self.rt("soar_retain", "void", ["ptr"], [v])
             return
         p = self.spill(t, v)
         self.call("void", self.helper_retain(t), [("ptr", p)])
@@ -531,7 +537,8 @@ class CodeGen:
         if not self.needs_drop(t):
             return
         if self.is_managed_ptr(t):
-            self.rt("soar_release", "void", ["ptr"], [v])
+            if not self.is_static_ref(v):
+                self.rt("soar_release", "void", ["ptr"], [v])
             return
         p = self.spill(t, v)
         self.call("void", self.helper_drop(t), [("ptr", p)])
@@ -2735,6 +2742,83 @@ class CodeGen:
         self.add_temp(self.ty(e), val)
         return val
 
+    # ---------------------------------------------------------------- places
+    # A *place* is a variable that gen_borrow borrows, a field of an object or shape that is
+    # itself a place, or an element of a list that is a place, at a `simple` index.
+    # gen_place reads one without touching reference counts. The value stays valid only
+    # until code of the program runs (that code could reassign the field or change the
+    # list), so places are read this way only where the value is used at once, or where
+    # nothing but `simple` expressions is evaluated before its last use.
+    def is_place(self, e):
+        if getattr(self, "_no_borrow", False):
+            return False
+        if self.borrowable_var(e) is not None:
+            return True
+        if isinstance(e, A.Name):
+            r = getattr(e, "ref", None)
+            return r is not None and r[0] == "field" and getattr(e, "const", None) is None
+        if isinstance(e, A.Member) and getattr(e, "mkind", None) == "field":
+            if e.owner_type.info.kind == "object":
+                return self.is_place(e.obj)
+            return self.is_addressable(e.obj) and self.is_place(e.obj)
+        if isinstance(e, A.Index) and getattr(e, "ikind", None) == "list":
+            return self.simple(e.index) and self.is_place(e.obj)
+        return False
+
+    def gen_place(self, e):
+        if not self.is_place(e) or self.borrowable_var(e) is not None:
+            return self.gen_borrow(e)
+        t = self.ty(e)
+        if isinstance(e, A.Name):
+            return self.load(self.lt(t), self.field_addr_me(e.ref[1], e.ref[2], e.ref[3]))
+        return self.load(self.lt(t), self.gen_read_addr(e))
+
+    def gen_read_addr(self, e):
+        """gen_addr for a value that is only read, at once: containers that are places are
+        not counted (see gen_place)."""
+        if isinstance(e, A.Member) and getattr(e, "mkind", None) == "field":
+            ot = e.owner_type
+            if ot.info.kind == "object":
+                obj = self.gen_place(e.obj)
+                return self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
+            if self.is_addressable(e.obj):
+                return self.gep(self.lt(ot), self.gen_read_addr(e.obj), 0, e.index)
+        if isinstance(e, A.Index) and getattr(e, "ikind", None) == "list" and self.simple(e.index):
+            ot = resolve(self.ty(e.obj))
+            l = self.gen_place(e.obj)
+            i = self.gen_borrow(e.index)
+            return self.list_elem_addr(l, i, ot.elem, e.span)
+        return self.gen_addr(e)
+
+    def is_prim_expr(self, e):
+        return isinstance(resolve(self.ty(e)), Prim)
+
+    def simple(self, e):
+        """Whether evaluating E runs no code of the program: no calls, no operators of
+        program types; reading variables, fields and lengths, and arithmetic."""
+        if isinstance(e, (A.IntLit, A.FloatLit, A.BoolLit, A.CharLit, A.StrLit)):
+            return True
+        if isinstance(e, (A.Name, A.Me)):
+            r = getattr(e, "ref", None)
+            return getattr(e, "const", None) is not None or (r is not None and r[0] in ("var", "field"))
+        if isinstance(e, A.Member):
+            k = getattr(e, "mkind", None)
+            if k in ("const", "enum"):
+                return True
+            if k in ("field", "tuple"):
+                return self.simple(e.obj)
+            if k == "prop" and e.prop in ("len", "isEmpty"):
+                return self.simple(e.obj)
+            return False
+        if isinstance(e, A.Binary):
+            if e.op in ("and", "or", "??", "in") or getattr(e, "method", None) is not None:
+                return False
+            return self.is_prim_expr(e.left) and self.is_prim_expr(e.right) and \
+                self.simple(e.left) and self.simple(e.right)
+        if isinstance(e, A.Unary):
+            return getattr(e, "method", None) is None and self.is_prim_expr(e.operand) and self.simple(e.operand)
+        return False
+
     def const_value(self, c, t):
         t = resolve(t)
         if isinstance(c, bool):
@@ -3035,8 +3119,11 @@ class CodeGen:
         fused = self.gen_fused(e)
         if fused is not None:
             return fused
-        a = self.gen_borrow(e.left)
-        b = self.gen_borrow(e.right)
+        # strings and numbers: no code of the program runs between reading the operands and
+        # using them, so operands that are places need no reference counts
+        flat = all(resolve(x) is STR or isinstance(resolve(x), Prim) for x in (lt_t, rt_t))
+        a = self.gen_place(e.left) if flat and self.simple(e.right) else self.gen_borrow(e.left)
+        b = self.gen_place(e.right) if flat else self.gen_borrow(e.right)
         if isinstance(resolve(lt_t), VecT) or isinstance(resolve(rt_t), VecT):
             return self.vec_binop(e, op, a, b, lt_t, rt_t)
         return self.binop_values(e, a, b, lt_t, rt_t)
@@ -4212,13 +4299,13 @@ class CodeGen:
         if k == "field":
             ot = e.owner_type
             if ot.info.kind == "object":
-                obj = self.gen_borrow(e.obj)
+                obj = self.gen_place(e.obj)
                 p = self.gep(self.layout.object_struct(ot), obj, 0, 3 + e.index)
                 v = self.load(self.lt(t), p)
                 self.retain(t, v)
                 return v
             if self.is_addressable(e.obj):
-                p = self.gen_addr(e)
+                p = self.gen_read_addr(e)
                 v = self.load(self.lt(t), p)
                 self.retain(t, v)
                 return v
@@ -4261,7 +4348,7 @@ class CodeGen:
             if isinstance(ot, ArrayT):
                 n = str(ot.n)
             else:
-                o = self.gen_borrow(obj_e)
+                o = self.gen_place(obj_e)
                 if isinstance(ot, ViewT):
                     n = self.extract("{ ptr, i64, ptr }", o, 1)
                 else:
@@ -4469,12 +4556,12 @@ class CodeGen:
                     v = self.extract(self.lt(ot), av, c)
                     self.retain(t, v)
                     return v
-            p = self.gen_addr(e)
+            p = self.gen_read_addr(e)
             v = self.load(self.lt(t), p)
             self.retain(t, v)
             return v
         if k == "str":
-            s = self.gen_borrow(e.obj)
+            s = self.gen_place(e.obj) if self.simple(e.index) else self.gen_borrow(e.obj)
             i = self.gen_borrow(e.index)
             return self.rt("soar_str_byte", "i8", ["ptr", "i64", "ptr"], [s, i, self.loc(e.span)])
         if k in ("slice_list", "slice_str", "slice_view", "slice_array"):

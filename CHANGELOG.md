@@ -15,6 +15,9 @@
   a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
   debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
   which also lists measured experiments that did not help.
+- Fields and list elements that are read and used at once (`me.src[i]`,
+  `me.toks[p].kind == "("`, `me.items.len`) no longer touch reference counts. Checking the
+  compiler retires 22% fewer instructions (127 ms instead of 159 ms).
 - `soarer repl` is native too; only the language server still needs Python. New
   `process.write_out` (standard output without a line break) and `process.input_ended`.
 - `soarer bench FILE`, `soarer debug` and `soarer profile` are native too. `profile` now

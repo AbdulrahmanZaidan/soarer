@@ -127,6 +127,30 @@ with the address and undefined-behaviour sanitizers, and checks that lists full 
 finish. In [the benchmarks](../benchmarks/RESULTS.md), `sort` went from 1.71x to 1.36x
 Rust's `sort_unstable`, and is now faster than C++'s `std::sort` (0.88x).
 
+### Reading fields and list elements without reference counts (compiler)
+
+A profile of `soarer check` on the compiler (Linux, perf) put half the time in reference
+counting: `soar_retain`, `soar_release` and their atomic adds. Most of it came from reads
+such as `me.src[i]`, `me.toks[p].kind == "("` and `me.items.len`. Each one retained the
+list held in the field, read from it, and released it at the end of the statement.
+
+The code generator now reads a *place* without touching counts. A place is a borrowed
+variable, a field of a place, or an element of a list that is a place at an index that
+runs no code of the program. It is read this way only where the value is used at once (a
+field or element that is then retained, `.len`, `s[i]` on a string), or in a comparison or
+arithmetic on strings and numbers when the other operand runs no code of the program
+either. Nothing can then reassign the field or change the list before the value is used.
+Retaining and releasing a constant string is also left out: its count is never used.
+
+| `soarer check selfhost/soarer.soar`, M4 | Before | After |
+|---|---|---|
+| instructions retired | 2.60 G | 2.02 G |
+| time, best of 20 (alternating) | 158.5 ms | 127.1 ms |
+| release build of the compiler, best of 5 | 2.64 s | 2.54 s |
+
+The benchmarks stay within noise (their hot loops read numbers, which have no counts).
+Both code generators make the change and still produce the same IR.
+
 ## Tried and not kept
 
 ### Non-atomic reference counts while the program has one thread
@@ -173,13 +197,23 @@ released every local, including the empty ones. Not kept.
 Rust unrolls its branchless Lomuto loop by two. In C, on the M4, it made no measurable
 difference (29.6 vs 28.9 ms, then 31.0 vs 30.8 ms, on random data), so the loop stays simple.
 
+### Compiling the runtime into the program's ThinLTO
+
+With ThinLTO, the runtime could be compiled to bitcode and optimized with the program, so
+that small calls such as `soar_retain` are inlined. `soarer check selfhost/soarer.soar`
+retired 2.58 G instructions without LTO, 2.54 G with the program's ThinLTO, and 2.535 G
+with the runtime included. That is no gain worth the longer builds, so not kept.
+
+Instruction counts (`/usr/bin/time -l`, "instructions retired") are used for comparisons
+like this one: on a busy machine, wall time varies by more than the difference measured.
+
 ## Where the time goes now
 
-Building the compiler in release mode takes about 5.4 s, and about 5 s of that is clang.
-The Soarer side (loading, checking and generating 11.7 MB of IR) takes about 0.4 s.
-Inside clang, instruction selection, scheduling and register allocation take about 40%:
-the amount of machine code drives the time.
+Building the compiler in release mode takes about 2.5 s on an M4: the IR is compiled in
+parallel parts with ThinLTO, and nearly all of that time is clang. Inside clang,
+instruction selection, scheduling and register allocation take the largest share, so the
+amount of machine code drives the time.
 
-Checking the compiler's source uses about 200 MB of memory, most of it the syntax tree
-(316,000 nodes). The profile shows malloc and free taking more time than reference
-counting.
+Checking the compiler's source takes about 130 ms and 200 MB, most of the memory being the
+syntax tree (316,000 nodes). Before the change above, reference counting was half of its
+profile; it has not been profiled again since.

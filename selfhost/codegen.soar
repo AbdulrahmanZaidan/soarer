@@ -146,6 +146,16 @@ task is_float_prim(t: Ty) -> bool => t.tag == TK.Prim and t.pkind == "float"
 task is_int_prim(t: Ty) -> bool => t.tag == TK.Prim and (t.pkind == "int" or t.pkind == "uint")
 
 -- reference-counted values held through one pointer (Type.managed and an LLVM `ptr`)
+-- a constant string or null: reference counts do not apply to it
+task is_static_ref(v: str) -> bool
+    when v == "null" => give true
+    when v.len <= 3 or not v.startsWith("@.s") => give false
+    loop i from 3 until v.len
+        when v[i] < 48 or v[i] > 57 => give false
+    end
+    give true
+end
+
 task is_managed_ptr(t0: Ty) -> bool
     t = resolve(t0)
     match t.tag
@@ -686,7 +696,7 @@ object CodeGen
         t = resolve(t0)
         when not needs_drop(t) => give
         when is_managed_ptr(t)
-            rt("soar_retain", "void", ["ptr"], [v])
+            when not is_static_ref(v) => rt("soar_retain", "void", ["ptr"], [v])
             give
         end
         p = spill(t, v)
@@ -697,7 +707,7 @@ object CodeGen
         t = resolve(t0)
         when not needs_drop(t) => give
         when is_managed_ptr(t)
-            rt("soar_release", "void", ["ptr"], [v])
+            when not is_static_ref(v) => rt("soar_release", "void", ["ptr"], [v])
             give
         end
         p = spill(t, v)
@@ -2488,6 +2498,83 @@ object CodeGen
         give val
     end
 
+    -- ---------------------------------------------------------- places
+    -- A *place* is a variable that gen_borrow borrows, a field of an object or shape that is
+    -- itself a place, or an element of a list that is a place, at a `simple` index.
+    -- gen_place reads one without touching reference counts. The value stays valid only
+    -- until code of the program runs (that code could reassign the field or change the
+    -- list), so places are read this way only where the value is used at once, or where
+    -- nothing but `simple` expressions is evaluated before its last use.
+    task is_place(e: CNode) -> bool
+        when no_borrow => give false
+        when borrowable_var(e) != empty => give true
+        when e.kind == "Name" => give e.refkind == "field" and e.cval.kind == "none"
+        when e.kind == "Member" and e.mode == "field"
+            when info_of(e.rtype ?? ERR).kind == "object" => give is_place(e.kids[0])
+            give is_addressable(e.kids[0]) and is_place(e.kids[0])
+        end
+        when e.kind == "Index" and e.mode == "list" => give simple(e.kids[1]) and is_place(e.kids[0])
+        give false
+    end
+
+    task gen_place(e: CNode) -> str
+        when not is_place(e) or borrowable_var(e) != empty => give gen_borrow(e)
+        t = ty(e)
+        when e.kind == "Name" => give load(lt(t), field_addr_me(e))
+        give load(lt(t), gen_read_addr(e))
+    end
+
+    -- gen_addr for a value that is only read, at once: containers that are places are not
+    -- counted (see gen_place)
+    task gen_read_addr(e: CNode) -> str
+        when e.kind == "Member" and e.mode == "field"
+            ot = e.rtype ?? ERR
+            when info_of(ot).kind == "object"
+                obj = gen_place(e.kids[0])
+                give gep(object_struct(ot), obj, ["0", "${3 + e.ridx}"])
+            end
+            when is_addressable(e.kids[0])
+                give gep(lt(ot), gen_read_addr(e.kids[0]), ["0", "${e.ridx}"])
+            end
+        end
+        when e.kind == "Index" and e.mode == "list" and simple(e.kids[1])
+            ot = resolve(ty(e.kids[0]))
+            l = gen_place(e.kids[0])
+            i = gen_borrow(e.kids[1])
+            give list_elem_addr(l, i, elem(ot), e.span)
+        end
+        give gen_addr(e)
+    end
+
+    task is_prim_expr(e: CNode) -> bool => resolve(ty(e)).tag == TK.Prim
+
+    -- whether evaluating E runs no code of the program: no calls, no operators of program
+    -- types; reading variables, fields and lengths, and arithmetic
+    task simple(e: CNode) -> bool
+        k = e.kind
+        when k == "IntLit" or k == "FloatLit" or k == "BoolLit" => give true
+        when k == "CharLit" or k == "StrLit" => give true
+        when k == "Me" => give true
+        when k == "Name" => give e.cval.kind != "none" or e.refkind == "var" or e.refkind == "field"
+        when k == "Member"
+            m = e.mode
+            when m == "const" or m == "enum" => give true
+            when m == "field" or m == "tuple" => give simple(e.kids[0])
+            when m == "prop" and (e.text == "len" or e.text == "isEmpty") => give simple(e.kids[0])
+            give false
+        end
+        when k == "Binary"
+            op = e.text
+            when op == "and" or op == "or" or op == "??" or op == "in" or e.rfn != empty => give false
+            when not is_prim_expr(e.kids[0]) or not is_prim_expr(e.kids[1]) => give false
+            give simple(e.kids[0]) and simple(e.kids[1])
+        end
+        when k == "Unary"
+            give e.rfn is empty and is_prim_expr(e.kids[0]) and simple(e.kids[0])
+        end
+        give false
+    end
+
     task const_value(c: Const, t0: Ty) -> str
         t = resolve(t0)
         when c.kind == "bool" => give when c.i != 0 => "true" otherwise "false"
@@ -2817,8 +2904,12 @@ object CodeGen
         when op == "in" => give gen_in(e)
         fused = gen_fused(e)
         when fused != "" => give fused
-        a = gen_borrow(e.kids[0])
-        b = gen_borrow(e.kids[1])
+        -- strings and numbers: no code of the program runs between reading the operands and
+        -- using them, so operands that are places need no reference counts
+        flat = (resolve(lt_t) == STR or resolve(lt_t).tag == TK.Prim) and
+               (resolve(rt_t) == STR or resolve(rt_t).tag == TK.Prim)
+        a = when flat and simple(e.kids[1]) => gen_place(e.kids[0]) otherwise gen_borrow(e.kids[0])
+        b = when flat => gen_place(e.kids[1]) otherwise gen_borrow(e.kids[1])
         when resolve(lt_t).tag == TK.Vec or resolve(rt_t).tag == TK.Vec => give vec_binop(op, a, b, lt_t,
                                                                                           rt_t)
         give binop_values(e, a, b, lt_t, rt_t)
@@ -4113,14 +4204,14 @@ object CodeGen
             "field" =>
                 ot = e.rtype ?? ERR
                 when info_of(ot).kind == "object"
-                    o = gen_borrow(obj)
+                    o = gen_place(obj)
                     p = gep(object_struct(ot), o, ["0", "${3 + e.ridx}"])
                     v = load(lt(t), p)
                     retain(t, v)
                     give v
                 end
                 when is_addressable(obj)
-                    p = gen_addr(e)
+                    p = gen_read_addr(e)
                     v = load(lt(t), p)
                     retain(t, v)
                     give v
@@ -4161,7 +4252,7 @@ object CodeGen
             when ot.tag == TK.Array
                 n = "${ot.n}"
             otherwise
-                o = gen_borrow(obj_e)
+                o = gen_place(obj_e)
                 when ot.tag == TK.View
                     n = extract("{ ptr, i64, ptr }", o, 1)
                 otherwise
@@ -4420,13 +4511,13 @@ object CodeGen
                     give v
                 end
             end
-            p = gen_addr(e)
+            p = gen_read_addr(e)
             v = load(lt(t), p)
             retain(t, v)
             give v
         end
         when k == "str"
-            sv = gen_borrow(obj)
+            sv = when simple(ix) => gen_place(obj) otherwise gen_borrow(obj)
             i = gen_borrow(ix)
             give rt("soar_str_byte", "i8", ["ptr", "i64", "ptr"], [sv, i, loc(e.span)])
         end

@@ -16,6 +16,8 @@ foreign
                                                          timeout: float) -> int
     @cname("soar_setenv") task set_env(name: str, text: str)
     @cname("soar_cpu_count") task cpu_count() -> int
+    @cname("soar_proc_profile") @fails task _profile(args: [str], sampler: str, seconds: int, report: str,
+                                                     out: *Usage, sampled: *bool) -> int
 end
 
 -- eprint writes text (as it is: add "\n" for a line) to the standard error stream.
@@ -38,6 +40,35 @@ task output(args: [str]) -> Output
     status = -1
     text = _output(args, address status)
     give Output(text, status)
+end
+
+-- What a command used: wall-clock time, CPU time in the program and in the system (seconds),
+-- and peak memory (MB).
+shape Usage
+    wall: float
+    user: float
+    system: float
+    peak_mb: float
+end
+
+-- What `measure` found: the exit status, the usage, and whether a call-stack report was written.
+shape Measured
+    status: int
+    usage: Usage
+    sampled: bool
+end
+
+-- Runs a command with this program's input and output and measures what it uses. When
+-- `sampler` (the path of macOS's `sample`) and `report` are given, call stacks are sampled
+-- for up to `seconds` into the file `report`.
+task measure(args: [str], sampler: str = "", seconds: int = 10, report: str = "") -> Measured
+    u = Usage(0.0, 0.0, 0.0, 0.0)
+    sampled = false
+    status = 0
+    unsafe
+        status = _profile(args, sampler, seconds, report, address u, address sampled)
+    end
+    give Measured(status, u, sampled)
 end
 
 -- Runs a command with its input read from the file `stdin` and its output and errors

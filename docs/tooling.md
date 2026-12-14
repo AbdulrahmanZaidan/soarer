@@ -167,7 +167,8 @@ Bugs these found, all fixed with regression tests:
     is used. The list and optional formatters need a running program, so they are untested.
   - `soarer build -g` produces the same debug information without starting a debugger.
 - `soarer profile file.soar [--seconds N]` runs a release build and reports wall time, CPU
-  time and peak memory. On macOS it also records call-stack samples with `sample`.
+  time and peak memory of the program itself. On macOS it also records call-stack samples
+  with `sample`.
 - `soarer bench` runs the benchmark suite (`benchmarks/run.py`); `soarer bench file.soar`
   times one program (warm-up plus median of `--runs`).
 

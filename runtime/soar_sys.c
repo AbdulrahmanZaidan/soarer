@@ -22,6 +22,7 @@
 #include <spawn.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -825,6 +826,75 @@ int64_t soar_proc_run(SoarList *args) {
         return -1;
     }
     return proc_status(pid);
+}
+
+/* `soarer profile`: runs ARGS with this program's input and output. When REPORT is not
+   empty and SAMPLER (macOS `sample`) can be started, it records the child's call stacks for
+   SECONDS into REPORT. out[0..3] get the wall time, user and system CPU time (seconds) and
+   the peak memory (MB) of the child itself; *sampled is set when the report was written.
+   Gives the exit status (128 + signal number when a signal stopped it). */
+int64_t soar_proc_profile(SoarList *args, SoarStr *sampler, int64_t seconds, SoarStr *report, double *out,
+                          bool *sampled) {
+    *sampled = false;
+    for (int k = 0; k < 4; k++) out[k] = 0;
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return -1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    char **argv = proc_argv(args);
+    pid_t pid;
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    posix_spawn_file_actions_init(&fa);
+    spawn_setup(&at, &fa, 7);
+    double t0 = soar_clock();
+    int err = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    free(argv);
+    if (err != 0) {
+        proc_start_error(args, err);
+        return -1;
+    }
+    if (report->len && sampler->len) {
+        char pidbuf[32], secbuf[32];
+        snprintf(pidbuf, sizeof pidbuf, "%d", (int)pid);
+        snprintf(secbuf, sizeof secbuf, "%lld", (long long)seconds);
+        char *sargv[] = {sampler->data, pidbuf, secbuf, "-file", report->data, NULL};
+        posix_spawn_file_actions_t sfa;
+        posix_spawnattr_t sat;
+        posix_spawn_file_actions_init(&sfa);
+        spawn_setup(&sat, &sfa, 1);
+        posix_spawn_file_actions_addopen(&sfa, 1, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&sfa, 2, "/dev/null", O_WRONLY, 0);
+        pid_t spid;
+        if (posix_spawn(&spid, sampler->data, &sfa, &sat, sargv, environ) == 0) {
+            int st;
+            while (waitpid(spid, &st, 0) < 0 && errno == EINTR) {}
+            *sampled = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        }
+        posix_spawn_file_actions_destroy(&sfa);
+        posix_spawnattr_destroy(&sat);
+    }
+    int st = 0;
+    struct rusage ru;
+    memset(&ru, 0, sizeof ru);
+    while (wait4(pid, &st, 0, &ru) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    out[0] = soar_clock() - t0;
+    out[1] = (double)ru.ru_utime.tv_sec + (double)ru.ru_utime.tv_usec * 1e-6;
+    out[2] = (double)ru.ru_stime.tv_sec + (double)ru.ru_stime.tv_usec * 1e-6;
+#ifdef __APPLE__
+    out[3] = (double)ru.ru_maxrss / (1024.0 * 1024.0); /* bytes */
+#else
+    out[3] = (double)ru.ru_maxrss / 1024.0;            /* kilobytes */
+#endif
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
 }
 
 /* Runs a command and gives what it wrote to its standard output and error (together);

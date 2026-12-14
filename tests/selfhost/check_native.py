@@ -41,7 +41,11 @@ def run(cmd, cwd):
     env.pop("SOARER_USE_PYTHON", None)
     if cmd[0] == PY:
         env["SOARER_USE_PYTHON"] = "1"    # bin/soarer would otherwise run build/soarer
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
+    try:
+        # a stuck compiler fails the check instead of stalling CI
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=300)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"timed out after 300 s: {' '.join(cmd)}")
     # the name of the temporary IR file (in clang's messages) differs from run to run
     return r.returncode, TEMP_LL.sub("<ir>", r.stdout + r.stderr)
 

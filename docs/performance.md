@@ -76,6 +76,28 @@ inherit the pipe another thread had just created for its own child, so that thre
 did not end until both children had exited. Children now get only the descriptors meant
 for them (`POSIX_SPAWN_CLOEXEC_DEFAULT` on macOS, close-on-exec pipes on Linux).
 
+### Small objects are reused instead of freed (runtime)
+
+`malloc` and `free` were about a third of the time of programs that make many small
+objects (strings, list headers, objects). Each thread now keeps freed blocks of up to
+256 bytes in a short list per 16-byte size class, and the next allocation of that class
+takes one from there. The size class is stored in unused bits of the reference count, so
+freeing needs no lookup. A list holds at most 256 blocks (at most 1 MB per thread), and a
+thread's blocks go back to `free()` when it ends. A block freed on another thread just
+joins that thread's list.
+
+Maps also lost an array: a slot's state (empty, removed, full) is now kept in its hash
+(0 and 1 are reserved, hashes are moved past them). A lookup reads one array until a hash
+matches.
+
+| M4, release, best of 9-15 runs | Before | After |
+|---|---|---|
+| `strings_maps` benchmark | 61.5 ms | 53.3 ms (-13%) |
+| `sort`, `entities`, `fib`, `nbody`, `sieve` | | the same, within noise |
+| `entities_parallel` (objects freed on other threads) | 64.7 ms | 65.5 ms (noise) |
+| Checking the compiler's source | 162 ms | 159 ms |
+| Peak memory: `strings_maps` / checking the compiler | 19.0 / 193.3 MB | 18.9 / 193.2 MB |
+
 ## Tried and not kept
 
 ### Non-atomic reference counts while the program has one thread

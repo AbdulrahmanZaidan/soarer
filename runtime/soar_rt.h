@@ -71,6 +71,7 @@ void soar_set_error(const char *msg);
 void soar_uncaught(void *err) __attribute__((noreturn));
 void soar_init(int argc, char **argv);
 void soar_thread_setup(void);
+void soar_small_flush(void);
 
 /* strings */
 SoarStr *soar_str_new(const char *data, int64_t len);

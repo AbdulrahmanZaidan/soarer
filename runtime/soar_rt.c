@@ -38,7 +38,9 @@ static int g_leakcheck;
  * by a Weak<T>; only then does freeing it look in the weak table, so objects that are
  * never weakly referenced pay nothing. */
 #define RC_WEAK (1LL << 62)
-#define RC_COUNT(x) ((x) & ~RC_WEAK)
+/* Bits 52-56 hold the size class of a small object (see soar_alloc), 0 for others. */
+#define RC_CLASS_SHIFT 52
+#define RC_COUNT(x) ((x) & ((1LL << RC_CLASS_SHIFT) - 1))
 static void weak_object_dying(void *obj);
 
 /* A tiny spinlock for very short critical sections (a hash-table probe). It is
@@ -158,13 +160,71 @@ static void leak_report(void) {
                     "   running thread are counted too.)\n");
 }
 
+/* Small objects (up to 256 bytes, in 16-byte classes) are kept when freed, in a short list
+ * per class and thread, and handed out again by the next allocation of that class. Programs
+ * that make and drop many small objects (strings, list headers, objects) mostly skip
+ * malloc and free. The blocks are ordinary malloc blocks: a block freed by another thread
+ * just joins that thread's list, and each list holds at most SMALL_KEEP blocks, so the
+ * memory kept is bounded (16 classes x 256 blocks x at most 256 bytes = 1 MB per thread);
+ * beyond that, blocks go back to free(). */
+#define SMALL_CLASSES 16
+#define SMALL_KEEP 256
+typedef struct SmallList {
+    void *head;
+    int64_t n;
+} SmallList;
+static __thread SmallList small_lists[SMALL_CLASSES + 1];
+
 void *soar_alloc(int64_t size, soar_drop_fn drop) {
-    SoarHdr *h = (SoarHdr *)calloc(1, (size_t)size);
-    if (!h) soar_panic("out of memory", NULL);
-    h->rc = 1;
+    int64_t cls = (size + 15) >> 4;
+    SoarHdr *h;
+    if (cls <= SMALL_CLASSES) {
+        SmallList *l = &small_lists[cls];
+        h = (SoarHdr *)l->head;
+        if (h) {
+            l->head = *(void **)h;
+            l->n--;
+            memset(h, 0, (size_t)(cls << 4));
+        } else {
+            h = (SoarHdr *)calloc(1, (size_t)(cls << 4));
+            if (!h) soar_panic("out of memory", NULL);
+        }
+        h->rc = 1 | (cls << RC_CLASS_SHIFT);
+    } else {
+        h = (SoarHdr *)calloc(1, (size_t)size);
+        if (!h) soar_panic("out of memory", NULL);
+        h->rc = 1;
+    }
     h->drop = drop;
     if (g_leakcheck) leak_add(h);
     return h;
+}
+
+static void obj_free(void *p, int64_t rc) {
+    int64_t cls = (rc >> RC_CLASS_SHIFT) & 0x1F;
+    if (cls) {
+        SmallList *l = &small_lists[cls];
+        if (l->n < SMALL_KEEP) {
+            *(void **)p = l->head;
+            l->head = p;
+            l->n++;
+            return;
+        }
+    }
+    free(p);
+}
+
+/* gives the blocks this thread keeps back to free() (called when a thread ends) */
+void soar_small_flush(void) {
+    for (int c = 1; c <= SMALL_CLASSES; c++) {
+        SmallList *l = &small_lists[c];
+        while (l->head) {
+            void *p = l->head;
+            l->head = *(void **)p;
+            free(p);
+        }
+        l->n = 0;
+    }
 }
 
 void soar_retain(void *p) {
@@ -184,7 +244,7 @@ void soar_release(void *p) {
         if (old & RC_WEAK) weak_object_dying(p);
         if (h->drop) h->drop(p);
         if (g_leakcheck) leak_remove(p);
-        free(p);
+        obj_free(p, old);
     }
 }
 
@@ -1286,24 +1346,33 @@ void soar_list_check(SoarList *l, const char *loc) {
 }
 
 /* ------------------------------------------------------------------ maps */
+/* A map keeps one array of hashes next to its slots: 0 marks an empty slot, 1 a removed one,
+ * and anything else is the hash of the key there (hashes 0 and 1 are moved up by 2). A probe
+ * reads only that array until a hash matches, and the key only then. */
+#define H_EMPTY 0
+#define H_TOMB 1
+#define H_FULL 2
+
 static void map_drop(void *p) {
     SoarMap *m = (SoarMap *)p;
     for (int64_t i = 0; i < m->cap; i++)
-        if (m->state[i] == 1) {
+        if (m->hashes[i] >= H_FULL) {
             if (m->kdrop) m->kdrop(m->slots + i * m->slot);
             if (m->vdrop) m->vdrop(m->slots + i * m->slot + m->ksize);
         }
     free(m->slots);
-    free(m->state);
     free(m->hashes);
 }
 
 static uint64_t key_hash(SoarMap *m, const void *key) {
+    uint64_t h;
     if (m->kkind == 1) {
         SoarStr *s = *(SoarStr **)key;
-        return soar_hash_bytes(s->data, s->len);
+        h = soar_hash_bytes(s->data, s->len);
+    } else {
+        h = soar_hash_bytes(key, m->ksize);
     }
-    return soar_hash_bytes(key, m->ksize);
+    return h < H_FULL ? h + H_FULL : h;
 }
 
 static bool key_eq(SoarMap *m, const void *a, const void *b) {
@@ -1326,25 +1395,22 @@ SoarMap *soar_map_new(int32_t kkind, int64_t ksize, int64_t vsize, soar_drop_fn 
 
 static void map_rehash(SoarMap *m, int64_t ncap) {
     char *os = m->slots;
-    uint8_t *ost = m->state;
     uint64_t *oh = m->hashes;
     int64_t oc = m->cap;
     m->slots = (char *)calloc((size_t)ncap, (size_t)m->slot);
-    m->state = (uint8_t *)calloc((size_t)ncap, 1);
     m->hashes = (uint64_t *)calloc((size_t)ncap, sizeof(uint64_t));
+    if (!m->slots || !m->hashes) soar_panic("out of memory growing a map", NULL);
     m->cap = ncap;
     m->tomb = 0;
     for (int64_t i = 0; i < oc; i++)
-        if (ost[i] == 1) {
+        if (oh[i] >= H_FULL) {
             uint64_t h = oh[i];
             int64_t j = (int64_t)(h & (uint64_t)(ncap - 1));
-            while (m->state[j]) j = (j + 1) & (ncap - 1);
-            m->state[j] = 1;
+            while (m->hashes[j] != H_EMPTY) j = (j + 1) & (ncap - 1);
             m->hashes[j] = h;
             memcpy(m->slots + j * m->slot, os + i * m->slot, (size_t)m->slot);
         }
     free(os);
-    free(ost);
     free(oh);
 }
 
@@ -1352,8 +1418,9 @@ static int64_t map_find(SoarMap *m, const void *key, uint64_t h) {
     if (m->cap == 0) return -1;
     int64_t j = (int64_t)(h & (uint64_t)(m->cap - 1));
     for (int64_t n = 0; n < m->cap; n++) {
-        if (m->state[j] == 0) return -1;
-        if (m->state[j] == 1 && m->hashes[j] == h && key_eq(m, m->slots + j * m->slot, key)) return j;
+        uint64_t s = m->hashes[j];
+        if (s == H_EMPTY) return -1;
+        if (s == h && key_eq(m, m->slots + j * m->slot, key)) return j;
         j = (j + 1) & (m->cap - 1);
     }
     return -1;
@@ -1373,9 +1440,8 @@ void *soar_map_slot(SoarMap *m, const void *key, bool *inserted) {
     }
     if ((m->len + m->tomb + 1) * 4 > m->cap * 3) map_rehash(m, m->cap ? (m->len * 2 >= m->cap ? m->cap * 2 : m->cap) : 8);
     j = (int64_t)(h & (uint64_t)(m->cap - 1));
-    while (m->state[j] == 1) j = (j + 1) & (m->cap - 1);
-    if (m->state[j] == 2) m->tomb--;
-    m->state[j] = 1;
+    while (m->hashes[j] >= H_FULL) j = (j + 1) & (m->cap - 1);
+    if (m->hashes[j] == H_TOMB) m->tomb--;
     m->hashes[j] = h;
     memcpy(m->slots + j * m->slot, key, (size_t)m->ksize);
     memset(m->slots + j * m->slot + m->ksize, 0, (size_t)m->vsize);
@@ -1389,7 +1455,7 @@ bool soar_map_remove(SoarMap *m, const void *key) {
     if (j < 0) return false;
     if (m->kdrop) m->kdrop(m->slots + j * m->slot);
     if (m->vdrop) m->vdrop(m->slots + j * m->slot + m->ksize);
-    m->state[j] = 2;
+    m->hashes[j] = H_TOMB;
     m->len--;
     m->tomb++;
     return true;
@@ -1397,7 +1463,7 @@ bool soar_map_remove(SoarMap *m, const void *key) {
 
 int64_t soar_map_next(SoarMap *m, int64_t i) {
     for (; i < m->cap; i++)
-        if (m->state[i] == 1) return i;
+        if (m->hashes[i] >= H_FULL) return i;
     return -1;
 }
 
@@ -1406,11 +1472,11 @@ void *soar_map_val_at(SoarMap *m, int64_t i) { return m->slots + i * m->slot + m
 
 void soar_map_clear(SoarMap *m) {
     for (int64_t i = 0; i < m->cap; i++)
-        if (m->state[i] == 1) {
+        if (m->hashes[i] >= H_FULL) {
             if (m->kdrop) m->kdrop(m->slots + i * m->slot);
             if (m->vdrop) m->vdrop(m->slots + i * m->slot + m->ksize);
         }
-    if (m->cap) memset(m->state, 0, (size_t)m->cap);
+    if (m->cap) memset(m->hashes, 0, (size_t)m->cap * sizeof(uint64_t));
     m->len = 0;
     m->tomb = 0;
 }
@@ -1418,7 +1484,7 @@ void soar_map_clear(SoarMap *m) {
 SoarList *soar_map_keys(SoarMap *m, soar_drop_fn kretain) {
     SoarList *l = soar_list_new(m->ksize, m->kdrop, m->len);
     for (int64_t i = 0; i < m->cap; i++)
-        if (m->state[i] == 1) {
+        if (m->hashes[i] >= H_FULL) {
             soar_list_push(l, m->slots + i * m->slot);
             if (kretain) kretain(l->data + (l->len - 1) * l->esize);
         }
@@ -1428,7 +1494,7 @@ SoarList *soar_map_keys(SoarMap *m, soar_drop_fn kretain) {
 SoarList *soar_map_values(SoarMap *m, soar_drop_fn vretain) {
     SoarList *l = soar_list_new(m->vsize, m->vdrop, m->len);
     for (int64_t i = 0; i < m->cap; i++)
-        if (m->state[i] == 1) {
+        if (m->hashes[i] >= H_FULL) {
             soar_list_push(l, m->slots + i * m->slot + m->ksize);
             if (vretain) vretain(l->data + (l->len - 1) * l->esize);
         }

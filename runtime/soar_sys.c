@@ -288,7 +288,7 @@ void *soar_spawn(void *thunk, SoarClosure *c, int64_t rsize, soar_drop_fn rdrop)
     f->c = *c; /* ownership of env moves into the future */
     f->rsize = rsize;
     f->rdrop = rdrop;
-    f->h.rc = 2; /* one for the caller, one for the job */
+    f->h.rc += 1; /* one for the caller, one for the job (keeps the size class bits) */
     pool_submit(future_run, f);
     return f;
 }
@@ -490,6 +490,7 @@ static void *thread_tramp(void *p) {
     if (a->c.env) soar_release(a->c.env);
     if (soar_err) { soar_release(soar_err); soar_err = NULL; }
     free(a);
+    soar_small_flush();
     return NULL;
 }
 /* start a dedicated OS thread running a closure; returns a handle for join */

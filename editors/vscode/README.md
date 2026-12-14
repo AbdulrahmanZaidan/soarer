@@ -16,7 +16,8 @@ code --install-extension build/soarer-lang-0.1.0.vsix
 ```
 
 Put `bin/` of the Soarer repository on your `PATH`, or set **Soarer: Server Path** to the
-absolute path of `bin/soarer-lsp`. The server needs Python 3.11+.
+absolute path of `bin/soarer-lsp`. The server is the self-hosted `soarer lsp` (it needs
+`build/soarer`, which `bootstrap/build.sh` makes; no Python).
 
 ## Tests
 

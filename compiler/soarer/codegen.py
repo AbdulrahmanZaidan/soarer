@@ -92,6 +92,9 @@ class FnState:
         self.tmp_slots = {}
 
 
+LIST_PLACE_METHODS = ("push", "pop", "insert", "remove", "reserve", "first", "last", "swap", "copy")
+
+
 class CodeGen:
     def __init__(self, checker, opts):
         self.checker = checker
@@ -110,6 +113,7 @@ class CodeGen:
         self.di_sub_type = None
         self.globals = []
         self.strings = {}
+        self.string_of = {}  # a constant string's global: its text
         self.cstrings = {}
         self.n_tables = 0
         self.decls = {}
@@ -467,6 +471,7 @@ class CodeGen:
                 f'{g} = private unnamed_addr constant {{ i64, ptr, i64, [{n + 1} x i8] }} '
                 f'{{ i64 -1, ptr null, i64 {n}, [{n + 1} x i8] c"{llstr(s)}\\00" }}, align 8')
             self.strings[s] = g
+            self.string_of[g] = s
         return g
 
     def zero(self, t):
@@ -3480,6 +3485,49 @@ class CodeGen:
             return r
         raise CodegenError(f"internal: binary {op} on {t}")
 
+    def str_eq_const(self, a, data):
+        """a == a constant string of at most 16 bytes, without a call: the length, then the
+        bytes as up to four integers (compared with the constant's bytes, little-endian)."""
+        n = len(data)
+        ln = self.load("i64", self.gep("{ i64, ptr, i64 }", a, 0, 2))
+        ok = self.tmp()
+        self.emit(f"{ok} = icmp eq i64 {ln}, {n}")
+        if n == 0:
+            return ok
+        res = self.alloca("i1")
+        self.store("i1", "false", res)
+        cmpb, done = self.label("se"), self.label("sd")
+        self.cbr(ok, cmpb, done)
+        self.block(cmpb)
+        acc = None
+        off = 0
+        for w in (8, 4, 2, 1):
+            while n - off >= w:
+                p = self.tmp()
+                self.emit(f"{p} = getelementptr inbounds i8, ptr {a}, i64 {24 + off}")
+                x = self.tmp()
+                self.emit(f"{x} = load i{w * 8}, ptr {p}, align 1")
+                c = int.from_bytes(data[off:off + w], "little", signed=True)
+                d = self.tmp()
+                self.emit(f"{d} = xor i{w * 8} {x}, {c}")
+                if w < 8:
+                    z = self.tmp()
+                    self.emit(f"{z} = zext i{w * 8} {d} to i64")
+                    d = z
+                if acc is None:
+                    acc = d
+                else:
+                    o = self.tmp()
+                    self.emit(f"{o} = or i64 {acc}, {d}")
+                    acc = o
+                off += w
+        e = self.tmp()
+        self.emit(f"{e} = icmp eq i64 {acc}, 0")
+        self.store("i1", e, res)
+        self.br(done)
+        self.block(done)
+        return self.load("i1", res)
+
     def compare(self, op, t, a, b, span=None):
         t = resolve(t)
         lt = self.lt(t)
@@ -3498,7 +3546,12 @@ class CodeGen:
             return r
         if t is STR:
             if op in ("==", "!="):
-                eq = self.rt("soar_str_eq", "i1", ["ptr", "ptr"], [a, b])
+                if b in self.string_of and len(self.string_of[b].encode("utf-8")) <= 16:
+                    eq = self.str_eq_const(a, self.string_of[b].encode("utf-8"))
+                elif a in self.string_of and len(self.string_of[a].encode("utf-8")) <= 16:
+                    eq = self.str_eq_const(b, self.string_of[a].encode("utf-8"))
+                else:
+                    eq = self.rt("soar_str_eq", "i1", ["ptr", "ptr"], [a, b])
                 if op == "==":
                     return eq
                 self.emit(f"{r} = xor i1 {eq}, true")
@@ -5267,7 +5320,12 @@ class CodeGen:
         kind, name = b.split(".", 1)
         loc = self.loc(e.span)
         if kind == "list":
-            l = self.gen_borrow(recv_e)
+            # these run no code of the program: with simple arguments, a list that is a
+            # place needs no reference count (clear and resize may run `drop` tasks)
+            if name in LIST_PLACE_METHODS and all(self.simple(x) for x in args):
+                l = self.gen_place(recv_e)
+            else:
+                l = self.gen_borrow(recv_e)
             et = zonk(rt_.elem)
             elt = self.lt(et)
             self.list_type()

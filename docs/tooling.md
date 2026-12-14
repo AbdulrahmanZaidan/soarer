@@ -240,6 +240,15 @@ documents the standard library. It is part of the self-hosted compiler
   provides diagnostics as you type, hover with types and signatures, go to definition,
   completion (keywords, names in scope, standard library names with the module to `use`,
   members after `.`), document symbols and formatting. It works with any LSP-capable editor.
+  It is `soarer lsp`, part of the self-hosted compiler (`selfhost/lsp.soar`): it starts in a
+  few milliseconds and needs no Python. Each open document gets a worker, a forked copy of
+  the server that analyzes that version once, publishes its diagnostics and then answers
+  hover, definition, member completion and symbol requests from memory. A change replaces
+  the worker. The server itself keeps only the documents' text, so its memory does not
+  grow however long it runs (the checker's data has reference cycles, which reference
+  counting would not free), and a crash or a hang in one analysis (killed after 20 s)
+  does not stop it. At most 8 documents keep workers; others are analyzed again when
+  needed. Positions count UTF-16 code units, as the protocol's default says.
 - **VS Code**: `editors/vscode` contains an extension with syntax highlighting, snippets,
   indentation rules, the LSP client and a "Soarer: Run Current File" command. See its README
   to package and install it.

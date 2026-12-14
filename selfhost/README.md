@@ -6,10 +6,10 @@ exactly the same results as the Python piece before the next one started.
 
 The Soarer compiler now builds itself from a seed with only clang (see
 [Bootstrap](#bootstrap)), and `bin/soarer` uses it for `build`, `run`, `check`, `test`,
-`new`, `add`, `remove`, `update` and `publish`. The Python compiler stays as the reference
-that every result is compared with, and as a way to recover (`SOARER_USE_PYTHON=1`). Some
-commands (`format`, `lint`, `docs`, `lsp`, `repl`, `bench`, `profile`) exist only in
-Python so far.
+`new`, `add`, `remove`, `update`, `publish`, `format`, `lint`, `docs`, `repl`, `bench`,
+`debug`, `profile` and `lsp` (the language server). The Python compiler stays as the
+reference that every result is compared with, and as a way to recover
+(`SOARER_USE_PYTHON=1`).
 
 | Part | File | Status |
 |---|---|---|
@@ -22,6 +22,7 @@ Python so far.
 | REPL | [soarer.soar](soarer.soar) | Done: `soarer repl` prints the same as the Python REPL on scripted sessions (`tests/selfhost/check_format.py`) |
 | bench, debug, profile | [soarer.soar](soarer.soar) | Done: `bench FILE` times a release build; `debug` builds with DWARF and starts lldb/gdb; `profile` reports wall and CPU time and peak memory of the program itself (`process.measure`), with `sample` call stacks on macOS. `bench` without a file still runs the Python benchmark script |
 | API documentation | [docgen.soar](docgen.soar) | Done: `soarer docs` writes the same pages as the Python toolchain for every `.soar` file in the repository (`tests/selfhost/check_format.py`) |
+| Language server | [lsp.soar](lsp.soar) | Done: `soarer lsp` (`bin/soarer-lsp`) gives the same diagnostics, symbols, formatting, completion, hover and definitions as the Python server (`tests/selfhost/check_lsp.py`). Each document's analysis runs in a forked worker, so the server's memory stays flat |
 | Projects and packages | [project.soar](project.soar) | Done: the `soarer.toml` reader, `soarer.lock`, SHA-256 checksums, the registry, and `new`, `add`, `remove`, `update` and `publish` write the same files as the Python toolchain |
 
 ## Bootstrap

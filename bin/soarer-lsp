@@ -1,4 +1,9 @@
 #!/bin/sh
-# Soarer language server (stdio).
+# Soarer language server (stdio): the self-hosted `soarer lsp` (build/soarer) when it
+# exists, otherwise (or when SOARER_USE_PYTHON=1) the Python one.
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+NATIVE="$HERE/build/soarer"
+if [ -z "$SOARER_USE_PYTHON" ] && [ -x "$NATIVE" ]; then
+  SOARER_HOME="${SOARER_HOME:-$HERE}" exec "$NATIVE" lsp "$@"
+fi
 PYTHONPATH="$HERE/compiler${PYTHONPATH:+:$PYTHONPATH}" exec "${SOARER_PYTHON:-python3}" -m soarer.lsp "$@"

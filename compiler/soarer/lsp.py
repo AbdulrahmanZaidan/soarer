@@ -64,8 +64,12 @@ class Analysis:
         self.diags = r.diags
 
     def roots(self):
-        """AST roots that carry type annotations for this file."""
+        """AST roots that carry type annotations for this file: the document's own statements,
+        then the checked copies of its tasks' bodies (which win over the unchecked originals
+        in the same place)."""
         out = []
+        if self.module is not None:
+            out.extend(self.module.ast.body)
         if self.checker is not None:
             for fi in self.checker.all_fns:
                 if fi.body is None:
@@ -76,8 +80,6 @@ class Analysis:
                 elif fi.decl is not None and fi.decl.name_span is not None and \
                         os.path.abspath(fi.decl.name_span.file.path) == os.path.abspath(self.path):
                     out.extend(fi.body)
-        if self.module is not None:
-            out.extend(self.module.ast.body)
         return out
 
 
@@ -90,7 +92,7 @@ def walk(node, fn):
         return
     fn(node)
     for name in node.__dataclass_fields__:
-        if name == "span":
+        if name in ("span", "owner", "module"):  # owner: a method's type, which lists the method
             continue
         v = getattr(node, name, None)
         if isinstance(v, (list, tuple)):
@@ -102,6 +104,21 @@ def walk(node, fn):
                     walk(x, fn)
         elif hasattr(v, "__dataclass_fields__"):
             walk(v, fn)
+
+
+def names_in(text):
+    """The names in a text as the lexer reads them: a letter or `_`, then letters, digits, `_`."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text[i].isalpha() or text[i] == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            out.append(text[i:j])
+            i = j
+        else:
+            i += 1
+    return out
 
 
 class Server:
@@ -163,9 +180,12 @@ class Server:
         return a
 
     def rng(self, span, src):
-        l1, c1 = src.line_col(span.start)
-        l2, c2 = src.line_col(max(span.start, span.end))
-        return {"start": {"line": l1 - 1, "character": c1 - 1}, "end": {"line": l2 - 1, "character": c2 - 1}}
+        """A protocol range: lines from 0, characters in UTF-16 code units."""
+        def pos(off):
+            line, col = src.line_col(off)
+            start = src.line_starts[line - 1]
+            return {"line": line - 1, "character": len(src.text[start:start + col - 1].encode("utf-16-le")) // 2}
+        return {"start": pos(span.start), "end": pos(max(span.start, span.end))}
 
     def lsp_diag(self, d, a, at_top=False):
         msg = d.message + (f"\nhelp: {d.help}" if d.help else "")
@@ -177,7 +197,14 @@ class Server:
         return {"range": r, "severity": 1 if d.level == "error" else 2, "source": "soarer", "message": msg}
 
     def offset(self, a, pos):
-        return a.src.line_starts[pos["line"]] + pos["character"] if pos["line"] < len(a.src.line_starts) else 0
+        if pos["line"] >= len(a.src.line_starts):
+            return 0
+        start = a.src.line_starts[pos["line"]]
+        k, units = start, 0
+        while k < len(a.src.text) and a.src.text[k] != "\n" and units < pos["character"]:
+            units += 2 if ord(a.src.text[k]) > 0xFFFF else 1
+            k += 1
+        return k
 
     def node_at(self, a, off):
         best = [None]
@@ -351,7 +378,7 @@ class Server:
         for k in sorted(KEYWORDS):
             items.append({"label": k, "kind": 14})
             seen.add(k)
-        for w in re.findall(r"[A-Za-z_]\w*", text):
+        for w in names_in(text):
             if w not in seen:
                 seen.add(w)
                 items.append({"label": w, "kind": 6})
@@ -375,7 +402,12 @@ class Server:
 
 
 def main():
-    Server(sys.stdin.buffer, sys.stdout.buffer).serve()
+    sys.setrecursionlimit(20000)  # deep syntax trees (the walks are recursive)
+    import threading
+    threading.stack_size(256 * 1024 * 1024)
+    t = threading.Thread(target=lambda: Server(sys.stdin.buffer, sys.stdout.buffer).serve())
+    t.start()
+    t.join()
 
 
 if __name__ == "__main__":

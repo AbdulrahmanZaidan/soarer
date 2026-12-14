@@ -29,6 +29,9 @@ grep -q "unknown name \`scoer\`" "$TMP/lsp.txt"
 grep -q "task double(x: int) -> int" "$TMP/lsp.txt"
 grep -q "member completion: \['push'" "$TMP/lsp.txt"
 pass "lsp"
+if [ -x "$ROOT/build/soarer" ]; then
+  pass "lsp stability ($(python3 "$ROOT/tests/tools/lsp_stress.py" "$ROOT" 200 | sed 's/^lsp stress: //'))"
+fi
 
 # VS Code extension: end-to-end against the real soarer-lsp (needs node), and packaging
 python3 "$ROOT/tools/package_vscode.py" --check --out "$TMP" > /dev/null
@@ -187,6 +190,8 @@ python3 "$ROOT/tests/selfhost/check_native.py" > "$TMP/selfhost.txt" || { cat "$
 pass "selfhost compiler ($(tail -2 "$TMP/selfhost.txt" | tr '\n' ' ' | sed 's/native: //'))"
 out=$(python3 "$ROOT/tests/selfhost/check_format.py")
 pass "selfhost format, lint, docs and repl ($out)"
+python3 "$ROOT/tests/selfhost/check_lsp.py" "$ROOT" --limit 25 --points 10 > "$TMP/lsp_cmp.txt" || { cat "$TMP/lsp_cmp.txt"; exit 1; }
+pass "selfhost language server ($(grep -c 'alike' "$TMP/lsp_cmp.txt") request kinds alike on $(tail -1 "$TMP/lsp_cmp.txt" | cut -d';' -f1))"
 # documentation: every example compiles and runs; the website builds
 python3 "$ROOT/tests/tools/check_docs.py" >/dev/null
 python3 "$ROOT/website/build.py" >/dev/null

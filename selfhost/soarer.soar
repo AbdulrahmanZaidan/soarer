@@ -18,6 +18,7 @@ use json
 use split
 use fmt
 use docgen
+use lsp
 
 fixed VERSION = "0.1.0"
 fixed RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
@@ -779,6 +780,7 @@ task usage() -> str
          "  docs      HTML API documentation from doc comments (default: stdlib; -o DIR)\n" +
          "  bench     time a program (--runs N), or run the benchmark suite\n" +
          "  repl      an interactive prompt\n" +
+         "  lsp       the language server (for editors), over standard input and output\n" +
          "  debug     build with debug information and start lldb or gdb\n" +
          "  profile   run an optimised build: time, memory and call-stack samples (--seconds N)\n" +
          "  new       create a project;  add NAME [VERSION] [--path DIR], remove NAME, update, publish\n\n" +
@@ -1424,6 +1426,7 @@ task main_cli(argv: [str]) -> int
     when argv.len >= 2 and argv[1] == "docs" => give cmd_docs(argv)
     when argv.len >= 2 and argv[1] == "bench" => give cmd_bench(argv)
     when argv.len >= 2 and argv[1] == "repl" => give cmd_repl()
+    when argv.len >= 2 and argv[1] == "lsp" => give serve_lsp(find_home().stdlib, process.host_os())
     when argv.len >= 2 and (argv[1] == "debug" or argv[1] == "profile") => give cmd_tool(argv)
     when argv.len >= 2 and (argv[1] == "test" or argv[1] == "__test-one")
         home = find_home()

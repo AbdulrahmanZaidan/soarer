@@ -83,7 +83,7 @@ soarer new mygame && cd mygame && soarer run
 | Runtime (reference counting, strings, collections, threads, panics, I/O) | [runtime](runtime) |
 | Standard library (prelude, math, fs, json, net, time, window, gl, ecs, memory) | [stdlib](stdlib) |
 | `soarer` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [compiler/soarer/cli.py](compiler/soarer/cli.py) |
-| Language server and VS Code extension | [compiler/soarer/lsp.py](compiler/soarer/lsp.py), [editors/vscode](editors/vscode) |
+| Language server and VS Code extension | [selfhost/lsp.soar](selfhost/lsp.soar) (reference: [compiler/soarer/lsp.py](compiler/soarer/lsp.py)), [editors/vscode](editors/vscode) |
 | Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
 | Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |

@@ -36,7 +36,7 @@ Last updated: 2026-12-13.
 | `wait` on a list of futures | Documented | `tests/run/wait_all.soar` |
 | Source-level debug info (DWARF line tables) | Tested | `soarer build -g`; line table verified with `dwarfdump`/`atos`; no variable info yet |
 | Freestanding / no-runtime mode | Verified | object with no undefined symbols, linked into a C host; cross-compiled for aarch64, x86-64, thumbv7em (not run on real boards) |
-| Self-hosting compiler | Verified | the whole compiler is written in Soarer (`selfhost/`) and builds itself from a seed with clang alone (`bootstrap/build.sh`; stages 1 and 2 identical, stage 2 reproduces the seed), on macOS ARM64 and x86-64 (Rosetta), and in CI on Linux; the native compiler gives the same diagnostics, LLVM IR and project files as the Python compiler on every repository program and on mutated programs (`tests/selfhost/check_native.py`, `tests/fuzz/fuzz_native_driver.py`); `format`, `lint`, `docs`, `repl`, `bench`, `debug` and `profile` are native too (same results as Python, `tests/selfhost/check_format.py`); the language server is still Python only |
+| Self-hosting compiler | Verified | the whole compiler is written in Soarer (`selfhost/`) and builds itself from a seed with clang alone (`bootstrap/build.sh`; stages 1 and 2 identical, stage 2 reproduces the seed), on macOS ARM64 and x86-64 (Rosetta), and in CI on Linux; the native compiler gives the same diagnostics, LLVM IR and project files as the Python compiler on every repository program and on mutated programs (`tests/selfhost/check_native.py`, `tests/fuzz/fuzz_native_driver.py`); `format`, `lint`, `docs`, `repl`, `bench`, `debug` and `profile` are native too (same results as Python, `tests/selfhost/check_format.py`), and so is the language server (`soarer lsp`, `tests/selfhost/check_lsp.py`) |
 
 ## Runtime
 
@@ -78,7 +78,7 @@ Last updated: 2026-12-13.
 | `debug` | Implemented | DWARF lines, variables (locals, params, `me`, globals) and types; lldb formatters for str/lists/optionals. Verified statically (lldb `image lookup`, `target variable`, str formatter on literals); a live session and the list/optional formatters are untested here (macOS debugger permission) |
 | `docs` | Documented | |
 | `repl` | Documented | tried manually |
-| Language server (diagnostics, hover, definition, completion, symbols, formatting) | Documented | `tests/tools/lsp_smoke.py` |
+| Language server (diagnostics, hover, definition, completion, symbols, formatting) | Tested | Native (`soarer lsp`, `selfhost/lsp.soar`), with one forked worker per open document. `tests/tools/lsp_smoke.py`, and `tests/selfhost/check_lsp.py` compares every reply with the Python server's on the repository's programs |
 | VS Code extension (grammar, snippets, LSP client) | Tested | No dependencies (built-in LSP client). `editors/vscode/test/extension.test.js` drives the real extension against the real soarer-lsp, using a stand-in `vscode` module: diagnostics, hover, definition, completion, formatting, symbols, run command, restart, bad server path, shutdown. Packaged as a 9 KB .vsix by `tools/package_vscode.py --check`. Not run inside VS Code itself (not installed here) |
 | CI workflow | Implemented | written for GitHub Actions; not run (no remote) |
 | Hosted package registry | Not started | the registry is a directory |

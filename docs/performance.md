@@ -151,6 +151,32 @@ Retaining and releasing a constant string is also left out: its count is never u
 The benchmarks stay within noise (their hot loops read numbers, which have no counts).
 Both code generators make the change and still produce the same IR.
 
+### Comparing with a short constant string inline (compiler)
+
+After the change above, string equality was the next largest cost of `soarer check`
+(`soar_str_eq` and `memcmp` about 11% of a Linux profile). The compiler compares node kinds
+with constants (`n.kind == "Name"`) all the time, and kinds of the same length (`"Name"`,
+`"Call"`) reached `memcmp`. A comparison with a constant of at most 16 bytes now checks
+the length, then compares the bytes as up to four integers with the constant's bytes,
+without a call. `match` on strings uses it too.
+
+| `soarer check selfhost/soarer.soar`, M4 | Before | After |
+|---|---|---|
+| instructions retired | 2.07 G | 2.00 G |
+| time, best of 15 (alternating, busy machine) | 189 ms | 181 ms |
+
+### Lists in fields as receivers (compiler)
+
+`me.items.push(x)` retained and released the list on every call. `push`, `pop`, `insert`,
+`remove`, `reserve`, `first`, `last`, `swap` and `copy` run no code of the program, so when
+their arguments run none either, a list that is a place is now used without counting.
+`clear` and `resize` are left out: releasing elements may run `drop` tasks.
+
+| Program | Before | After |
+|---|---|---|
+| 50 x (push 1M ints into a field, then pop them all) | 7.12 G instructions | 4.07 G |
+| `soarer check selfhost/soarer.soar` | 1.995 G | 1.994 G |
+
 ## Tried and not kept
 
 ### Non-atomic reference counts while the program has one thread

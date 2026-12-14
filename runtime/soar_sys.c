@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <poll.h>
 #include <spawn.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -1014,6 +1015,129 @@ bool soar_isatty(int64_t fd) { return isatty((int)fd) == 1; }
 void soar_write_out(SoarStr *s) {
     fwrite(s->data, 1, (size_t)s->len, stdout);
     fflush(stdout);
+}
+
+/* reads up to n bytes from standard input (fewer only at its end) */
+SoarStr *soar_read_in(int64_t n) {
+    if (n <= 0) return soar_str_new("", 0);
+    char *buf = (char *)malloc((size_t)n);
+    if (!buf) soar_panic("out of memory", NULL);
+    size_t got = fread(buf, 1, (size_t)n, stdin);
+    SoarStr *s = soar_str_new(buf, (int64_t)got);
+    free(buf);
+    return s;
+}
+
+/* a pipe: its read end in *r and its write end in *w (both closed on exec); false when
+   none could be made */
+bool soar_pipe(int64_t *r, int64_t *w) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    *r = fds[0];
+    *w = fds[1];
+    return true;
+}
+
+/* writes all of a text to a file descriptor; false when it could not */
+bool soar_fd_write(int64_t fd, SoarStr *s) {
+    int64_t done = 0;
+    while (done < s->len) {
+        ssize_t n = write((int)fd, s->data + done, (size_t)(s->len - done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+/* Reads one line (without its "\n") from a file descriptor, a byte at a time so nothing
+   after the line is consumed. *ok is false at the end of the input, on an error, or when
+   nothing came for `timeout` seconds (0 waits as long as it takes). */
+SoarStr *soar_fd_read_line(int64_t fd, double timeout, bool *ok) {
+    *ok = false;
+    size_t cap = 128, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) soar_panic("out of memory", NULL);
+    for (;;) {
+        if (timeout > 0) {
+            struct pollfd p = {(int)fd, POLLIN, 0};
+            int r = poll(&p, 1, (int)(timeout * 1000));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+        }
+        char c;
+        ssize_t n = read((int)fd, &c, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        if (c == '\n') {
+            *ok = true;
+            break;
+        }
+        if (len == cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) soar_panic("out of memory", NULL);
+            buf = nb;
+        }
+        buf[len++] = c;
+    }
+    SoarStr *s = soar_str_new(buf, (int64_t)len);
+    free(buf);
+    return s;
+}
+
+void soar_fd_close(int64_t fd) { close((int)fd); }
+
+/* writing to a pipe nobody reads then fails (fd_write gives false) instead of ending
+   the process */
+void soar_ignore_broken_pipes(void) { signal(SIGPIPE, SIG_IGN); }
+
+/* sends SIGKILL to a process */
+void soar_kill(int64_t pid) { kill((pid_t)pid, SIGKILL); }
+
+/* A copy of this process (POSIX fork): gives the child's process id here, 0 in the
+   child, -1 when it fails. Only for a program that runs no other thread. */
+int64_t soar_fork(void) {
+    fflush(stdout);
+    fflush(stderr);
+    return (int64_t)fork();
+}
+
+/* ends this process at once: no cleanup, no leak report (for a forked child) */
+void soar_exit_now(int64_t code) {
+    fflush(stdout);
+    fflush(stderr);
+    _exit((int)code);
+}
+
+/* Waits for a child process: its exit status, 128 + the signal that ended it, or -1 when
+   it was still running after `timeout` seconds (it is then killed; 0 means no limit). */
+int64_t soar_wait_child(int64_t pid, double timeout) {
+    struct timespec t0, now;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    long nap = 20000; /* ns: short at first, a child often ends within a millisecond */
+    for (;;) {
+        int st = 0;
+        pid_t r = waitpid((pid_t)pid, &st, timeout > 0 ? WNOHANG : 0);
+        if (r == (pid_t)pid) {
+            if (WIFEXITED(st)) return WEXITSTATUS(st);
+            if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+            return -1;
+        }
+        if (r < 0 && errno != EINTR) return -1;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double el = (double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
+        if (timeout > 0 && el > timeout) {
+            kill((pid_t)pid, SIGKILL);
+            waitpid((pid_t)pid, &st, 0);
+            return -1;
+        }
+        struct timespec ts = {0, nap};
+        nanosleep(&ts, NULL);
+        if (nap < 2000000) nap *= 2;
+    }
 }
 
 /* whether standard input has ended (after a read found nothing more) */

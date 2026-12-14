@@ -1,0 +1,950 @@
+-- lsp: the language server (`soarer lsp`), the Language Server Protocol over standard
+-- input and output.
+--
+-- Features: diagnostics on open, change and save; hover (types and declarations); go to
+-- definition; completion (keywords, names in the file, the standard library, members after
+-- `.`); document formatting; document symbols.
+--
+-- The server keeps only the open documents. Each analysis runs in a copy of the process
+-- (process.fork) that writes its answer and ends. The checker's data has reference cycles,
+-- so this keeps the server's memory flat however long it runs, and a crash or a hang (it is
+-- killed after TIMEOUT seconds) in one analysis does not stop the server.
+
+use parser
+use types
+use loader
+use checker
+use lexer
+use fmt
+use fs
+use process
+use json
+use project
+use unicode
+
+fixed TIMEOUT = 20.0
+
+-- ------------------------------------------------------------------ JSON output
+
+task q(s: str) -> str => to_json(Json.Text(s))
+
+task pos_json(line: int, ch: int) -> str => "{\"line\":$line,\"character\":$ch}"
+
+task range_json(l1: int, c1: int, l2: int, c2: int) -> str
+    give "{\"start\":${pos_json(l1, c1)},\"end\":${pos_json(l2, c2)}}"
+end
+
+task send(text: str)
+    process.write_out("Content-Length: ${text.len}\r\n\r\n$text")
+end
+
+task reply(id: Json, result: str)
+    send("{\"jsonrpc\":\"2.0\",\"id\":${to_json(id)},\"result\":$result}")
+end
+
+task reply_error(id: Json, message: str)
+    send("{\"jsonrpc\":\"2.0\",\"id\":${to_json(id)},\"error\":{\"code\":-32603,\"message\":${q(message)}}}")
+end
+
+task notify(method: str, params: str)
+    send("{\"jsonrpc\":\"2.0\",\"method\":${q(method)},\"params\":$params}")
+end
+
+-- ------------------------------------------------------------------ URIs and positions
+
+task hex_digit(c: u8) -> int
+    when c >= 48 and c <= 57 => give (c - 48) as int
+    when c >= 97 and c <= 102 => give (c - 87) as int
+    when c >= 65 and c <= 70 => give (c - 55) as int
+    give -1
+end
+
+task uri_to_path(uri: str) -> str
+    s = when uri.startsWith("file://") => uri["file://".len..<uri.len] otherwise uri
+    -- file://host/path: drop the host
+    when not s.startsWith("/")
+        k = s.find("/")
+        s = when k >= 0 => s[k..<s.len] otherwise "/" + s
+    end
+    when not s.contains("%") => give s
+    out: [int] = []
+    i = 0
+    loop while i < s.len
+        c = s[i]
+        when c == 37 and i + 2 < s.len and hex_digit(s[i + 1]) >= 0 and hex_digit(s[i + 2]) >= 0
+            out.push(hex_digit(s[i + 1]) * 16 + hex_digit(s[i + 2]))
+            i += 3
+            skip
+        end
+        out.push(c as int)
+        i += 1
+    end
+    give utf8_text(out)
+end
+
+-- the text of UTF-8 bytes (a byte that starts no valid sequence stands for itself)
+task utf8_text(bs: [int]) -> str
+    parts: [str] = []
+    i = 0
+    loop while i < bs.len
+        c = bs[i]
+        n = when c >= 240 and c < 248 => 3 otherwise when c >= 224 => 2
+            otherwise when c >= 192 => 1 otherwise 0
+        when c < 192 => n = 0
+        cp = when n == 3 => c & 7 otherwise when n == 2 => c & 15 otherwise when n == 1 => c & 31 otherwise c
+        ok = i + n < bs.len + 1
+        loop k from 1 to n
+            when not ok or i + k >= bs.len or (bs[i + k] & 192) != 128
+                ok = false
+                stop
+            end
+            cp = cp * 64 + (bs[i + k] & 63)
+        end
+        when not ok
+            cp = c
+            n = 0
+        end
+        parts.push(str(cp as char))
+        i += n + 1
+    end
+    give join(parts, "")
+end
+
+fixed HEX = "0123456789ABCDEF"
+
+task path_to_uri(path: str) -> str
+    out = "file://"
+    each c in path.bytes()
+        safe = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or
+               c == 47 or c == 45 or c == 46 or c == 95 or c == 126
+        when safe
+            out += str(c as char)
+        otherwise
+            hi = (c >> 4) as int
+            lo = (c & 15) as int
+            out += "%" + HEX[hi..hi] + HEX[lo..lo]
+        end
+    end
+    give out
+end
+
+-- where each line of a text starts (byte offsets)
+task line_starts_of(text: str) -> [int]
+    starts = [0]
+    loop k from 0 until text.len
+        when text[k] == 10 => starts.push(k + 1)
+    end
+    give starts
+end
+
+-- the byte offset in the analysed document of a protocol position
+task doc_offset(a: Analysis, line: int, ch: int) -> int
+    when a.file < 0 => give -1
+    give offset_of(a.prog.texts[a.file], a.lines(a.file), line, ch)
+end
+
+-- the line (from 0) that holds byte offset `off`
+task line_of_offset(starts: [int], off: int) -> int
+    lo = 0
+    hi = starts.len - 1
+    loop while lo < hi
+        mid = (lo + hi + 1) / 2
+        when starts[mid] <= off
+            lo = mid
+        otherwise
+            hi = mid - 1
+        end
+    end
+    give lo
+end
+
+-- Positions count UTF-16 code units in a line, as the protocol's default says.
+task utf16_units(text: str, a: int, b: int) -> int
+    n = 0
+    loop k from a until min(b, text.len)
+        c = text[k]
+        when (c & 192) != 128 => n += when c >= 240 => 2 otherwise 1
+    end
+    give n
+end
+
+task position_of(text: str, starts: [int], off: int) -> (int, int)
+    o = max(0, min(off, text.len))
+    line = line_of_offset(starts, o)
+    give (line, utf16_units(text, starts[line], o))
+end
+
+-- the byte offset of a protocol position (0 for a line past the end, as before)
+task offset_of(text: str, starts: [int], line: int, ch: int) -> int
+    when line < 0 or line >= starts.len => give 0
+    k = starts[line]
+    n = 0
+    loop while k < text.len and text[k] != 10 and n < ch
+        c = text[k]
+        n += when c >= 240 => 2 otherwise 1
+        k += 1
+        loop while k < text.len and (text[k] & 192) == 128
+            k += 1
+        end
+    end
+    give k
+end
+
+-- ------------------------------------------------------------------ analysis
+
+object Analysis
+    path: str
+    text: str
+    prog: Program
+    ch: Checker? = empty
+    main: ModuleInfo? = empty
+    file: int = -1
+    starts: {int: [int]} = {}
+
+    task lines(f: int) -> [int]
+        when not starts.has(f) => starts[f] = line_starts_of(prog.texts[f])
+        give starts[f]
+    end
+
+    task range_of(span: Loc) -> str
+        t = prog.texts[span.file]
+        st = lines(span.file)
+        l1, c1 = position_of(t, st, span.a)
+        l2, c2 = position_of(t, st, max(span.a, span.b))
+        give range_json(l1, c1, l2, c2)
+    end
+end
+
+-- a copy of the server that holds the analysis of one text of a document
+object Worker
+    pid: int
+    queries: int    -- where the server writes queries (one line each)
+    answers: int    -- where the worker says it is ready ("good" or "bad") and "done"
+    text: str
+    good: bool = false
+end
+
+fixed MAX_DOCS = 8
+
+task hover_result(a: Analysis, line: int, ch: int) -> str
+    n = node_at(a, doc_offset(a, line, ch))
+    give when n is empty => "null" otherwise hover_json(a, n)
+end
+
+task definition_result(a: Analysis, line: int, ch: int) -> str
+    n = node_at(a, doc_offset(a, line, ch))
+    when n is empty => give "null"
+    sp = decl_span(n)
+    when sp.file < 0 => give "null"
+    give "{\"uri\":${q(path_to_uri(a.prog.paths[sp.file]))},\"range\":${a.range_of(sp)}}"
+end
+
+-- the declarations of the document (tasks, types and choices)
+task symbols_result(a: Analysis) -> str
+    m = a.main
+    when m is empty => give "[]"
+    items: [str] = []
+    each s in m.body
+        kind = match s.kind
+            "FuncDecl" => 12
+            "TypeDecl" => 5
+            "EnumDecl" => 10
+            default => 0
+        end
+        name = when s.kind == "TypeDecl" => s.text2 otherwise s.text
+        when kind == 0 or name == "" => skip
+        r = a.range_of(s.span)
+        items.push("{\"name\":${q(name)},\"kind\":$kind,\"range\":$r,\"selectionRange\":$r}")
+    end
+    give "[${join(items, ",")}]"
+end
+
+object Server
+    stdlib: str
+    target_os: str
+    std_names: {str: str} = {}
+    std_order: [str] = []
+    docs: {str: str} = {}
+    good: {str: str} = {}       -- the last text of each document that loaded without errors
+    current: {str: Worker} = {} -- the worker that holds the analysis of a document's text
+    good_worker: {str: Worker} = {} -- the worker that holds the last analysis without errors
+    recent: [str] = []          -- documents with workers, the most recently used last
+    no_fork: bool = false       -- workers could not be started: analyze here instead
+    running: bool = true
+
+    task analyze(path: str, text: str) -> Analysis
+        prog = Program(stdlib)
+        prog.open_path = path
+        prog.open_text = text
+        a = Analysis(path, text, prog)
+        attempt
+            root = project.find_root(dir_name(path))
+            when root != "" => prog.packages = project.search_paths(root)
+        recover
+            a.file = -1
+        end
+        attempt
+            order = prog.load(path)
+            m = prog.modules.get("main")
+            when m != empty
+                a.main = m
+                a.file = m.file
+            end
+            when prog.rep.error_count() == 0
+                ch = Checker(prog.rep, target_os: target_os, std_index: std_names)
+                a.ch = ch
+                ch.check_program(order)
+            end
+        recover err
+            when err.message != CHECK_TOO_MANY => process.eprint("soarer lsp: ${err.message}\n")
+        end
+        give a
+    end
+
+    -- publishes the diagnostics of a document
+    task publish(uri: str, a: Analysis)
+        items: [str] = []
+        each d in a.prog.rep.diags
+            when d.span.file < 0 => skip
+            msg = d.message
+            when d.help != "" => msg += "\nhelp: ${d.help}"
+            sev = when d.level == "error" => 1 otherwise 2
+            r = ""
+            when d.span.file != a.file
+                -- an error in a module this one uses: shown at the top of the document
+                when d.level != "error" => skip
+                line = line_of_offset(a.lines(d.span.file), d.span.a) + 1
+                msg = "in ${last_part(a.prog.paths[d.span.file])}:$line: $msg"
+                r = range_json(0, 0, 0, 1)
+            otherwise
+                r = a.range_of(d.span)
+            end
+            items.push("{\"range\":$r,\"severity\":$sev,\"source\":\"soarer\",\"message\":${q(msg)}}")
+        end
+        notify("textDocument/publishDiagnostics", "{\"uri\":${q(uri)},\"diagnostics\":[${join(items, ",")}]}")
+    end
+
+    -- ---------------------------------------------------------- workers
+
+    -- Starts a worker for a text of a document: a copy of this process that analyzes it,
+    -- publishes its diagnostics (when `diagnostics`), then answers queries about it. Gives
+    -- empty when the worker failed or none could be started.
+    task start_worker(uri: str, text: str, diagnostics: bool) -> Worker?
+        when no_fork => give empty
+        qr, qw = process.pipe()
+        ar, aw = process.pipe()
+        when qr < 0 or ar < 0
+            no_fork = true
+            give empty
+        end
+        pid = process.fork()
+        when pid < 0
+            no_fork = true
+            each fd in [qr, qw, ar, aw]
+                process.fd_close(fd)
+            end
+            give empty
+        end
+        when pid == 0
+            -- the worker: the pipes of other workers are not its own (it must see the end
+            -- of its queries when the server ends)
+            each w in all_workers()
+                process.fd_close(w.queries)
+                process.fd_close(w.answers)
+            end
+            process.fd_close(qw)
+            process.fd_close(ar)
+            process.exit_now(worker_main(uri, text, diagnostics, qr, aw))
+        end
+        process.fd_close(qr)
+        process.fd_close(aw)
+        w = Worker(pid, qw, ar, text)
+        ready = process.fd_read_line(ar, TIMEOUT)
+        when ready is empty
+            stop_worker(w)
+            process.eprint("soarer lsp: the analysis of $uri failed or took more than $TIMEOUT s\n")
+            give empty
+        end
+        w.good = ready == "good"
+        give w
+    end
+
+    task worker_main(uri: str, text: str, diagnostics: bool, queries: int, answers: int) -> int
+        attempt
+            a = analyze(uri_to_path(uri), text)
+            when diagnostics => publish(uri, a)
+            process.fd_write(answers, when a.ch != empty => "good\n" otherwise "bad\n")
+            loop
+                got = process.fd_read_line(queries)
+                when got is empty => give 0
+                parts = got.split("\t")
+                id = parse_json(parts[1])
+                result = match parts[0]
+                    "hover" => hover_result(a, parts[2].toInt(), parts[3].toInt())
+                    "definition" => definition_result(a, parts[2].toInt(), parts[3].toInt())
+                    "members" => "[${join(member_items(a, parts[2]), ",")}]"
+                    "symbols" => symbols_result(a)
+                    default => "null"
+                end
+                reply(id, result)
+                process.fd_write(answers, "done\n")
+            end
+        recover err
+            process.eprint("soarer lsp: ${err.message}\n")
+        end
+        give 2
+    end
+
+    task all_workers() -> [Worker]
+        out: [Worker] = []
+        each u in recent
+            w = current.get(u)
+            when w != empty => out.push(w)
+            g = good_worker.get(u)
+            when g != empty and (w is empty or g.pid != w.pid) => out.push(g)
+        end
+        give out
+    end
+
+    task stop_worker(w: Worker)
+        process.fd_close(w.queries)
+        process.kill(w.pid)
+        process.wait_child(w.pid, 5.0)
+        process.fd_close(w.answers)
+    end
+
+    -- stops the workers of a document
+    task drop_workers(uri: str)
+        w = current.get(uri)
+        g = good_worker.get(uri)
+        when w != empty => stop_worker(w)
+        when g != empty and (w is empty or g.pid != w.pid) => stop_worker(g)
+        current.remove(uri)
+        good_worker.remove(uri)
+        k = recent.indexOf(uri)
+        when k >= 0 => recent.remove(k)
+    end
+
+    -- notes that a document's workers were used; stops those of the least recently used
+    -- documents beyond MAX_DOCS
+    task touch(uri: str)
+        k = recent.indexOf(uri)
+        when k >= 0 => recent.remove(k)
+        recent.push(uri)
+        loop while recent.len > MAX_DOCS
+            drop_workers(recent[0])
+        end
+    end
+
+    -- analyzes the current text of a document and publishes its diagnostics
+    task refresh(uri: str)
+        text = docs.get(uri)
+        when text is empty => give
+        old = current.get(uri)
+        g = good_worker.get(uri)
+        when old != empty and (g is empty or old.pid != g.pid) => stop_worker(old)
+        current.remove(uri)
+        w = start_worker(uri, text, true)
+        when w is empty
+            when no_fork
+                a = analyze(uri_to_path(uri), text)
+                publish(uri, a)
+                when a.ch != empty => good[uri] = text
+            end
+            give
+        end
+        current[uri] = w
+        touch(uri)
+        when w.good
+            when g != empty and g.pid != w.pid => stop_worker(g)
+            good_worker[uri] = w
+            good[uri] = text
+        end
+    end
+
+    -- Sends a query to the worker of a document's text (started when needed); the worker
+    -- writes the reply. Without workers, the analysis is made here.
+    task query(id: Json, uri: str, kind: str, args: str, from_good: bool)
+        text = when from_good => good.get(uri) otherwise docs.get(uri)
+        when text is empty
+            reply(id, when kind == "members" or kind == "symbols" => "[]" otherwise "null")
+            give
+        end
+        map = when from_good => good_worker otherwise current
+        w = map.get(uri)
+        when w is empty
+            w = start_worker(uri, text, false)
+            when w != empty
+                map[uri] = w
+                touch(uri)
+            end
+        end
+        when w is empty
+            when not no_fork
+                reply_error(id, "the analysis failed")
+                give
+            end
+            a = analyze(uri_to_path(uri), text)
+            parts = args.split("\t")
+            result = match kind
+                "hover" => hover_result(a, parts[0].toInt(), parts[1].toInt())
+                "definition" => definition_result(a, parts[0].toInt(), parts[1].toInt())
+                "symbols" => symbols_result(a)
+                default => "[${join(member_items(a, parts[0]), ",")}]"
+            end
+            reply(id, result)
+            give
+        end
+        touch(uri)
+        ok = process.fd_write(w.queries, "$kind\t${to_json(id)}\t$args\n")
+        done = when ok => process.fd_read_line(w.answers, TIMEOUT) otherwise empty
+        when done is empty
+            -- the worker died or hangs: drop it (the next query starts another one)
+            drop_workers(uri)
+            reply_error(id, "the analysis failed or took more than $TIMEOUT s")
+        end
+    end
+
+    -- ---------------------------------------------------------- handlers
+
+    task handle(m: Json)
+        method = m.get("method").text_or("")
+        id = m.get("id")
+        p = m.get("params")
+        uri = p.get("textDocument").get("uri").text_or("")
+        match method
+            "initialize" =>
+                reply(id, "{\"capabilities\":" +
+                    "{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true}," +
+                    "\"hoverProvider\":true,\"definitionProvider\":true," +
+                    "\"completionProvider\":{\"triggerCharacters\":[\".\"]}," +
+                    "\"documentFormattingProvider\":true,\"documentSymbolProvider\":true}," +
+                    "\"serverInfo\":{\"name\":\"soarer-lsp\",\"version\":\"0.2.0\"}}")
+            end
+            "shutdown" => reply(id, "null")
+            "exit" =>
+                each u in recent.copy()
+                    drop_workers(u)
+                end
+                running = false
+            end
+            "textDocument/didOpen" =>
+                docs[uri] = p.get("textDocument").get("text").text_or("")
+                refresh(uri)
+            end
+            "textDocument/didChange" =>
+                changes = p.get("contentChanges")
+                when changes.size() > 0
+                    docs[uri] = changes.at(changes.size() - 1).get("text").text_or("")
+                end
+                refresh(uri)
+            end
+            "textDocument/didSave" => refresh(uri)
+            "textDocument/didClose" =>
+                drop_workers(uri)
+                docs.remove(uri)
+                good.remove(uri)
+            end
+            "textDocument/hover" => hover(id, uri, p.get("position"))
+            "textDocument/definition" => definition(id, uri, p.get("position"))
+            "textDocument/completion" => complete(id, uri, p.get("position"))
+            "textDocument/formatting" => formatting(id, uri)
+            "textDocument/documentSymbol" => symbols(id, uri)
+            default =>
+                when not id.is_null() => reply(id, "null")
+            end
+        end
+    end
+
+    task hover(id: Json, uri: str, pos: Json)
+        line = pos.get("line").number_or(0.0) as int
+        ch = pos.get("character").number_or(0.0) as int
+        query(id, uri, "hover", "$line\t$ch", false)
+    end
+
+    task definition(id: Json, uri: str, pos: Json)
+        line = pos.get("line").number_or(0.0) as int
+        ch = pos.get("character").number_or(0.0) as int
+        query(id, uri, "definition", "$line\t$ch", false)
+    end
+
+    task formatting(id: Json, uri: str)
+        text = docs.get(uri) ?? ""
+        new = format_source(text)
+        when new is empty or new == text
+            reply(id, "[]")
+            give
+        end
+        lines = 1
+        each c in text.bytes()
+            when c == 10 => lines += 1
+        end
+        reply(id, "[{\"range\":${range_json(0, 0, lines, 0)},\"newText\":${q(new)}}]")
+    end
+
+    task symbols(id: Json, uri: str)
+        query(id, uri, "symbols", "", false)
+    end
+
+    task complete(id: Json, uri: str, pos: Json)
+        text = docs.get(uri) ?? ""
+        line = pos.get("line").number_or(0.0) as int
+        ch = pos.get("character").number_or(0.0) as int
+        src = text.replace("\r\n", "\n").replace("\r", "\n")
+        starts = line_starts_of(src)
+        before = ""
+        when line >= 0 and line < starts.len
+            before = src[starts[line]..<offset_of(src, starts, line, ch)]
+        end
+        name = member_target(before)
+        when name != "" and good.has(uri)
+            query(id, uri, "members", name, true)
+            give
+        end
+        reply(id, "[${join(word_items(src), ",")}]")
+    end
+
+    -- keywords, the names in the text, and the standard library's names
+    task word_items(text: str) -> [str]
+        items: [str] = []
+        seen: {str} = {}
+        kws: [str] = []
+        each k in KEYWORDS
+            kws.push(k)
+        end
+        kws.sort()
+        each k in kws
+            items.push("{\"label\":${q(k)},\"kind\":14}")
+            seen.add(k)
+        end
+        -- names as the lexer reads them: a letter or `_`, then letters, digits and `_`
+        i = 0
+        loop while i < text.len
+            cp, wd = code_point_at(text, i)
+            when name_start_cp(cp)
+                j = i + wd
+                loop while j < text.len
+                    c2, w2 = code_point_at(text, j)
+                    when not name_cp(c2) => stop
+                    j += w2
+                end
+                w = text[i..<j]
+                when not seen.has(w)
+                    seen.add(w)
+                    items.push("{\"label\":${q(w)},\"kind\":6}")
+                end
+                i = j
+                skip
+            end
+            i += wd
+        end
+        each n in std_order
+            when not seen.has(n)
+                items.push("{\"label\":${q(n)},\"kind\":3,\"detail\":${q("from `use ${std_names[n]}`")}}")
+            end
+        end
+        give items
+    end
+
+    -- ---------------------------------------------------------- the loop
+
+    task serve()
+        loop while running
+            m: Json = Json.Null
+            got = false
+            attempt
+                body = read_message()
+                when body is empty => stop
+                m = parse_json(body)
+                got = true
+            recover err
+                process.eprint("soarer lsp: bad message: ${err.message}\n")
+            end
+            when not got => skip
+            attempt
+                handle(m)
+            recover err
+                process.eprint("soarer lsp: ${err.message}\n")
+                id = m.get("id")
+                when not id.is_null() => reply_error(id, err.message)
+            end
+        end
+    end
+end
+
+-- the code point at byte k of a text, and its width in bytes (a stray byte is itself)
+task code_point_at(s: str, k: int) -> (int, int)
+    c = s[k] as int
+    n = when c >= 240 => 3 otherwise when c >= 224 => 2 otherwise when c >= 192 => 1 otherwise 0
+    when n == 0 or k + n >= s.len => give (c, 1)
+    cp = when n == 3 => c & 7 otherwise when n == 2 => c & 15 otherwise c & 31
+    loop j from 1 to n
+        b = s[k + j] as int
+        when (b & 192) != 128 => give (c, 1)
+        cp = cp * 64 + (b & 63)
+    end
+    give (cp, n + 1)
+end
+
+-- letters and digits as the lexer reads them (its Unicode tables are for code points
+-- above ASCII)
+task name_start_cp(cp: int) -> bool
+    when cp < 128 => give is_word_start(cp as u8)
+    give is_alpha_cp(cp)
+end
+
+task name_cp(cp: int) -> bool
+    when cp < 128 => give is_word_start(cp as u8) or (cp >= 48 and cp <= 57)
+    give is_alnum_cp(cp)
+end
+
+task is_word_start(c: u8) -> bool => (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+task is_word(c: u8) -> bool => is_word_start(c) or (c >= 48 and c <= 57) or c >= 128
+
+-- `name.part` at the end of the text before the cursor: gives name ("" when there is none)
+task member_target(before: str) -> str
+    k = before.len
+    loop while k > 0 and is_word(before[k - 1])
+        k -= 1
+    end
+    when k == 0 or before[k - 1] != 46 => give ""
+    e = k - 1
+    s = e
+    loop while s > 0 and is_word(before[s - 1])
+        s -= 1
+    end
+    -- the name starts with a letter or `_` (the word before it ends there)
+    loop while s < e and not is_word_start(before[s])
+        s += 1
+    end
+    give before[s..<e]
+end
+
+-- the body of one message, or empty at the end of the input
+task read_message() -> str?
+    n = -1
+    loop
+        line = read_line()
+        when line == ""
+            when process.input_ended() => give empty
+            stop
+        end
+        k = line.find(":")
+        when k > 0 and line[0..<k].trim().lower() == "content-length"
+            attempt
+                n = line[k + 1..<line.len].trim().toInt()
+            recover
+                n = -1
+            end
+        end
+    end
+    when n < 0 => give ""
+    give process.read_in(n)
+end
+
+-- ------------------------------------------------------------------ the typed tree
+
+-- The syntax trees with types: the checked bodies of the tasks of this document, then the
+-- document's own statements (for a document with errors that stop checking, only those).
+task roots(a: Analysis) -> [CNode]
+    out: [CNode] = []
+    m = a.main
+    when m != empty
+        each s in m.body
+            out.push(s)
+        end
+    end
+    ch = a.ch
+    when ch != empty
+        each fi in ch.all_fns
+            when fi.module.file == a.file or fi.decl.span.file == a.file
+                each s in fi.body
+                    out.push(s)
+                end
+            end
+        end
+    end
+    give out
+end
+
+object Finder
+    file: int
+    off: int
+    best: CNode? = empty
+    best_parent: CNode? = empty -- the node `best` is the first kid of (a call's callee,
+    -- an assignment's target)
+
+    task visit(n: CNode, parent: CNode?)
+        -- (a node of no width was made by the checker, not written)
+        when n.span.file == file and n.span.a <= off and off <= n.span.b and n.span.b > n.span.a
+            b = best
+            when b is empty or n.span.b - n.span.a <= b.span.b - b.span.a
+                best = n
+                best_parent = parent
+            end
+        end
+        first = true
+        each k in n.kids
+            when k.kind == "none" => skip
+            visit(k, when first => n otherwise empty)
+            first = false
+        end
+        each k in n.extra
+            visit(k, empty)
+        end
+    end
+end
+
+-- The smallest node at an offset of the document. Checked copies come after the
+-- document's own statements, so of two nodes in the same place the checked one wins.
+task node_at(a: Analysis, off: int) -> CNode?
+    f = Finder(a.file, off)
+    each r in roots(a)
+        f.visit(r, empty)
+    end
+    n = f.best
+    when n is empty => give empty
+    par = f.best_parent
+    when n.kind == "Name" and n.refkind == "" and par != empty
+        -- a callee name has no type of its own: use the call
+        when par.kind == "Call" and n.ty == UNSET => give par
+        -- the name an assignment declares: the assignment holds its variable
+        v = par.rvar
+        when par.kind == "Assign" and v != empty
+            n.refkind = "var"
+            n.rvar = v
+        end
+    end
+    give n
+end
+
+task signature(fi: FnInst) -> str
+    ps: [str] = []
+    each p in fi.params
+        ps.push("${p.name}: ${tstr(p.ty)}")
+    end
+    give "task ${fi.name}(${join(ps, ", ")}) -> ${tstr(fi.ret)}"
+end
+
+task describe(n: CNode) -> str
+    when n.kind == "Name"
+        fi = n.rfn
+        when n.refkind == "fn" and fi != empty => give signature(fi)
+        v = n.rvar
+        when n.refkind == "var" and v != empty
+            kind = when v.is_fixed => "fixed"
+                otherwise when v.kind == "param" => "parameter" otherwise "variable"
+            give "($kind) ${n.text}: ${tstr(v.ty)}"
+        end
+    end
+    when n.kind == "Call"
+        fi = n.rfn
+        when fi != empty => give signature(fi)
+    end
+    when n.ty != UNSET => give "${n.kind.lower()}: ${tstr(n.ty)}"
+    give ""
+end
+
+task hover_json(a: Analysis, n: CNode) -> str
+    text = describe(n)
+    when text == "" => give "null"
+    md = "```soarer\n$text\n```"
+    give "{\"contents\":{\"kind\":\"markdown\",\"value\":${q(md)}},\"range\":${a.range_of(n.span)}}"
+end
+
+-- where what a node names is declared (NO_LOC when it is not known)
+task decl_span(n: CNode) -> Loc
+    when n.kind == "Name"
+        v = n.rvar
+        when n.refkind == "var" and v != empty => give root_var(v).span
+        fi = n.rfn
+        when n.refkind == "fn" and fi != empty and fi.decl.kind == "FuncDecl" => give fi.decl.span2
+    end
+    when n.kind == "Call"
+        fi = n.rfn
+        when fi != empty and fi.decl.kind == "FuncDecl" => give fi.decl.span2
+    end
+    when n.kind == "Member" and n.mode == "field"
+        ot = n.rtype
+        when ot != empty
+            info = resolve(ot).info
+            when info != empty and info.decl.kind == "TypeDecl"
+                each f in info.decl.kids[2].kids
+                    when f.text == n.text => give f.span
+                end
+            end
+        end
+    end
+    give NO_LOC
+end
+
+-- completion after `name.`: the members of the type `name` has in the document
+task member_items(a: Analysis, name: str) -> [str]
+    items: [str] = []
+    ch = a.ch
+    when ch is empty => give items
+    found: Ty? = empty
+    each r in roots(a)
+        found = last_type_of(r, name, a.file, found)
+    end
+    when found is empty => give items
+    r = resolve(found)
+    when r.tag == TK.Nominal
+        ch.ensure_fields(r)
+        each f in r.fields
+            when not f.name.startsWith("_")
+                items.push("{\"label\":${q(f.name)},\"kind\":5,\"detail\":${q(tstr(f.ty))}}")
+            end
+        end
+        each mname in ch.all_method_names_sorted(r)
+            when not mname.startsWith("_") and not mname.startsWith("op")
+                items.push("{\"label\":${q(mname)},\"kind\":2}")
+            end
+        end
+        give items
+    end
+    each mname in builtin_method_names(r)
+        items.push("{\"label\":${q(mname)},\"kind\":2}")
+    end
+    give items
+end
+
+task last_type_of(n: CNode, name: str, file: int, found: Ty?) -> Ty?
+    out = found
+    when n.kind == "Name" and n.text == name and n.ty != UNSET and n.span.file == file => out = n.ty
+    each k in n.kids
+        when k.kind != "none" => out = last_type_of(k, name, file, out)
+    end
+    each k in n.extra
+        out = last_type_of(k, name, file, out)
+    end
+    give out
+end
+
+-- ------------------------------------------------------------------ entry
+
+task serve_lsp(stdlib: str, target_os: str) -> int
+    s = Server(stdlib, target_os)
+    -- a worker that died must not take the server with it
+    process.ignore_broken_pipes()
+    s.std_names = std_index(stdlib)
+    -- the names in the order std_index finds them (a map does not keep that order)
+    files = list_dir(stdlib)
+    files.sort()
+    seen: {str} = {}
+    each f in files
+        when not f.endsWith(".soar") or f == "prelude.soar" => skip
+        each line in read_source(path_join(stdlib, f)).split("\n")
+            name = declared_name(line)
+            when name != "" and not seen.has(name)
+                seen.add(name)
+                s.std_order.push(name)
+            end
+        end
+    end
+    s.serve()
+    each u in s.recent.copy()
+        s.drop_workers(u)
+    end
+    give 0
+end

@@ -15,10 +15,21 @@
   a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
   debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
   which also lists measured experiments that did not help.
+- The language server is native: `soarer lsp` (`bin/soarer-lsp`, `selfhost/lsp.soar`),
+  with the same features as before and no Python. It starts in about 3 ms instead of 50 ms
+  and publishes a file's diagnostics in 3 ms instead of 90 ms. Each open document's analysis
+  lives in a forked worker, so hover and definition answer from memory (3.6 ms instead of
+  164 ms on a 7,000-line file) and the server's own memory does not grow. Positions count
+  UTF-16 code units. New in `process`: `read_in`, and `fork`, `exit_now`, `wait_child`,
+  `kill`, `pipe`, `fd_write`, `fd_read_line` and `fd_close` (POSIX).
+- Comparing a string with a constant of up to 16 bytes no longer calls the runtime, and
+  `push`, `pop` and similar calls on a list held in a field no longer touch its reference
+  count when their arguments are simple (a push and pop loop on a field: 43% fewer
+  instructions).
 - Fields and list elements that are read and used at once (`me.src[i]`,
   `me.toks[p].kind == "("`, `me.items.len`) no longer touch reference counts. Checking the
   compiler retires 22% fewer instructions (127 ms instead of 159 ms).
-- `soarer repl` is native too; only the language server still needs Python. New
+- `soarer repl` is native too. New
   `process.write_out` (standard output without a line break) and `process.input_ended`.
 - `soarer bench FILE`, `soarer debug` and `soarer profile` are native too. `profile` now
   reports the CPU time and peak memory of the program alone (the Python version also counted

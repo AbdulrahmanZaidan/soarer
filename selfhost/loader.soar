@@ -146,6 +146,8 @@ object Program
     paths: [str] = []           -- the path of each source file, by file index
     texts: [str] = []
     packages: {str: str} = {}   -- a project's dependencies: name -> library entry file
+    open_path: str = ""         -- a file being edited (the language server): its text is open_text
+    open_text: str = ""
 
     -- Loads the prelude, the main file and everything they use, and gives the modules with
     -- dependencies first. Stops at the 40th error.
@@ -176,7 +178,7 @@ object Program
     end
 
     task parse_file(path: str) -> [CNode]
-        text = read_source(path)
+        text = when open_path != "" and path == open_path => open_text otherwise read_source(path)
         file = paths.len
         paths.push(path)
         texts.push(text)

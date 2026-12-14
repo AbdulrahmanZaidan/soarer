@@ -11,6 +11,16 @@ foreign
     @cname("soar_eprint") task eprint(text: str)
     @cname("soar_write_out") task write_out(text: str)
     @cname("soar_stdin_ended") task input_ended() -> bool
+    @cname("soar_read_in") task read_in(n: int) -> str
+    @cname("soar_fork") task fork() -> int
+    @cname("soar_exit_now") task exit_now(code: int)
+    @cname("soar_wait_child") task wait_child(pid: int, timeout: float) -> int
+    @cname("soar_pipe") task _pipe(r: *int, w: *int) -> bool
+    @cname("soar_fd_write") task fd_write(fd: int, text: str) -> bool
+    @cname("soar_fd_read_line") task _fd_read_line(fd: int, timeout: float, ok: *bool) -> str
+    @cname("soar_fd_close") task fd_close(fd: int)
+    @cname("soar_kill") task kill(pid: int)
+    @cname("soar_ignore_broken_pipes") task ignore_broken_pipes()
     @cname("soar_isatty") task is_terminal(fd: int) -> bool
     @cname("soar_host_os") task host_os() -> str
     @cname("soar_host_arch") task host_arch() -> str
@@ -25,6 +35,12 @@ end
 -- eprint writes text (as it is: add "\n" for a line) to the standard error stream, and
 -- write_out to the standard output stream. input_ended tells whether the standard input has
 -- ended: `read_line()` gives "" both for an empty line and at the end.
+-- read_in reads n bytes of the standard input (fewer only at its end).
+-- fork makes a copy of this process (POSIX): it gives the child's id in the parent and 0
+-- in the child, or -1. Use it only in a program that runs no other thread. The child ends
+-- with exit_now(code), which skips all cleanup; wait_child(pid, timeout) gives the child's
+-- exit status (128 + the signal that ended it), or -1 when it was still running after
+-- `timeout` seconds and was killed (0 waits as long as it takes).
 -- is_terminal tells whether a stream (0 input, 1 output, 2 error) is a terminal.
 -- host_os is the system this program was built for ("macos", "linux", ...), host_arch the
 -- CPU the system reports ("arm64", "x86_64", ...).
@@ -37,6 +53,26 @@ task run(args: [str]) -> int => _run(args)
 shape Output
     text: str
     status: int
+end
+
+-- A pipe between this process and the copies fork makes: (read end, write end), or
+-- (-1, -1) when none could be made. fd_write writes text to a file descriptor,
+-- fd_read_line reads one line (without its "\n") or gives empty at the end, on an error or
+-- after `timeout` seconds (0 waits as long as it takes), and fd_close closes one. kill
+-- ends a process at once (SIGKILL). After ignore_broken_pipes, writing to a pipe whose
+-- reader has ended fails (fd_write gives false) instead of ending this process.
+task pipe() -> (int, int)
+    r = -1
+    w = -1
+    when not _pipe(address r, address w) => give (-1, -1)
+    give (r, w)
+end
+
+task fd_read_line(fd: int, timeout: float = 0.0) -> str?
+    ok = false
+    line = _fd_read_line(fd, timeout, address ok)
+    when not ok => give empty
+    give line
 end
 
 -- Runs a command and collects what it prints.

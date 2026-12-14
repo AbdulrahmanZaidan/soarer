@@ -239,6 +239,7 @@ object CodeGen
     md_index: {str: int} = {}
     globals: [str] = []
     strings: {str: str} = {}
+    string_of: {str: str} = {}      -- a constant string's global: its text
     nstrings: int = 0
     cstrings: {str: str} = {}
     ncstrings: int = 0
@@ -464,6 +465,7 @@ object CodeGen
         globals.push("$name = private unnamed_addr constant { i64, ptr, i64, [${n + 1} x i8] } " +
                      "{ i64 -1, ptr null, i64 $n, [${n + 1} x i8] c\"${llstr(s)}\\00\" }, align 8")
         strings[s] = name
+        string_of[name] = s
         give name
     end
 
@@ -3144,6 +3146,53 @@ object CodeGen
         fail "internal: binary $op on ${tstr(t)}"
     end
 
+    -- a == a constant string of at most 16 bytes, without a call: the length, then the
+    -- bytes as up to four integers (compared with the constant's bytes, little-endian)
+    task str_eq_const(a: str, data: str) -> str
+        n = data.len
+        ln = load("i64", gep("{ i64, ptr, i64 }", a, ["0", "2"]))
+        ok = tmp()
+        emit("$ok = icmp eq i64 $ln, $n")
+        when n == 0 => give ok
+        res = alloca("i1")
+        store("i1", "false", res)
+        cmpb = label("se")
+        done = label("sd")
+        cbr(ok, cmpb, done)
+        block(cmpb)
+        acc = ""
+        off = 0
+        each w in [8, 4, 2, 1]
+            loop while n - off >= w
+                p = tmp()
+                emit("$p = getelementptr inbounds i8, ptr $a, i64 ${24 + off}")
+                x = tmp()
+                emit("$x = load i${w * 8}, ptr $p, align 1")
+                d = tmp()
+                emit("$d = xor i${w * 8} $x, ${le_int(data, off, w)}")
+                when w < 8
+                    z = tmp()
+                    emit("$z = zext i${w * 8} $d to i64")
+                    d = z
+                end
+                when acc == ""
+                    acc = d
+                otherwise
+                    o = tmp()
+                    emit("$o = or i64 $acc, $d")
+                    acc = o
+                end
+                off += w
+            end
+        end
+        e = tmp()
+        emit("$e = icmp eq i64 $acc, 0")
+        store("i1", e, res)
+        br(done)
+        block(done)
+        give load("i1", res)
+    end
+
     task compare(op: str, t0: Ty, a: str, b: str) -> str
         t = resolve(t0)
         l = lt(t)
@@ -3178,7 +3227,14 @@ object CodeGen
         end
         when t == STR
             when op == "==" or op == "!="
-                eq = rt("soar_str_eq", "i1", ["ptr", "ptr"], [a, b])
+                eq = ""
+                when string_of.has(b) and string_of[b].len <= 16
+                    eq = str_eq_const(a, string_of[b])
+                otherwise when string_of.has(a) and string_of[a].len <= 16
+                    eq = str_eq_const(b, string_of[a])
+                otherwise
+                    eq = rt("soar_str_eq", "i1", ["ptr", "ptr"], [a, b])
+                end
                 when op == "==" => give eq
                 emit("$r = xor i1 $eq, true")
                 give r
@@ -5545,7 +5601,18 @@ object CodeGen
         name = b[dot + 1..<b.len]
         lc = loc(e.span)
         when kind == "list"
-            l = gen_borrow(recv_e)
+            -- these run no code of the program: with simple arguments, a list that is a
+            -- place needs no reference count (clear and resize may run `drop` tasks)
+            l = ""
+            all_simple = true
+            each x in args
+                when not simple(x) => all_simple = false
+            end
+            when LIST_PLACE_METHODS.contains(name) and all_simple
+                l = gen_place(recv_e)
+            otherwise
+                l = gen_borrow(recv_e)
+            end
             et = zonk(elem(rt_))
             elt = lt(et)
             list_type()
@@ -7284,4 +7351,18 @@ task all_number_literals(items: [CNode]) -> bool
         when it.kind != "IntLit" and it.kind != "FloatLit" and it.kind != "CharLit" => give false
     end
     give true
+end
+
+LIST_PLACE_METHODS: [str] = ["push", "pop", "insert", "remove", "reserve", "first", "last", "swap", "copy"]
+
+-- the w bytes of s from off as a signed little-endian integer (in decimal)
+task le_int(s: str, off: int, w: int) -> str
+    v: u64 = 0
+    loop k from 0 until w
+        v = v | ((s[off + k] as u64) << ((8 * k) as u64))
+    end
+    when w == 8 => give str(v as int)
+    top = (1 as u64) << ((8 * w - 1) as u64)
+    when v >= top => give str((v as int) - ((1 as int) << (8 * w)))
+    give str(v as int)
 end

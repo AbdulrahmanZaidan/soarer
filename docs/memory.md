@@ -140,7 +140,9 @@ Safe pointers come from `address` of a variable or field and are tracked by the 
 
 Inside `unsafe` you can allocate and free memory yourself, cast pointers, do pointer
 arithmetic, and pass raw pointers to C. The compiler trusts you there; keeping these blocks
-small makes them easy to audit.
+small makes them easy to audit. A value read through a raw pointer and passed straight to
+a call (`f(value p)`) is passed borrowed, without a reference count: the pointee must stay
+alive until the call returns.
 
 ```soarer
 shape Particle

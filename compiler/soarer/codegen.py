@@ -4004,7 +4004,12 @@ class CodeGen:
                 if i < len(refs) and refs[i]:
                     args.append(("ptr", self.gen_addr(a)))
                     continue
-                v = self.gen_borrow(a)
+                if isinstance(a, A.Deref) and not has_ref:
+                    # a value read through a raw pointer and passed straight to a call is
+                    # passed borrowed: inside `unsafe`, keeping it valid is the program's job
+                    v = self.load(self.lt(self.ty(a)), self.gen_borrow(a.expr))
+                else:
+                    v = self.gen_borrow(a)
                 at = self.ty(a)
                 lt = self.lt(at) if plt is None else plt
                 if at is CSTR or (fi is not None and fi.foreign and resolve(at) is STR and plt == "ptr"):

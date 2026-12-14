@@ -51,7 +51,10 @@ What the compiler does for speed, beyond LLVM's own passes:
 - **`sort` on other types** is an introsort that compares with `<` directly, so the
   comparison is inlined. Its inner loops skip bounds checks: indices are proven in range,
   and the list cannot change size while sorting. It has the same heapsort fallback.
-  `sort_by` uses this algorithm with your comparison.
+  `sort_by` uses this algorithm with your comparison, on a private copy of the list (the
+  list itself is empty while it sorts, as in Python): your comparison cannot reach the
+  copy, so its elements are passed to it without reference counting. Changing the list
+  from the comparison panics.
 - **Hashing** for map and set keys is word-at-a-time, in the style of wyhash, and about
   25% faster on map-heavy code than the byte-at-a-time hash it replaced. Map iteration
   order is not specified.

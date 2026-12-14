@@ -3780,7 +3780,10 @@ object CodeGen
                 args.push("ptr ${gen_addr(a)}")
                 skip
             end
-            v = gen_borrow(a)
+            -- a value read through a raw pointer and passed straight to a call is passed
+            -- borrowed: inside `unsafe`, keeping it valid is the program's job
+            v = when a.kind == "Deref" and not has_ref => load(lt(ty(a)), gen_borrow(a.kids[0]))
+                otherwise gen_borrow(a)
             at = ty(a)
             when i < params_lt.len
                 args.push("${params_lt[i]} $v")

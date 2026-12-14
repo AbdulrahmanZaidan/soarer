@@ -3,3 +3,5 @@ true true true
 ["apple", "apple", "banana", "cherry", "fig", "pear"]
 [-1.0, 0.0, 2.25, 3.5, 10.0]
 ["dddd", "ccc", "bb", "a"]
+objects and strings sorted, failures: 0
+0 3 a c

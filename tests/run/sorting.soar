@@ -109,3 +109,44 @@ show fs
 by_len = ["ccc", "a", "bb", "dddd"]
 sort_by(by_len, (a: str, b: str) => a.len > b.len)
 show by_len
+-- sort_by on objects and strings (reference-counted elements), all input shapes
+object Boxed
+    n: int
+    tag: str
+end
+obj_bad = 0
+loop kind from 0 to 4
+    each n in [0, 1, 2, 3, 17, 100, 5000]
+        xs = make(kind, n, 7 + n)
+        bs: [Boxed] = []
+        each x in xs
+            bs.push(Boxed(x, "t" + str(x)))
+        end
+        sort_by(bs, (a: Boxed, b: Boxed) => a.n < b.n or (a.n == b.n and a.tag < b.tag))
+        sort(xs)
+        loop i from 0 until n
+            when bs[i].n != xs[i] or bs[i].tag != "t" + str(xs[i])
+                obj_bad += 1
+            end
+        end
+        names: [str] = []
+        each x in xs
+            names.push("w" + str(x % 37))
+        end
+        sort_by(names, (a: str, b: str) => a > b)
+        loop i from 1 until names.len
+            when names[i - 1] < names[i]
+                obj_bad += 1
+            end
+        end
+    end
+end
+show "objects and strings sorted, failures: $obj_bad"
+-- `less` sees the list empty while it is sorted
+seen = -1
+watched = [Boxed(3, "c"), Boxed(1, "a"), Boxed(2, "b")]
+sort_by(watched, task(a: Boxed, b: Boxed) -> bool
+    seen = watched.len
+    give a.n < b.n
+end)
+show seen, watched.len, watched[0].tag, watched[2].tag

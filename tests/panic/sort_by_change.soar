@@ -1,0 +1,7 @@
+-- expect-panic: the list was changed during sort_by
+xs = [3, 1, 2]
+sort_by(xs, task(a: int, b: int) -> bool
+    xs.push(0)
+    give a < b
+end)
+show xs

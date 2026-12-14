@@ -220,8 +220,17 @@ task sorted<T: Comparable>(xs: [T]) -> [T]
 end
 
 -- In-place sort with a custom "comes before" test (same algorithm as `sort`).
+-- The elements are sorted in a private copy, and `xs` is empty meanwhile: `less` runs
+-- program code that could change `xs`, but it cannot reach the copy, so no element can be
+-- freed while it is compared and the loops pass them to `less` without counting
+-- references. Changing `xs` from `less` is a bug, and it panics.
 task sort_by<T>(xs: [T], less: task(T, T) -> bool)
-    _quicksort(xs, 0, xs.len - 1, less, _depth_limit(xs.len))
+    when xs.len < 2 => give
+    work = xs.copy()
+    xs.clear()
+    _quicksort(work, 0, work.len - 1, less, _depth_limit(work.len))
+    when xs.len != 0 => panic("the list was changed during sort_by")
+    xs.extend(work)
 end
 
 task _depth_limit(n: int) -> int
@@ -332,12 +341,18 @@ task _introsort_asc<T: Comparable>(xs: [T], lo0: int, hi0: int, depth0: int)
     end
 end
 
+-- The helpers of sort_by read elements through the list's data pointer and pass them to
+-- `less` borrowed (a raw read passed straight to a call is not counted): the list is
+-- sort_by's private copy, which `less` cannot reach, and indexes stay within lo..hi.
 task _insertion<T>(xs: [T], lo: int, hi: int, less: task(T, T) -> bool)
-    loop i from lo + 1 to hi
-        j = i
-        loop while j > lo and less(xs[j], xs[j - 1])
-            xs.swap(j, j - 1)
-            j -= 1
+    unsafe
+        d = xs.data()
+        loop i from lo + 1 to hi
+            j = i
+            loop while j > lo and less(value (d + j), value (d + j - 1))
+                xs.swap(j, j - 1)
+                j -= 1
+            end
         end
     end
 end
@@ -354,17 +369,20 @@ task _heapsort_by<T>(xs: [T], lo: int, hi: int, less: task(T, T) -> bool)
 end
 
 task _sift_by<T>(xs: [T], lo: int, start: int, n: int, less: task(T, T) -> bool)
-    root = start
-    loop while 2 * root + 1 < n
-        child = 2 * root + 1
-        when child + 1 < n and less(xs[lo + child], xs[lo + child + 1])
-            child += 1
-        end
-        when less(xs[lo + root], xs[lo + child])
-            xs.swap(lo + root, lo + child)
-            root = child
-        otherwise
-            stop
+    unsafe
+        d = xs.data() + lo
+        root = start
+        loop while 2 * root + 1 < n
+            child = 2 * root + 1
+            when child + 1 < n and less(value (d + child), value (d + child + 1))
+                child += 1
+            end
+            when less(value (d + root), value (d + child))
+                xs.swap(lo + root, lo + child)
+                root = child
+            otherwise
+                stop
+            end
         end
     end
 end
@@ -380,30 +398,33 @@ task _quicksort<T>(xs: [T], lo0: int, hi0: int, less: task(T, T) -> bool, depth0
         end
         depth -= 1
         mid = lo + (hi - lo) / 2
-        -- median of three
-        when less(xs[mid], xs[lo])
-            xs.swap(mid, lo)
-        end
-        when less(xs[hi], xs[lo])
-            xs.swap(hi, lo)
-        end
-        when less(xs[hi], xs[mid])
-            xs.swap(hi, mid)
-        end
-        pivot = xs[mid]
         i = lo
         j = hi
-        loop while i <= j
-            loop while less(xs[i], pivot)
-                i += 1
+        unsafe
+            d = xs.data()
+            -- median of three
+            when less(value (d + mid), value (d + lo))
+                xs.swap(mid, lo)
             end
-            loop while less(pivot, xs[j])
-                j -= 1
+            when less(value (d + hi), value (d + lo))
+                xs.swap(hi, lo)
             end
-            when i <= j
-                xs.swap(i, j)
-                i += 1
-                j -= 1
+            when less(value (d + hi), value (d + mid))
+                xs.swap(hi, mid)
+            end
+            pivot = value (d + mid)
+            loop while i <= j
+                loop while less(value (d + i), pivot)
+                    i += 1
+                end
+                loop while less(pivot, value (d + j))
+                    j -= 1
+                end
+                when i <= j
+                    xs.swap(i, j)
+                    i += 1
+                    j -= 1
+                end
             end
         end
         -- recurse into the smaller half, loop on the larger

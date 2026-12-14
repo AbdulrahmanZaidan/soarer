@@ -260,6 +260,24 @@ The compiler's own peak memory is unchanged on Linux but 2.6% higher on macOS, c
 over four runs. No object grew, so this comes from how the macOS allocator places blocks of
 the new sizes; the cause has not been pinned down further.
 
+### `sort_by` on a private copy (prelude, compiler)
+
+`sort_by` passed each element to the comparison with a reference count: `less(xs[i],
+pivot)` retained `xs[i]` and released it after the call, because the comparison runs
+program code that could change `xs` and free the element. Now `sort_by` sorts a copy and
+leaves `xs` empty meanwhile, as Python does: the comparison cannot reach the copy, so no
+element can be freed during a call. The loops read elements through the copy's data
+pointer, and the compiler passes a raw-pointer read given straight to a call (`f(value
+p)`) borrowed. A sort costs 4n reference count updates (copy, clear, put back) instead of
+two per comparison. Changing the list from the comparison now panics instead of quietly
+mixing old and new elements.
+
+| Program | Before | After |
+|---|---|---|
+| records: instructions | 2.66 G | 2.42 G |
+| records: time (median of 11, interleaved) | 167.3 ms | 152.7 ms |
+| `soarer check selfhost/soarer.soar`: instructions | 1.96 G | 1.96 G |
+
 ## Tried and not kept
 
 ### One shared exit block per task

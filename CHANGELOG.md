@@ -11,6 +11,10 @@
   project files as Python on every program in the repository and on fuzzed programs.
   Checking the whole compiler takes 0.20 s instead of 3.1 s; the test suite runs in about
   half the time.
+- List literals of 16 or more numbers compile to a constant array and one copy instead of
+  a store per item. A release build of the compiler takes 5.4 s instead of 7.0 s, and a
+  debug build 4.0 s instead of 7.6 s. See [docs/performance.md](docs/performance.md),
+  which also lists measured experiments that did not help.
 - New standard library: the `process` module (run commands, capture output, environment,
   PID, current directory, CPU count) and `fs.rename`, `fs.real_path`, `fs.modified_time`.
 - `show []` and `show empty` (a value whose type is never known) are now an error instead

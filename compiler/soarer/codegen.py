@@ -61,6 +61,11 @@ class LoopCtx:
         self.brk, self.cont, self.depth, self.tdepth = brk, cont, depth, tdepth
 
 
+# list literals of at least this many numbers are copied from a constant array
+TABLE_MIN = 16
+TABLE_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "float": 4, "double": 8}
+
+
 class FnState:
     def __init__(self, fi, ret_lt):
         self.fi = fi
@@ -106,6 +111,7 @@ class CodeGen:
         self.globals = []
         self.strings = {}
         self.cstrings = {}
+        self.n_tables = 0
         self.decls = {}
         self.helpers = {}
         self.fn_names = {}
@@ -2839,6 +2845,22 @@ class CodeGen:
         elt = self.lt(et)
         esize = self.sizeof(elt)
         l = self.rt("soar_list_new", "ptr", ["i64", "ptr", "i64"], [esize, self.drop_fn_ref(et), str(len(e.items))])
+        if len(e.items) >= TABLE_MIN and elt in TABLE_BYTES and \
+                all(isinstance(it, (A.IntLit, A.FloatLit, A.CharLit)) for it in e.items):
+            # a table of numbers: one constant array copied in, instead of a store per item
+            # (smaller code, faster to compile and to run; the Unicode tables of the compiler
+            # were 16,000 instructions)
+            vals = [self.gen_expr(it) for it in e.items]
+            g = f"@.t{self.n_tables}"
+            self.n_tables += 1
+            self.globals.append(f"{g} = private unnamed_addr constant [{len(vals)} x {elt}] [" +
+                                ", ".join(f"{elt} {v}" for v in vals) + "]")
+            data = self.load("ptr", self.gep("%SoarList", l, 0, 5))
+            self.decl("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1")
+            self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr {data}, ptr {g}, "
+                      f"i64 {len(vals) * TABLE_BYTES[elt]}, i1 false)")
+            self.store("i64", str(len(vals)), self.gep("%SoarList", l, 0, 2))
+            return l
         if e.items:
             # the list was created with room for every item: write them in place instead of
             # calling soar_list_push per item. The length is stored after each item, so if an

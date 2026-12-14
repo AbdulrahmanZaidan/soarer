@@ -1,0 +1,45 @@
+-- Number lists of 16 or more literals are copied from a constant table: check every element
+-- type, mixed lists that cannot be tables, and that such a list is an ordinary list after.
+bytes: [u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255, 0]
+shorts: [i16] = [-1, 2, -3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 32767]
+ints32: [i32] = [100000, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 2147483647]
+ints = [9223372036854775807, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+floats32: [f32] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5, 13.5, 14.5, 15.25]
+floats = [0.1, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 1e300]
+as_floats: [float] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+chars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'é', '😀']
+k = 7
+mixed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, k * 2]
+negative = [-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16]
+flags = [true, false, true, true, false, true, true, false, true, true, false, true, true, false, true, true]
+
+task total(xs: [int]) -> int
+    t = 0
+    each x in xs
+        t += x
+    end
+    give t
+end
+
+show bytes.len, bytes[0], bytes[15], bytes[16]
+show shorts[0], shorts[2], shorts[15]
+show ints32[0], ints32[15]
+show ints[0], total(ints[1..<ints.len])
+show floats32[0], floats32[15]
+show floats[0], floats[15]
+show as_floats[15]
+show chars[0], chars[15], chars[16], chars.len
+show total(mixed), total(negative)
+show flags.len, flags[1], flags[15]
+-- an ordinary list afterwards: grows, changes, and each call gets a fresh copy
+ints.push(17)
+ints[0] = 0
+show ints.len, ints[0], ints[17]
+
+task table() -> [int]
+    give [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+end
+
+a = table()
+a[0] = 99
+show a[0], table()[0]

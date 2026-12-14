@@ -259,7 +259,7 @@ the IR and linking:
 |---|---|---|
 | `check selfhost/soarer.soar` (the whole compiler) | 0.20 s | 3.12 s |
 | `build examples/hello.soar` | 0.08 s | 0.21 s |
-| `build --release selfhost/soarer.soar` | 6.97 s | 9.14 s |
+| `build --release selfhost/soarer.soar` | 6.97 s (5.38 s after constant tables, see [performance](../docs/performance.md)) | 9.14 s |
 | `test` (59 test programs, debug) | 1.3 to 2.0 s | 3.4 to 3.6 s |
 
 Most of a release build of the compiler is now clang optimizing about 11.7 MB of IR.

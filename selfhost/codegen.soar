@@ -232,6 +232,7 @@ object CodeGen
     nstrings: int = 0
     cstrings: {str: str} = {}
     ncstrings: int = 0
+    n_tables: int = 0
     decls: {str: str} = {}
     decl_order: [str] = []
     helpers: {str: str} = {}
@@ -2597,6 +2598,22 @@ object CodeGen
         elt = lt(et)
         esize = sizeof_lt(elt)
         lst_ = rt("soar_list_new", "ptr", ["i64", "ptr", "i64"], [esize, drop_fn_ref(et), "${items.len}"])
+        when items.len >= TABLE_MIN and table_bytes(elt) > 0 and all_number_literals(items)
+            -- a table of numbers: one constant array copied in, instead of a store per item
+            vals: [str] = []
+            each it in items
+                vals.push("$elt ${gen_expr(it)}")
+            end
+            g = "@.t$n_tables"
+            n_tables += 1
+            globals.push("$g = private unnamed_addr constant [${vals.len} x $elt] [" + join(vals, ", ") + "]")
+            data = load("ptr", gep("%SoarList", lst_, ["0", "5"]))
+            decl("llvm.memcpy.p0.p0.i64", "void", "ptr, ptr, i64, i1")
+            emit("call void @llvm.memcpy.p0.p0.i64(ptr $data, ptr $g, " +
+                 "i64 ${vals.len * table_bytes(elt)}, i1 false)")
+            store("i64", "${vals.len}", gep("%SoarList", lst_, ["0", "2"]))
+            give lst_
+        end
         when items.len > 0
             -- the list was made with room for every item: write them in place, storing the
             -- length after each one, so if an item fails the ones before it are released
@@ -7156,4 +7173,24 @@ task abs_path(path: str, cwd: str) -> str
         out.push(part)
     end
     give "/" + join(out, "/")
+end
+
+-- list literals of at least this many numbers are copied from a constant array
+fixed TABLE_MIN = 16
+
+task table_bytes(elt: str) -> int
+    give match elt
+        "i8" => 1
+        "i16" => 2
+        "i32", "float" => 4
+        "i64", "double" => 8
+        default => 0
+    end
+end
+
+task all_number_literals(items: [CNode]) -> bool
+    each it in items
+        when it.kind != "IntLit" and it.kind != "FloatLit" and it.kind != "CharLit" => give false
+    end
+    give true
 end

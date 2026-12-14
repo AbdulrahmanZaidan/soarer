@@ -1,0 +1,80 @@
+# Performance log
+
+Each change to speed, memory or size is measured before it is kept. Changes that did not
+help are listed too, with their numbers, so they are not tried again blindly. All numbers
+are from an Apple M4 (macOS, ARM64) unless stated otherwise. Each time is the fastest of
+several runs.
+
+## Kept
+
+### Number tables are copied from constant arrays
+
+A list literal of 16 or more number or character literals (`[170, 170, 181, ...]`) used
+to compile to one store per item and one length update per item. It now compiles to a
+constant array in the executable and one `memcpy`. The Unicode tables of the compiler
+were a single function of 16,444 instructions, which was very slow for LLVM's instruction
+scheduler.
+
+| Building the compiler (`selfhost/soarer.soar`) | Before | After |
+|---|---|---|
+| `clang -O2` on the IR | 6.19 s | 4.84 s |
+| `soarer build --release` | 6.97 s | 5.38 s |
+| `soarer build` (debug, `-O1`) | 7.55 s | 4.02 s |
+| Executable size | 1,712,400 bytes | 1,695,896 bytes |
+| `soarer check selfhost/soarer.soar` | 185 ms | 186 ms (unchanged) |
+
+Smaller lists keep the stores, so LLVM still sees their values (it can unroll a loop over
+`[1, 2, 3]`). Lists with any other item (`-1`, `k * 2`, `true`) are built as before.
+Covered by [`tests/run/list_tables.soar`](../tests/run/list_tables.soar).
+
+## Tried and not kept
+
+### Non-atomic reference counts while the program has one thread
+
+Reference counts are updated with atomic instructions. The experiment used plain
+increments and decrements until the program started its first thread, then atomics from
+then on. It needed a global flag check in `soar_retain` and `soar_release`.
+
+| Program | Atomic | Plain until a thread starts |
+|---|---|---|
+| `soarer check selfhost/soarer.soar` | 184.5 ms | 194.4 ms |
+| fib | 18.4 ms | 20.0 ms |
+| nbody | 66.1 ms | 65.8 ms |
+| sieve | 29.5 ms | 30.9 ms |
+| sort | 47.1 ms | 47.0 ms |
+| strings_maps | 61.1 ms | 62.4 ms |
+| entities | 42.5 ms | 42.4 ms |
+
+No gain, and sometimes a small loss. On this CPU an uncontended relaxed atomic add costs
+about the same as a plain one, and the flag check adds work. This may differ on x86-64,
+where a locked add is more expensive. That needs measuring on a real x86-64 machine:
+Rosetta does not give representative numbers.
+
+### One shared exit block per task
+
+About 74% of the `soar_release` calls in the compiler's IR were cleanup repeated before
+each `ret` (5.3 per return on average). The experiment sent every return to one exit
+block that released all local variables once. This is correct, because a variable that is
+not alive has an empty slot. The leak report gave the same count.
+
+| Building the compiler | Before | Shared exit |
+|---|---|---|
+| IR size | 12.8 MB | 10.8 MB |
+| `clang -O2` | 6.19 s | 6.17 s |
+| Executable size | 1,712,400 bytes | 1,779,392 bytes |
+| `soarer check selfhost/soarer.soar` | 185 ms | 198 ms |
+
+The IR was smaller but clang was not faster: LLVM removes most of the duplicates itself.
+The executable was larger and the compiler 7% slower, because an early return now
+released every local, including the empty ones. Not kept.
+
+## Where the time goes now
+
+Building the compiler in release mode takes about 5.4 s, and about 5 s of that is clang.
+The Soarer side (loading, checking and generating 11.7 MB of IR) takes about 0.4 s.
+Inside clang, instruction selection, scheduling and register allocation take about 40%:
+the amount of machine code drives the time.
+
+Checking the compiler's source uses about 300 MB of memory. Most of it is the syntax tree:
+316,000 nodes, each with six lists of its own, which makes 1.9 million lists. The same
+profile shows malloc and free taking more time than reference counting.

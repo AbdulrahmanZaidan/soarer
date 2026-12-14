@@ -97,6 +97,7 @@ soarer new mygame && cd mygame && soarer run
 - [Language reference](docs/reference.md)
 - [Keyword reference](docs/keywords.md)
 - [Memory model and safety](docs/memory.md)
+- [Performance log: measured optimizations, kept and not kept](docs/performance.md)
 - [Concurrency](docs/concurrency.md)
 - [Standard library](docs/stdlib.md)
 - [Game development with Soarer](docs/gamedev.md)

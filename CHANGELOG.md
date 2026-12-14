@@ -2,6 +2,9 @@
 
 ## 0.2.0 (in progress)
 
+- An optional reference (`Node?`, `str?`, `[T]?`, ...) is one pointer, null when empty,
+  instead of a flag and a pointer: 8 bytes instead of 16. The `trees` benchmark uses 24%
+  less memory, and checking the compiler 11% less.
 - On Linux ARM64 and x86-64, reference counts are plain loads and stores until the program
   starts its first thread (atomic after that): `records` 4-13% faster and `trees` about 4%
   faster on Linux ARM64. Apple ARM64 keeps atomic counts, which are cheap there. New

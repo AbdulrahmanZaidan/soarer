@@ -212,6 +212,29 @@ still needs measuring on a real machine: Rosetta does not give representative nu
 The test suite and stress tests pass with the plain path on x86-64 (Rosetta and the Linux
 cross target) and on Linux ARM64.
 
+### Optional references as nullable pointers (compiler)
+
+An optional was always `{ i1 has, T value }`. For a reference type (object, `str`, list,
+map, set, future, channel, generator, weak reference) that is 16 bytes for an 8-byte
+pointer, and such pointers are never null otherwise. Those optionals are now the pointer
+itself, null when empty; other optionals keep the flag. A tree node with two `Node?`
+children goes from 56 to 40 bytes.
+
+The first version retained and released optional references by calling `soar_retain` and
+`soar_release` directly, which skip null, but each empty value then cost two calls into
+the runtime: `trees` was 9% slower (half its nodes are leaves). Optionals now go through
+the inlined retain and drop helpers, which test for null first, as they tested the flag.
+
+| Program | Before | After |
+|---|---|---|
+| trees: peak memory | 33.8 MB | 25.8 MB |
+| trees: instructions | 6.32 G | 6.19 G |
+| trees: time (median of 11, interleaved) | 283.0 ms | 277.3 ms |
+| `soarer check selfhost/soarer.soar`: peak memory | 209.8 MB | 186.7 MB |
+| `soarer check selfhost/soarer.soar`: instructions | 1.98 G | 1.96 G |
+| `soarer check selfhost/soarer.soar`: time (median of 15) | 125.3 ms | 124.4 ms |
+| records: instructions | 2.64 G | 2.66 G |
+
 ## Tried and not kept
 
 ### One shared exit block per task

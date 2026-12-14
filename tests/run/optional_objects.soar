@@ -1,0 +1,85 @@
+-- Optionals of reference-counted values (objects, strings, lists, maps) are stored as a
+-- pointer that is null when empty. Every way of making, testing, reading and dropping one.
+object Animal
+    name: str
+    task sound() -> str => "..."
+end
+
+object Dog from Animal
+    task sound() -> str => "woof"
+end
+
+object Cat from Animal
+    task sound() -> str => "meow"
+end
+
+object Node
+    value_: int
+    next: Node? = empty
+end
+
+task find(names: [str], wanted: str) -> str?
+    each n in names
+        when n == wanted => give n
+    end
+    give empty
+end
+
+task sum_list(n: Node?) -> int
+    match n
+        empty => give 0
+        x => give x.value_ + sum_list(x.next)
+    end
+end
+
+task describe(a: Animal?) -> str
+    match a
+        empty => give "nobody"
+        x => give x.name + " says " + x.sound()
+    end
+end
+
+-- downcasts
+pets: [Animal] = [Dog("rex"), Cat("tom"), Dog("fido")]
+dogs = 0
+each p in pets
+    d = p as Dog?
+    when d != empty => dogs += 1
+    c = p as Cat?
+    when c is not empty => show "cat: ${c.name}"
+end
+show "dogs: $dogs"
+
+-- empty, ??, interpolation, equality
+s = find(["a", "bb", "ccc"], "bb")
+t = find(["a", "bb", "ccc"], "zz")
+show s, t, s ?? "none", t ?? "none"
+show "found $s and $t"
+show s == "bb", t == empty, s == t, t == find([], "x")
+show describe(pets[0]), describe(empty)
+
+-- a linked list held through optional fields, then freed
+head: Node? = empty
+loop i from 0 until 1000
+    head = Node(i, head)
+end
+show sum_list(head)
+
+-- lists and maps of optionals, map.get
+opts: [str?] = ["x", empty, "z"]
+show opts, opts.len, opts[1] ?? "-"
+m: {str: [int]} = {"a": [1, 2], "b": [3]}
+show m.get("a"), m.get("q"), (m.get("b") ?? []).len
+
+-- a weak reference
+strong: Node? = Node(7)
+w: Weak<Node> = strong ?? Node(0)
+show w.get() is empty, (w.get() ?? Node(-1)).value_
+strong = empty
+show w.get() is empty
+
+-- channels give an empty optional once closed
+ch = channel<str>(4)
+ch.send("one")
+ch.close()
+show ch.receive(), ch.receive()

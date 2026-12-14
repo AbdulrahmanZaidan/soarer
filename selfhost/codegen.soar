@@ -165,6 +165,15 @@ task is_managed_ptr(t0: Ty) -> bool
     end
 end
 
+-- An optional of a reference-counted pointer (object, str, list, map, ...) is the pointer
+-- itself, null when empty: such pointers are never null otherwise.
+task opt_is_ptr(t0: Ty) -> bool
+    t = resolve(t0)
+    when t.tag != TK.Opt => give false
+    inner = resolve(elem(t))
+    give inner.tag != TK.Opt and is_managed_ptr(inner)
+end
+
 task push_all(xs: [str], ys: [str])
     each y in ys
         xs.push(y)
@@ -528,7 +537,7 @@ object CodeGen
                 end
                 give "{ " + join(parts, ", ") + " }"
             end
-            TK.Opt => give "{ i1, " + lt(elem(t)) + " }"
+            TK.Opt => give when opt_is_ptr(t) => "ptr" otherwise "{ i1, " + lt(elem(t)) + " }"
             TK.Range =>
                 e = lt(elem(t))
                 give "{ $e, $e }"
@@ -667,6 +676,7 @@ object CodeGen
             give (sa.0 * t.n, sa.1)
         end
         when t.tag == TK.Tuple => give size_align_fields(t.kids, false)
+        when t.tag == TK.Opt and opt_is_ptr(t) => give (8, 8)
         when t.tag == TK.Opt => give size_align_fields([BOOL, elem(t)], false)
         when t.tag == TK.Range => give size_align_fields([elem(t), elem(t)], false)
         when t.tag == TK.View => give (24, 8)
@@ -803,6 +813,41 @@ object CodeGen
             f.tbaa[t] = "elem"      -- an element, or a field inside one
         end
         give t
+    end
+
+    -- An optional is { i1 has, T value }, except an optional of a reference-counted pointer,
+    -- which is the pointer, null when empty (opt_is_ptr).
+    task opt_has(t: Ty, v: str) -> str
+        when opt_is_ptr(t)
+            c = tmp()
+            emit("$c = icmp ne ptr $v, null")
+            give c
+        end
+        give extract(lt(t), v, 0)
+    end
+
+    task opt_value(t: Ty, v: str) -> str
+        when opt_is_ptr(t) => give v
+        give extract(lt(t), v, 1)
+    end
+
+    task opt_some(t0: Ty, v: str) -> str
+        t = resolve(t0)
+        when opt_is_ptr(t) => give v
+        l = lt(t)
+        a = insert(l, "undef", "i1", "true", 0)
+        give insert(l, a, lt(elem(t)), v, 1)
+    end
+
+    task opt_has_at(t: Ty, p: str) -> str
+        when opt_is_ptr(t) => give opt_has(t, load("ptr", p))
+        give load("i1", gep(lt(t), p, ["0", "0"]))
+    end
+
+    -- address of the value inside the optional at p
+    task opt_value_at(t: Ty, p: str) -> str
+        when opt_is_ptr(t) => give p
+        give gep(lt(t), p, ["0", "1"])
     end
 
     task extract(l: str, v: str, i: int) -> str
@@ -975,12 +1020,12 @@ object CodeGen
             give
         end
         when t.tag == TK.Opt
-            flag = load("i1", gep(l, p, ["0", "0"]))
+            flag = opt_has_at(t, p)
             yes = label("some")
             no = label("none")
             cbr(flag, yes, no)
             block(yes)
-            visit(elem(t), gep(l, p, ["0", "1"]))
+            visit(elem(t), opt_value_at(t, p))
             br(no)
             block(no)
             give
@@ -1539,7 +1584,7 @@ object CodeGen
             base = load_var(bv)
             when root_var(v).kind == "global" and resolve(bv.ty).tag == TK.Opt
                 -- a global may be changed by a call between the check and this use: check again
-                flag = extract(lt(bv.ty), base, 0)
+                flag = opt_has(bv.ty, base)
                 bad = label("ng")
                 ok = label("ngok")
                 cbr(flag, ok, bad)
@@ -1557,7 +1602,7 @@ object CodeGen
     task narrow_value(base: str, from_t: Ty, to_t: Ty, kind: str) -> str
         ft = resolve(from_t)
         when ft.tag == TK.Opt
-            inner = extract(lt(ft), base, 1)
+            inner = opt_value(ft, base)
             it = resolve(elem(ft))
             when same(resolve(to_t), it) => give inner
             give narrow_value(inner, it, to_t, kind)
@@ -1621,10 +1666,8 @@ object CodeGen
         val = val0
         ot = resolve(outer_t)
         when ot.tag == TK.Opt
-            l = lt(ot)
             when not same(resolve(elem(ot)), resolve(inner_t)) => val = rewrap(val, inner_t, elem(ot))
-            a = insert(l, "undef", "i1", "true", 0)
-            give insert(l, a, lt(elem(ot)), val, 1)
+            give opt_some(ot, val)
         end
         when ot.tag == TK.Nominal and info_of(ot).kind == "trait" => give to_trait(val, resolve(inner_t), ot)
         when ot.tag == TK.Union and not same(resolve(inner_t), ot)
@@ -2897,7 +2940,7 @@ object CodeGen
             when resolve(ot).tag == TK.Ptr
                 emit("$c = icmp ${when op == "==" => "eq" otherwise "ne"} ptr $v, null")
             otherwise
-                flag = extract(lt(ot), v, 0)
+                flag = opt_has(ot, v)
                 when op != "==" => give flag
                 emit("$c = xor i1 $flag, true")
             end
@@ -3299,8 +3342,8 @@ object CodeGen
             end
             res = acc
         otherwise when r.tag == TK.Opt
-            fa = extract(l, "%a", 0)
-            fb = extract(l, "%b", 0)
+            fa = opt_has(r, "%a")
+            fb = opt_has(r, "%b")
             same_ = tmp()
             emit("$same_ = icmp eq i1 $fa, $fb")
             both = label("both")
@@ -3311,8 +3354,8 @@ object CodeGen
             emit("$c = and i1 $same_, $fa")
             cbr(c, both, done)
             block(both)
-            x = extract(l, "%a", 1)
-            y = extract(l, "%b", 1)
+            x = opt_value(r, "%a")
+            y = opt_value(r, "%b")
             store("i1", eq_values(elem(r), x, y), rr)
             br(done)
             block(done)
@@ -3520,7 +3563,7 @@ object CodeGen
         t = ty(e)
         lt_t = ty(e.kids[0])
         a = gen_expr(e.kids[0])
-        flag = extract(lt(lt_t), a, 0)
+        flag = opt_has(lt_t, a)
         res = alloca(lt(t))
         yes = label("cy")
         no = label("cn")
@@ -3530,7 +3573,7 @@ object CodeGen
         when resolve(t).tag == TK.Opt
             store(lt(t), a, res)
         otherwise
-            inner = extract(lt(lt_t), a, 1)
+            inner = opt_value(lt_t, a)
             store(lt(t), inner, res)
         end
         br(done)
@@ -4732,9 +4775,7 @@ object CodeGen
                 done = label("dd")
                 cbr(ok, yes, no)
                 block(yes)
-                a = insert(l, "undef", "i1", "true", 0)
-                b = insert(l, a, "ptr", obj, 1)
-                store(l, b, res)
+                store(l, opt_some(t, obj), res)
                 br(done)
                 block(no)
                 release(st, v)
@@ -4770,9 +4811,7 @@ object CodeGen
         match kind
             "num" => give num_convert(v, sx, d)
             "opt" =>
-                l = lt(d)
-                a = insert(l, "undef", "i1", "true", 0)
-                give insert(l, a, lt(elem(d)), v, 1)
+                give opt_some(d, v)
             end
             "upcast", "ptrcast" => give v
             "weak" =>
@@ -4815,7 +4854,7 @@ object CodeGen
                 emit("$c = icmp eq ptr $v, null")
                 give c
             end
-            flag = extract(lt(st), v, 0)
+            flag = opt_has(st, v)
             c = tmp()
             emit("$c = xor i1 $flag, true")
             give c
@@ -5102,13 +5141,13 @@ object CodeGen
             end
             sbc(sb, ")")
         otherwise when r.tag == TK.Opt
-            flag = extract(l, v, 0)
+            flag = opt_has(r, v)
             yes = label("y")
             no = label("n")
             done = label("d")
             cbr(flag, yes, no)
             block(yes)
-            append_value(sb, elem(r), extract(l, v, 1), false)
+            append_value(sb, elem(r), opt_value(r, v), false)
             br(done)
             block(no)
             sbc(sb, "empty")
@@ -5428,10 +5467,10 @@ object CodeGen
             ret_lt = fn_sig(fi).0
             ov = call(ret_lt, fn_name(fi), ["ptr $recv"])
             when may_fail(fi) => check_err()
-            flag = extract(ret_lt, ov, 0)
+            flag = opt_has(fi.ret, ov)
             cbr(flag, body, done)
             block(body)
-            val = extract(ret_lt, ov, 1)
+            val = opt_value(fi.ret, ov)
             each_body(st, [val], done, latch)
             block(latch)
             br(head)
@@ -5840,9 +5879,7 @@ object CodeGen
                     block(yes)
                     v = load(lt(vt), p)
                     retain(vt, v)
-                    a = insert(olt, "undef", "i1", "true", 0)
-                    b2 = insert(olt, a, lt(vt), v, 1)
-                    store(olt, b2, res)
+                    store(olt, opt_some(opt_of(vt), v), res)
                     br(done)
                     block(done)
                     give load(olt, res)
@@ -5901,6 +5938,7 @@ object CodeGen
             when name == "alive" => give rt("soar_weak_alive", "i1", ["ptr"], [w])
             when name == "get"
                 o = rt("soar_weak_get", "ptr", ["ptr"], [w])     -- retained, or null
+                when opt_is_ptr(opt_of(zonk(elem(rt_)))) => give o
                 olt = lt(opt_of(zonk(elem(rt_))))
                 has = tmp()
                 emit("$has = icmp ne ptr $o, null")
@@ -5937,15 +5975,13 @@ object CodeGen
                     ok = rt("soar_chan_receive", "i1", ["ptr", "ptr"], [c, out])
                     olt = lt(opt_of(it))
                     v = load(lt(it), out)
-                    a = insert(olt, "zeroinitializer", "i1", ok, 0)
                     res = alloca(olt)
                     store(olt, "zeroinitializer", res)
                     yes = label("cr")
                     done = label("cd")
                     cbr(ok, yes, done)
                     block(yes)
-                    b2 = insert(olt, a, lt(it), v, 1)
-                    store(olt, b2, res)
+                    store(olt, opt_some(opt_of(it), v), res)
                     br(done)
                     block(done)
                     give load(olt, res)
@@ -6097,7 +6133,7 @@ object CodeGen
                     emit("$c = icmp eq ptr $v, null")
                     give c
                 end
-                flag = load("i1", gep(l, ptr, ["0", "0"]))
+                flag = opt_has_at(t, ptr)
                 c = tmp()
                 emit("$c = xor i1 $flag, true")
                 give c
@@ -6111,20 +6147,20 @@ object CodeGen
                     give eq_values(t, val, const_value(cv.const_value, t))
                 end
                 when not is_no(pt.kids[0]) => give type_test(t, ptr, zonk(pt.rtype ?? ERR))
-                when pt.unwrap => give load("i1", gep(l, ptr, ["0", "0"]))
+                when pt.unwrap => give opt_has_at(t, ptr)
                 give "true"
             end
             "PValue" =>
                 pv_e = pt.kids[0]
                 when pt.unwrap
-                    flag = load("i1", gep(l, ptr, ["0", "0"]))
+                    flag = opt_has_at(t, ptr)
                     yes = label("pv")
                     done = label("pd")
                     res = alloca("i1")
                     store("i1", "false", res)
                     cbr(flag, yes, done)
                     block(yes)
-                    inner = load(lt(elem(t)), gep(l, ptr, ["0", "1"]))
+                    inner = load(lt(elem(t)), opt_value_at(t, ptr))
                     pv = gen_borrow(pv_e)
                     c = eq_values(elem(t), inner, pv)
                     store("i1", c, res)
@@ -6227,9 +6263,9 @@ object CodeGen
             give c
         end
         when t.tag == TK.Opt
-            flag = load("i1", gep(l, ptr, ["0", "0"]))
+            flag = opt_has_at(t, ptr)
             when same(resolve(elem(t)), resolve(target)) => give flag
-            inner_p = gep(l, ptr, ["0", "1"])
+            inner_p = opt_value_at(t, ptr)
             res = alloca("i1")
             store("i1", "false", res)
             yes = label("tt")
@@ -6276,7 +6312,7 @@ object CodeGen
                 when t.tag == TK.Union
                     val = load(lt(target), gep(l, ptr, ["0", "1"]))
                 otherwise when t.tag == TK.Opt
-                    inner = load(lt(elem(t)), gep(l, ptr, ["0", "1"]))
+                    inner = load(lt(elem(t)), opt_value_at(t, ptr))
                     it = resolve(elem(t))
                     val = inner
                     when not same(it,
@@ -6294,7 +6330,7 @@ object CodeGen
             end
             val = ""
             when pt.unwrap
-                val = load(lt(elem(t)), gep(l, ptr, ["0", "1"]))
+                val = load(lt(elem(t)), opt_value_at(t, ptr))
                 retain(elem(t), val)
             otherwise
                 val = load(l, ptr)
@@ -7080,6 +7116,11 @@ object CodeGen
             TK.Opt =>
                 inner = di_type(elem(t))
                 when inner == "" => give ""
+                when opt_is_ptr(t)
+                    -- a nullable pointer: described as the pointer (null when empty)
+                    di_types[key] = inner
+                    give inner
+                end
                 offs = di_fields([BOOL, elem(t)], 0)
                 size = size_align(t).0
                 hv = di_type(BOOL)

@@ -12,7 +12,12 @@ safety by default and explicit, greppable escape hatches.
   channels) live on the heap behind a header `{refcount, drop function}`. Assigning shares
   the object and increments the count; when the last reference disappears the object is
   freed immediately and its `drop()` task runs.
-- The counts are atomic, so references can be shared between threads.
+- The counts are atomic, so references can be shared between threads. (On Linux and
+  x86-64, where an atomic add is costly, they are plain until the program starts its first
+  thread.)
+- An optional reference (`Node?`, `str?`, `[int]?`, ...) is a single pointer, null when
+  `empty`, so an optional field costs 8 bytes like a plain one. Other optionals (`int?`,
+  `Vec3?`) are the value plus a flag.
 - The compiler avoids most count traffic: expressions produce owned values, locals that
   are only read are borrowed, and captured variables that are never reassigned are borrowed
   inside parallel loops (this removed a 70x slowdown from count contention in

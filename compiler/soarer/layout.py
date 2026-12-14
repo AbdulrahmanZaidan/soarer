@@ -21,6 +21,12 @@ class Layout:
             self.ids[k] = len(self.ids) + 1
         return self.ids[k]
 
+    def opt_is_ptr(self, t) -> bool:
+        """An optional of a reference-counted pointer (object, str, list, map, ...) is the
+        pointer itself, null when empty: such pointers are never null otherwise."""
+        inner = resolve(resolve(t).inner)
+        return not isinstance(inner, OptT) and inner.managed and self.lt(inner) == "ptr"
+
     def lt(self, t) -> str:
         t = resolve(t)
         if isinstance(t, Prim):
@@ -46,6 +52,8 @@ class Layout:
                 return "{}"
             return "{ " + ", ".join(self.lt(e) for e in t.elems) + " }"
         if isinstance(t, OptT):
+            if self.opt_is_ptr(t):
+                return "ptr"
             return "{ i1, " + self.lt(t.inner) + " }"
         if isinstance(t, RangeT):
             e = self.lt(t.elem)
@@ -155,6 +163,8 @@ class Layout:
         if isinstance(t, TupleT):
             return self.size_align_fields(t.elems)
         if isinstance(t, OptT):
+            if self.opt_is_ptr(t):
+                return 8, 8
             return self.size_align_fields([BOOL, t.inner])
         if isinstance(t, RangeT):
             return self.size_align_fields([t.elem, t.elem])

@@ -277,6 +277,11 @@ class CodeGen:
             sz, _ = self.layout.size_align(t)
             r = self.md(f'!DICompositeType(tag: DW_TAG_enumeration_type, name: "{t.info.name}", '
                         f'size: {sz * 8}, baseType: {base}, elements: ' + self.md("!{" + ", ".join(items) + "}") + ")")
+        elif isinstance(t, OptT) and self.layout.opt_is_ptr(t):
+            # a nullable pointer: described as the pointer (null when empty)
+            r = self.di_type(t.inner)
+            if r is None:
+                return None
         elif isinstance(t, OptT):
             inner = self.di_type(t.inner)
             if inner is None:
@@ -517,8 +522,49 @@ class CodeGen:
         return resolve(t).needs_drop()
 
     def is_managed_ptr(self, t):
+        """A non-null reference-counted pointer. (Optionals of them are nullable pointers;
+        they go through the retain/drop helpers, which skip null inline, so an empty value
+        costs no runtime call.)"""
         t = resolve(t)
-        return t.managed and self.lt(t) == "ptr"
+        return t.managed and self.lt(t) == "ptr" and not isinstance(t, OptT)
+
+    # ================================================================ optionals
+    # An optional is { i1 has, T value }, except an optional of a reference-counted pointer,
+    # which is the pointer, null when empty (Layout.opt_is_ptr).
+    def opt_has(self, t, v):
+        t = resolve(t)
+        if self.layout.opt_is_ptr(t):
+            c = self.tmp()
+            self.emit(f"{c} = icmp ne ptr {v}, null")
+            return c
+        return self.extract(self.lt(t), v, 0)
+
+    def opt_value(self, t, v):
+        t = resolve(t)
+        if self.layout.opt_is_ptr(t):
+            return v
+        return self.extract(self.lt(t), v, 1)
+
+    def opt_some(self, t, v):
+        t = resolve(t)
+        if self.layout.opt_is_ptr(t):
+            return v
+        lt = self.lt(t)
+        a = self.insert(lt, "undef", "i1", "true", 0)
+        return self.insert(lt, a, self.lt(t.inner), v, 1)
+
+    def opt_has_at(self, t, p):
+        t = resolve(t)
+        if self.layout.opt_is_ptr(t):
+            return self.opt_has(t, self.load("ptr", p))
+        return self.load("i1", self.gep(self.lt(t), p, 0, 0))
+
+    def opt_value_at(self, t, p):
+        """Address of the value inside the optional at p."""
+        t = resolve(t)
+        if self.layout.opt_is_ptr(t):
+            return p
+        return self.gep(self.lt(t), p, 0, 1)
 
     # ================================================================ RC helpers
     @staticmethod
@@ -753,11 +799,11 @@ class CodeGen:
                     fn(f[1], self.gep(lt, p, 0, i))
             return
         if isinstance(t, OptT):
-            flag = self.load("i1", self.gep(lt, p, 0, 0))
+            flag = self.opt_has_at(t, p)
             yes, no = self.label("some"), self.label("none")
             self.cbr(flag, yes, no)
             self.block(yes)
-            fn(t.inner, self.gep(lt, p, 0, 1))
+            fn(t.inner, self.opt_value_at(t, p))
             self.br(no)
             self.block(no)
             return
@@ -1387,7 +1433,7 @@ class CodeGen:
             base = self.load_var(v.base)
             if v.root().kind == "global" and isinstance(resolve(v.base.ty), OptT):
                 # a global may be changed by a call between the check and this use: re-check it
-                flag = self.extract(self.lt(v.base.ty), base, 0)
+                flag = self.opt_has(v.base.ty, base)
                 bad, ok = self.label("ng"), self.label("ngok")
                 self.cbr(flag, ok, bad)
                 self.block(bad)
@@ -1401,7 +1447,7 @@ class CodeGen:
     def narrow_value(self, base, from_t, to_t, kind):
         ft = resolve(from_t)
         if isinstance(ft, OptT):
-            inner = self.extract(self.lt(ft), base, 1)
+            inner = self.opt_value(ft, base)
             it = resolve(ft.inner)
             if resolve(to_t) == it:
                 return inner
@@ -1457,8 +1503,7 @@ class CodeGen:
             lt = self.lt(ot)
             if resolve(ot.inner) != resolve(inner_t):
                 val = self.rewrap(val, inner_t, ot.inner)
-            a = self.insert(lt, "undef", "i1", "true", 0)
-            return self.insert(lt, a, self.lt(ot.inner), val, 1)
+            return self.opt_some(ot, val)
         if isinstance(ot, NominalT) and ot.info.kind == "trait":
             return self.to_trait(val, resolve(inner_t), ot)
         if isinstance(ot, UnionT) and resolve(inner_t) != ot:
@@ -2203,10 +2248,10 @@ class CodeGen:
             ov = self.call(ret_lt, self.fn_name(fi), [("ptr", recv)])
             if self.may_fail(fi):
                 self.err_check()
-            flag = self.extract(ret_lt, ov, 0)
+            flag = self.opt_has(fi.ret, ov)
             self.cbr(flag, body, done)
             self.block(body)
-            val = self.extract(ret_lt, ov, 1)
+            val = self.opt_value(fi.ret, ov)
             run_body([val])
             self.block(latch)
             self.br(head)
@@ -2442,7 +2487,7 @@ class CodeGen:
                 c = self.tmp()
                 self.emit(f"{c} = icmp eq ptr {v}, null")
                 return c
-            flag = self.load("i1", self.gep(lt, ptr, 0, 0))
+            flag = self.opt_has_at(t, ptr)
             c = self.tmp()
             self.emit(f"{c} = xor i1 {flag}, true")
             return c
@@ -2456,17 +2501,17 @@ class CodeGen:
             if p.type is not None:
                 return self.type_test(t, ptr, zonk(p.bind_ty))
             if getattr(p, "unwrap", False):
-                return self.load("i1", self.gep(lt, ptr, 0, 0))
+                return self.opt_has_at(t, ptr)
             return "true"
         if isinstance(p, A.PValue):
             if getattr(p, "unwrap", False):
-                flag = self.load("i1", self.gep(lt, ptr, 0, 0))
+                flag = self.opt_has_at(t, ptr)
                 yes, done = self.label("pv"), self.label("pd")
                 res = self.alloca("i1")
                 self.store("i1", "false", res)
                 self.cbr(flag, yes, done)
                 self.block(yes)
-                inner = self.load(self.lt(t.inner), self.gep(lt, ptr, 0, 1))
+                inner = self.load(self.lt(t.inner), self.opt_value_at(t, ptr))
                 pv = self.gen_borrow(p.value)
                 c = self.eq_values(t.inner, inner, pv)
                 self.store("i1", c, res)
@@ -2546,10 +2591,10 @@ class CodeGen:
             self.emit(f"{c} = icmp eq i32 {tag}, {t.tag_of(target)}")
             return c
         if isinstance(t, OptT):
-            flag = self.load("i1", self.gep(lt, ptr, 0, 0))
+            flag = self.opt_has_at(t, ptr)
             if resolve(t.inner) == target:
                 return flag
-            inner_p = self.gep(lt, ptr, 0, 1)
+            inner_p = self.opt_value_at(t, ptr)
             res = self.alloca("i1")
             self.store("i1", "false", res)
             yes, done = self.label("tt"), self.label("td")
@@ -2590,7 +2635,7 @@ class CodeGen:
                 if isinstance(t, UnionT):
                     val = self.load(self.lt(target), self.gep(lt, ptr, 0, 1))
                 elif isinstance(t, OptT):
-                    inner = self.load(self.lt(t.inner), self.gep(lt, ptr, 0, 1))
+                    inner = self.load(self.lt(t.inner), self.opt_value_at(t, ptr))
                     val = inner if resolve(t.inner) == target else (
                         self.extract(self.lt(t.inner), inner, 0) if is_trait_t(t.inner) else inner)
                 else:
@@ -2600,7 +2645,7 @@ class CodeGen:
                 self.declare_var(v, val)
                 return
             if getattr(p, "unwrap", False):
-                val = self.load(self.lt(t.inner), self.gep(lt, ptr, 0, 1))
+                val = self.load(self.lt(t.inner), self.opt_value_at(t, ptr))
                 self.retain(t.inner, val)
             else:
                 val = self.load(lt, ptr)
@@ -3113,7 +3158,7 @@ class CodeGen:
             if isinstance(resolve(ot), PtrT):
                 self.emit(f"{c} = icmp {'eq' if op == '==' else 'ne'} ptr {v}, null")
             else:
-                flag = self.extract(self.lt(ot), v, 0)
+                flag = self.opt_has(ot, v)
                 if op == "==":
                     self.emit(f"{c} = xor i1 {flag}, true")
                 else:
@@ -3597,8 +3642,8 @@ class CodeGen:
                     acc = t2
                 res = acc
             elif isinstance(t, OptT):
-                fa = self.extract(lt, "%a", 0)
-                fb = self.extract(lt, "%b", 0)
+                fa = self.opt_has(t, "%a")
+                fb = self.opt_has(t, "%b")
                 same = self.tmp()
                 self.emit(f"{same} = icmp eq i1 {fa}, {fb}")
                 both, done = self.label("both"), self.label("done")
@@ -3608,8 +3653,8 @@ class CodeGen:
                 self.emit(f"{c} = and i1 {same}, {fa}")
                 self.cbr(c, both, done)
                 self.block(both)
-                x = self.extract(lt, "%a", 1)
-                y = self.extract(lt, "%b", 1)
+                x = self.opt_value(t, "%a")
+                y = self.opt_value(t, "%b")
                 self.store("i1", self.eq_values(t.inner, x, y), r)
                 self.br(done)
                 self.block(done)
@@ -3773,7 +3818,7 @@ class CodeGen:
         t = self.ty(e)
         lt_t = self.ty(e.left)
         a = self.gen_expr(e.left)
-        flag = self.extract(self.lt(lt_t), a, 0)
+        flag = self.opt_has(lt_t, a)
         res = self.alloca(self.lt(t))
         yes, no, done = self.label("cy"), self.label("cn"), self.label("cd")
         self.cbr(flag, yes, no)
@@ -3781,7 +3826,7 @@ class CodeGen:
         if isinstance(resolve(t), OptT):
             self.store(self.lt(t), a, res)
         else:
-            inner = self.extract(self.lt(lt_t), a, 1)
+            inner = self.opt_value(lt_t, a)
             self.store(self.lt(t), inner, res)
         self.br(done)
         self.block(no)
@@ -4738,9 +4783,7 @@ class CodeGen:
             yes, no, done = self.label("dy"), self.label("dn"), self.label("dd")
             self.cbr(ok, yes, no)
             self.block(yes)
-            a = self.insert(lt, "undef", "i1", "true", 0)
-            b = self.insert(lt, a, "ptr", obj, 1)
-            self.store(lt, b, res)
+            self.store(lt, self.opt_some(t, obj), res)
             self.br(done)
             self.block(no)
             self.release(st, v)
@@ -4776,9 +4819,7 @@ class CodeGen:
         if kind == "num":
             return self.num_convert(v, s, d)
         if kind == "opt":
-            lt = self.lt(d)
-            a = self.insert(lt, "undef", "i1", "true", 0)
-            return self.insert(lt, a, self.lt(d.inner), v, 1)
+            return self.opt_some(d, v)
         if kind in ("upcast", "ptrcast"):
             return v
         if kind == "weak":
@@ -4815,7 +4856,7 @@ class CodeGen:
                 c = self.tmp()
                 self.emit(f"{c} = icmp eq ptr {v}, null")
                 return c
-            flag = self.extract(self.lt(st), v, 0)
+            flag = self.opt_has(st, v)
             c = self.tmp()
             self.emit(f"{c} = xor i1 {flag}, true")
             return c
@@ -5083,11 +5124,11 @@ class CodeGen:
                     self.append_value(sb, et, self.extract(lt, v, i), quoted=True)
                 self.sbc(sb, ")")
             elif isinstance(t, OptT):
-                flag = self.extract(lt, v, 0)
+                flag = self.opt_has(t, v)
                 yes, no, done = self.label("y"), self.label("n"), self.label("d")
                 self.cbr(flag, yes, no)
                 self.block(yes)
-                self.append_value(sb, t.inner, self.extract(lt, v, 1), quoted=False)
+                self.append_value(sb, t.inner, self.opt_value(t, v), quoted=False)
                 self.br(done)
                 self.block(no)
                 self.sbc(sb, "empty")
@@ -5505,9 +5546,7 @@ class CodeGen:
                 self.block(yes)
                 v = self.load(self.lt(vt), p)
                 self.retain(vt, v)
-                a = self.insert(olt, "undef", "i1", "true", 0)
-                b2 = self.insert(olt, a, self.lt(vt), v, 1)
-                self.store(olt, b2, res)
+                self.store(olt, self.opt_some(ot, v), res)
                 self.br(done)
                 self.block(done)
                 return self.load(olt, res)
@@ -5554,6 +5593,8 @@ class CodeGen:
             if name == "get":
                 o = self.rt("soar_weak_get", "ptr", ["ptr"], [w])   # retained, or null
                 ot = OptT(zonk(rt_.inner))
+                if self.layout.opt_is_ptr(ot):
+                    return o
                 olt = self.lt(ot)
                 has = self.tmp()
                 self.emit(f"{has} = icmp ne ptr {o}, null")
@@ -5587,14 +5628,12 @@ class CodeGen:
                 ot = OptT(it)
                 olt = self.lt(ot)
                 v = self.load(self.lt(it), out)
-                a = self.insert(olt, "zeroinitializer", "i1", ok, 0)
                 res = self.alloca(olt)
                 self.store(olt, "zeroinitializer", res)
                 yes, done = self.label("cr"), self.label("cd")
                 self.cbr(ok, yes, done)
                 self.block(yes)
-                b2 = self.insert(olt, a, self.lt(it), v, 1)
-                self.store(olt, b2, res)
+                self.store(olt, self.opt_some(ot, v), res)
                 self.br(done)
                 self.block(done)
                 return self.load(olt, res)

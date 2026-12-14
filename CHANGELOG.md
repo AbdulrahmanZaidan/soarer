@@ -2,6 +2,10 @@
 
 ## 0.2.0 (in progress)
 
+- On Linux ARM64 and x86-64, reference counts are plain loads and stores until the program
+  starts its first thread (atomic after that): `records` 4-13% faster and `trees` about 4%
+  faster on Linux ARM64. Apple ARM64 keeps atomic counts, which are cheap there. New
+  benchmarks `trees` (allocation) and `records` (objects, strings, maps, sorting).
 - The compiler is self-hosted. [`selfhost/soarer.soar`](selfhost/soarer.soar) is the driver
   and CLI (`build`, `run`, `check`, `test`, `new`, `add`, `remove`, `update`, `publish`).
   [`bootstrap/build.sh`](bootstrap/build.sh) builds it from a seed with clang alone, with

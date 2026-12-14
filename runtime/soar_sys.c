@@ -68,6 +68,7 @@ int64_t soar_cpu_count(void) {
 }
 
 static void pool_start(void) {
+    soar_mark_threaded();
     int n = (int)soar_cpu_count();
     const char *env = getenv("SOARER_THREADS");
     if (env && atoi(env) > 0) n = atoi(env);
@@ -501,6 +502,7 @@ void *soar_thread_start(SoarClosure *c) {
     a->c = *c;
     if (a->c.env) soar_retain(a->c.env);
     pthread_t *t = (pthread_t *)malloc(sizeof(pthread_t));
+    soar_mark_threaded();
     pthread_create(t, NULL, thread_tramp, a);
     return t;
 }

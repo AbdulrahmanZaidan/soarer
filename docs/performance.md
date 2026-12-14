@@ -177,28 +177,42 @@ their arguments run none either, a list that is a place is now used without coun
 | 50 x (push 1M ints into a field, then pop them all) | 7.12 G instructions | 4.07 G |
 | `soarer check selfhost/soarer.soar` | 1.995 G | 1.994 G |
 
-## Tried and not kept
+### Plain reference counts until the first thread, where atomics are calls (runtime)
 
-### Non-atomic reference counts while the program has one thread
+Reference counts are updated atomically. On Linux ARM64 the runtime is built for the
+baseline ARMv8.0, which has no single-instruction atomic add, so each one is a call to a
+helper (`__aarch64_ldadd8_acq_rel`, `__aarch64_ldadd8_relax`): 6.9% of the `records`
+benchmark's time there. On x86-64 each one is a locked instruction. On those targets
+`soar_retain` and `soar_release` now use plain loads and stores until the program starts
+its first thread (`parallel each`, `spawn`, `thread.start`), and atomics from then on. The
+flag is set by the program's only thread before `pthread_create`, which orders it for the
+new thread, and is never cleared. On Apple ARM64 (`__ARM_FEATURE_ATOMICS`) the atomics are
+single cheap instructions and the counts stay atomic, as the measurements below showed.
 
-Reference counts are updated with atomic instructions. The experiment used plain
-increments and decrements until the program started its first thread, then atomics from
-then on. It needed a global flag check in `soar_retain` and `soar_release`.
+Linux ARM64 virtual machine on the M4, release builds, five interleaved runs (ms):
+
+| Program | Atomic | Plain until a thread starts |
+|---|---|---|
+| records | 171 173 173 176 179 | 149 154 166 169 174 |
+| trees | 402 415 419 422 427 | 392 394 400 401 409 |
+
+macOS ARM64, before the change was limited to targets without inline atomics:
 
 | Program | Atomic | Plain until a thread starts |
 |---|---|---|
 | `soarer check selfhost/soarer.soar` | 184.5 ms | 194.4 ms |
 | fib | 18.4 ms | 20.0 ms |
-| nbody | 66.1 ms | 65.8 ms |
 | sieve | 29.5 ms | 30.9 ms |
-| sort | 47.1 ms | 47.0 ms |
 | strings_maps | 61.1 ms | 62.4 ms |
-| entities | 42.5 ms | 42.4 ms |
+| records | 161.7 ms | 164.3 ms |
+| trees | 264.0 ms | 280.8 ms |
 
-No gain, and sometimes a small loss. On this CPU an uncontended relaxed atomic add costs
-about the same as a plain one, and the flag check adds work. This may differ on x86-64,
-where a locked add is more expensive. That needs measuring on a real x86-64 machine:
-Rosetta does not give representative numbers.
+With the change limited, macOS builds are unchanged (records 162.8 ms either way). x86-64
+still needs measuring on a real machine: Rosetta does not give representative numbers.
+The test suite and stress tests pass with the plain path on x86-64 (Rosetta and the Linux
+cross target) and on Linux ARM64.
+
+## Tried and not kept
 
 ### One shared exit block per task
 

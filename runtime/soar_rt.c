@@ -230,11 +230,27 @@ void soar_small_flush(void) {
     }
 }
 
+/* Where an atomic add is a function call or a locked instruction (x86-64, and ARM64
+ * without the LSE atomics, as on Linux), reference counts are updated with plain loads and
+ * stores until the program starts its first thread, and atomically from then on. The flag
+ * is set by the only running thread, before pthread_create (which orders it for the new
+ * thread), and is never cleared. Where atomics are single cheap instructions (Apple ARM64)
+ * the test costs more than it saves (measured: 1-5% slower), so the counts stay atomic. */
+#if defined(__ARM_FEATURE_ATOMICS)
+#define RC_PLAIN 0
+#else
+#define RC_PLAIN (__builtin_expect(!soar_threaded, 1))
+#endif
+__attribute__((visibility("hidden"))) int soar_threaded = 0;
+
+void soar_mark_threaded(void) { soar_threaded = 1; }
+
 void soar_retain(void *p) {
     if (!p) return;
     SoarHdr *h = (SoarHdr *)p;
     if (h->rc < 0) return;
-    __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
+    if (RC_PLAIN) h->rc++;
+    else __atomic_fetch_add(&h->rc, 1, __ATOMIC_RELAXED);
 }
 
 void soar_release(void *p) {
@@ -242,7 +258,8 @@ void soar_release(void *p) {
     SoarHdr *h = (SoarHdr *)p;
     int64_t old = __atomic_load_n(&h->rc, __ATOMIC_RELAXED);
     if (old < 0) return;
-    old = __atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL);
+    if (RC_PLAIN) h->rc = old - 1;
+    else old = __atomic_fetch_sub(&h->rc, 1, __ATOMIC_ACQ_REL);
     if (RC_COUNT(old) == 1) {
         if (old & RC_WEAK) weak_object_dying(p);
         if (h->drop) h->drop(p);

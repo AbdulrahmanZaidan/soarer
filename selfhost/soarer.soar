@@ -93,6 +93,32 @@ task fixed2(x: float) -> str
 end
 
 -- two 32-bit FNV-1a hashes of some text, as 16 hex digits (the runtime cache key)
+-- IR as the installed clang reads it. LLVM 22 made llvm.coro.end return void (it gave i1,
+-- which Soarer never uses): a probe compile, once per clang version, tells which it is.
+task for_clang(ir: str, o: Options) -> str
+    when not ir.contains("@llvm.coro.end(") or not coro_end_void(o) => give ir
+    out = ir.replace("declare i1 @llvm.coro.end(", "declare void @llvm.coro.end(")
+    give out.replace("%g.end = call i1 @llvm.coro.end(", "call void @llvm.coro.end(")
+end
+
+task coro_end_void(o: Options) -> bool
+    cc = find_cc()
+    ver = process.output([cc, "--version"]).text
+    mark = path_join(cache_dir(), "coro-end-" + text_key([cc, ver]))
+    when exists(mark + ".void") => give true
+    when exists(mark + ".i1") => give false
+    make_dirs(cache_dir())
+    probe = mark + ".probe.ll"
+    write_file(probe, "declare void @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %h) {\n" +
+               "  call void @llvm.coro.end(ptr %h, i1 false, token none)\n  ret void\n}\n")
+    res = process.output([cc, "-c", "-x", "ir", probe, "-o", mark + ".probe.o", "-Wno-override-module"])
+    remove_quietly(probe)
+    remove_quietly(mark + ".probe.o")
+    yes = res.status == 0
+    write_file(mark + (when yes => ".void" otherwise ".i1"), "")
+    give yes
+end
+
 task text_key(parts: [str]) -> str
     a = 2166136261
     b = 3735928559
@@ -634,7 +660,7 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
             temps.push(obj)
         end
     otherwise
-        write_file(ll, ir)
+        write_file(ll, for_clang(ir, o))
         temps.push(ll)
         push_all(cmd, ["-x", "ir", ll, "-x", "none"])
     end
@@ -717,7 +743,7 @@ task compile_parts(cc: str, flags: [str], parts: [str], output: str, o: Options)
     loop i from 0 until parts.len
         ll = "$base.part$i.ll"
         obj = "$base.part$i.o"
-        write_file(ll, parts[i])
+        write_file(ll, for_clang(parts[i], o))
         objs.push(obj)
         cmd = [cc]
         push_all(cmd, flags)
@@ -790,7 +816,7 @@ task build_freestanding(home: Home, path: str, output: str, o: Options)
     when o.emit_ir != "" => write_file(o.emit_ir, ir)
     cc = find_cc()
     ll = output + ".${process.pid()}.ll"
-    write_file(ll, ir)
+    write_file(ll, for_clang(ir, o))
     cmd = [cc, "-O2", "-c", "-x", "ir", ll, "-o", output, "-Wno-override-module"]
     when o.target != "" => push_all(cmd, ["-target", o.target])
     res = process.output(cmd)

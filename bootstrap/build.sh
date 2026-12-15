@@ -41,6 +41,13 @@ esac
 
 echo "stage 0: clang builds the seed ($ARCH)"
 gunzip -c "$SEED" > "$OUT/seed.ll"
+# LLVM 22 made llvm.coro.end return void (it gave i1): rewrite the seed's two uses for it
+printf 'declare void @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %%h) {\n  call void @llvm.coro.end(ptr %%h, i1 false, token none)\n  ret void\n}\n' > "$OUT/probe.ll"
+if "$CC" -c -x ir "$OUT/probe.ll" -o "$OUT/probe.o" -Wno-override-module >/dev/null 2>&1; then
+  sed -e 's/^declare i1 @llvm\.coro\.end(/declare void @llvm.coro.end(/' \
+      -e 's/%[A-Za-z0-9_.]* = call i1 @llvm\.coro\.end(/call void @llvm.coro.end(/' \
+      "$OUT/seed.ll" > "$OUT/seed2.ll" && mv "$OUT/seed2.ll" "$OUT/seed.ll"
+fi
 for f in soar_rt soar_sys soar_net; do
   "$CC" -O2 -DNDEBUG -ffunction-sections -fdata-sections -c "$ROOT/runtime/$f.c" -o "$OUT/$f.o"
 done

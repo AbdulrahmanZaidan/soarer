@@ -121,7 +121,8 @@ pass "debug info"
 
 # freestanding: an object with no undefined symbols, linked into a C host
 "$SOARER" build --freestanding -q "$ROOT/examples/freestanding/kernel.soar" -o "$TMP/kernel.o"
-[ -z "$("$NM" -u "$TMP/kernel.o")" ]
+# (weak symbols, which COFF lists as undefined, have a default in the object)
+[ -z "$("$NM" -u "$TMP/kernel.o" | grep -v '^ *[wv] ')" ]
 "$CC" "$ROOT/examples/freestanding/host.c" "$TMP/kernel.o" -o "$TMP/host"
 "$TMP/host" > "$TMP/host.txt"
 grep -q "bounced=2  x: 15 1002 -4" "$TMP/host.txt"

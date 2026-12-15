@@ -220,6 +220,35 @@ def target_flags():
     return flags
 
 
+def for_clang(ir, cc):
+    """IR as the installed clang reads it. LLVM 22 made llvm.coro.end return void (it gave
+    i1, which Soarer never uses): a probe compile, once per clang version, tells which."""
+    if "@llvm.coro.end(" not in ir or not coro_end_void(cc):
+        return ir
+    return ir.replace("declare i1 @llvm.coro.end(", "declare void @llvm.coro.end(").replace(
+        "%g.end = call i1 @llvm.coro.end(", "call void @llvm.coro.end(")
+
+
+def coro_end_void(cc):
+    ver = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
+    mark = os.path.join(cache_dir(), "coro-end-py-" + hashlib.sha256((cc + ver).encode()).hexdigest()[:16])
+    if os.path.exists(mark + ".void"):
+        return True
+    if os.path.exists(mark + ".i1"):
+        return False
+    os.makedirs(cache_dir(), exist_ok=True)
+    with open(mark + ".probe.ll", "w") as fh:
+        fh.write("declare void @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %h) {\n"
+                 "  call void @llvm.coro.end(ptr %h, i1 false, token none)\n  ret void\n}\n")
+    yes = subprocess.run([cc, "-c", "-x", "ir", mark + ".probe.ll", "-o", mark + ".probe.o",
+                          "-Wno-override-module"], capture_output=True).returncode == 0
+    for ext in (".probe.ll", ".probe.o"):
+        if os.path.exists(mark + ext):
+            os.remove(mark + ext)
+    open(mark + (".void" if yes else ".i1"), "w").close()
+    return yes
+
+
 def find_cc():
     for c in (os.environ.get("SOARER_CC"), "clang", "cc"):
         if c and shutil.which(c):
@@ -321,7 +350,7 @@ def build_freestanding(path, output, reporter=None, target=None, emit_ir=None):
     tflags = ["-target", target] if target else []
     try:
         with open(base + ".ll", "w") as fh:
-            fh.write(ir)
+            fh.write(for_clang(ir, cc))
         steps = [[cc, "-O2", "-c", "-x", "ir", base + ".ll", "-o", output, "-Wno-override-module"] + tflags]
         for cmd in steps:
             res = subprocess.run(cmd, capture_output=True, text=True)
@@ -372,7 +401,7 @@ def build(path, output, debug=True, emit_ir=None, reporter=None, opt=None, keep=
     objs = runtime_objects(cc, debug)
     ll = output + f".{os.getpid()}.{threading.get_ident()}.ll"
     with open(ll, "w") as fh:
-        fh.write(ir)
+        fh.write(for_clang(ir, cc))
     # a debugger build (-g) keeps every variable in memory, so it is compiled without optimisation
     level = opt or ("-O0" if debug and dwarf else "-O1" if debug else "-O2")
     cmd = [cc, level, "-x", "ir", ll, "-x", "none"] + objs + ["-o", output, "-lpthread",

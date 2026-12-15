@@ -13,7 +13,7 @@
   the command line; debug builds carry CodeView debug info in their PDB (function names
   and Soarer source lines); the VS Code extension starts `soarer lsp` itself. The
   toolchain tests (formatter, language server, VS Code extension, packages, debug info,
-  freestanding objects, leak checks, fuzzers, self-hosting checks, headless SDL demos)
+  freestanding objects, leak checks, fuzzers, headless SDL demos)
   run on Windows in CI.
 - LLVM 22 (where `llvm.coro.end` returns `void`): a one-time probe picks the form the
   installed clang reads, in the drivers and in bootstrap.

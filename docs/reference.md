@@ -565,4 +565,4 @@ These are planned and produce a clear compiler error today:
 
 - reclaiming reference cycles automatically (see [memory](memory.md))
 
-The [checklist](../CHECKLIST.md) has the full list of known gaps.
+The [checklist](checklist.md) has the full list of known gaps.

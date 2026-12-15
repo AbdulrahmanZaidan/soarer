@@ -7,6 +7,13 @@
 
 <p align="center"><em>Simple by design. Fast by nature.</em></p>
 
+<p align="center">
+  <a href="https://abdulrahmanzaidan.github.io/soarer/">Website</a> ·
+  <a href="docs/getting-started.md">Getting started</a> ·
+  <a href="docs/reference.md">Language reference</a> ·
+  <a href="https://github.com/AbdulrahmanZaidan/soarer/releases/latest">Download</a>
+</p>
+
 Soarer is a statically typed, compiled, general-purpose programming language with
 beginner-friendly English keywords and native performance. Programs compile through
 LLVM to native executables; memory is managed by deterministic reference counting
@@ -44,7 +51,7 @@ end
 > **Status: experimental (0.3.0).** Soarer is a working language with a native compiler,
 > runtime, standard library, tooling, tests and demos, but it is young and not
 > production-ready. See [STATUS.md](STATUS.md) for an honest account of where it stands
-> and what is missing, and [CHECKLIST.md](CHECKLIST.md) for each feature.
+> and what is missing, and [the checklist](docs/checklist.md) for each feature.
 
 ## Install
 
@@ -107,7 +114,7 @@ soarer new mygame && cd mygame && soarer run
 
 | Part | Where |
 |---|---|
-| Compiler (lexer, parser, type checker, LLVM IR code generator) | [compiler/soarer](compiler/soarer) |
+| Compiler (lexer, parser, type checker, LLVM IR code generator), written in Soarer | [selfhost](selfhost) (reference compiler in Python: [compiler/soarer](compiler/soarer)) |
 | Runtime (reference counting, strings, collections, threads, panics, I/O) | [runtime](runtime) |
 | Standard library (prelude, math, fs, json, net, time, window, gl, ecs, memory, mesh, spatial, scene, physics) | [stdlib](stdlib) |
 | `soarer` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [selfhost/soarer.soar](selfhost/soarer.soar) (reference: [compiler/soarer/cli.py](compiler/soarer/cli.py)) |
@@ -116,8 +123,8 @@ soarer new mygame && cd mygame && soarer run
 | Game-development demos (2D game, 3D renderer, ECS swarm, physics playground, character controller, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
 | Benchmarks against C, C++, Rust, Go and Python, measured on an Apple M4 and on x86-64 Linux | [benchmarks](benchmarks) |
-| Release archives, installer and CI (macOS, Linux x86_64 and arm64) | [install.sh](install.sh), [tools/package_release.sh](tools/package_release.sh), [.github/workflows](.github/workflows) |
-| The compiler written in Soarer: it builds itself from a seed (stages 1 and 2 identical) and gives the same results as the original Python compiler | [selfhost](selfhost) |
+| Release archives, installers and CI (macOS, Linux and Windows, x86_64 and arm64) | [install.sh](install.sh), [install.ps1](install.ps1), [tools/package_release.sh](tools/package_release.sh), [.github/workflows](.github/workflows) |
+| Bootstrapping: the compiler builds itself from a seed (stages 1 and 2 identical) and gives the same results as the Python compiler | [bootstrap](bootstrap) |
 | Documentation and website | [docs](docs), [website](website) |
 
 ## Documentation
@@ -133,7 +140,7 @@ soarer new mygame && cd mygame && soarer run
 - [Toolchain and packages](docs/tooling.md)
 - [Grammar](docs/grammar.md)
 - [Design decisions](docs/design.md)
-- [Where Soarer stands](STATUS.md), [implementation checklist](CHECKLIST.md) and [project state](STATE.md)
+- [Where Soarer stands](STATUS.md) and the [implementation checklist](docs/checklist.md)
 
 ## Contributing
 

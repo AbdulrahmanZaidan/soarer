@@ -26,7 +26,7 @@ PAGES = [  # (source, slug, title)
     ("docs/grammar.md", "grammar", "Grammar"),
     ("docs/design.md", "design", "Design decisions"),
     ("STATUS.md", "status", "Where Soarer stands"),
-    ("CHECKLIST.md", "checklist", "Implementation checklist"),
+    ("docs/checklist.md", "checklist", "Implementation checklist"),
     ("docs/performance.md", "performance", "Performance log"),
     ("benchmarks/RESULTS.md", "benchmarks", "Benchmarks"),
     ("benchmarks/RESULTS-x86_64.md", "benchmarks-x86-64", "Benchmarks on x86-64"),

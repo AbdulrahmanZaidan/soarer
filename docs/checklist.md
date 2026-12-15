@@ -104,14 +104,14 @@ Last updated: 2026-12-15.
 |---|---|---|
 | README, getting started, reference, keywords, memory, concurrency, game dev, tooling, grammar, design | Verified | every `soarer` example compiled and run by `tests/tools/check_docs.py` |
 | Documentation website | Tested | `website/build.py`; search, dark mode, highlighting checked in a browser |
-| Benchmarks against C, C++, Rust, Go and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 11, compiled programs' runs interleaved; load average recorded); Linux: `benchmarks/RESULTS-linux.md` |
+| Benchmarks against C, C++, Rust, Go and Python | Verified | `benchmarks/RESULTS.md` (measured, median of 11, compiled programs' runs interleaved; load average recorded); x86-64 Linux: `benchmarks/RESULTS-x86_64.md` |
 | Optimisations: list TBAA, inline swap, introsort, string builder fusion, single-lookup map update, fast resize | Tested | benchmark outputs match C; `tests/run/sorting.soar` (incl. McIlroy adversary forcing the heapsort fallback); full suite in debug, release and -g |
 | Fuzzing: compiler front end, arithmetic, strings, JSON | Verified | `tests/fuzz/` (crashes, hangs and invalid IR; differential against Python models); bugs found were fixed with regression tests |
 | Stress tests: ECS, memory/weak refs, concurrency, allocators, generators | Verified | `tests/fuzz/stress.py`, debug and release, exact results, zero leaks; also run at 20x scale |
 | Leak check over the whole test suite | Verified | top-level variables released before the report; all `tests/run` programs end with 0 live objects |
 | C++ benchmark versions | Verified | `benchmarks/cpp/` (std::vector, std::sort, std::unordered_map, std::string), outputs match C; in `benchmarks/RESULTS.md` |
 | Rust and Go benchmark versions | Verified | `benchmarks/rust/` (std only: `Vec`, `sort_unstable`, `HashMap`) and `benchmarks/go/` (slices, `slices.Sort`, `map`); outputs match C; in `benchmarks/RESULTS.md` |
-| Linux support | Verified | Ubuntu 26.04 arm64 VM: 50/50 tests (debug and release), all tool tests incl. OpenGL demos on Mesa and the VS Code extension, stress at 10x; fixes: `_GNU_SOURCE`, `-lm`/`-ldl`, unwind tables for stack traces, exported drop functions for leak reports. Benchmarks in `benchmarks/RESULTS-linux.md` |
+| Linux support (x86_64, arm64) | Tested | CI on every push on GitHub's Ubuntu runners (x86_64 and arm64): bootstrap from the seed with no Python, the test suite in both modes, stress tests, the toolchain tests (OpenGL demos on Mesa, the VS Code extension, debug info with gdb or lldb). Benchmarks on x86-64 in `benchmarks/RESULTS-x86_64.md` |
 | x86_64 (`--target`, `SOARER_TARGET`) | Tested | macOS x86_64 and Linux x86_64 builds pass the test suite and stress tests through Rosetta; example outputs identical to arm64. Not run on Intel/AMD hardware |
 | Linux CI jobs (x86_64 and arm64 runners) | Verified | `.github/workflows/ci.yml`, passing on GitHub |
 | Benchmarks on x86-64 | Verified | `benchmarks/RESULTS-x86_64.md`, GitHub runner (Intel Xeon) |

@@ -8,7 +8,7 @@
 | scene | `use scene` | `Node` scene graph: local transforms, children, weak parents, `flatten` to world matrices, `find`, `path`, `detach` |
 | physics | `use physics` | `PhysicsWorld`, `Body` (turning spheres, boxes and capsules), `sphere_body`, `box_body`, `capsule_body`, contact points, impulses with restitution and friction, sleeping, ray casts, `Joint` (ball, hinge with limits and motor, distance, rope, spring), `Character` (a capsule controller: slides, steps, slopes, jumps, platforms, pushing) |
 | spatial | `use spatial` | `SpatialGrid`: broad-phase collision over 3D boxes (`insert`, `remove`, `query`, `pairs`) |
-| fs | `use fs` | `read_file`, `write_file`, `append_file`, `read_lines` (lazy), `exists`, `is_dir`, `file_size`, `remove_file`, `make_dir`, `list_dir`, `join_path`, `base_name`, `extension` |
+| fs | `use fs` | `read_file`, `write_file`, `append_file`, `read_lines` (lazy), `exists`, `is_dir`, `file_size`, `remove_file`, `make_dir`, `list_dir`, `temp_dir`, `join_path`, `base_name`, `extension` |
 | json | `use json` | `parse_json`, `to_json`, the `Json` value type (`get`, `at`, `size`, `members`, `text_or`, `number_or`, `bool_or`, `is_null`), `json_object`, `with_member` |
 | net | `use net` | `connect`, `listen` (TCP `Connection` / `Listener`), `udp_open` (`UdpSocket`), `resolve`, `http_get`, `http_post`, `http_request` (HTTP/1.1, no TLS) |
 | time | `use time` | `now`, `local_time`, `utc_time`, `time_of`, `DateTime`, `format_time`, `iso_time`, `format_duration`, `Stopwatch`, `FixedStep` (a fixed-rate game step), `is_leap_year`, `days_in_month` |
@@ -25,7 +25,7 @@
 ```soarer
 use fs
 
-path = join_path(env("TMPDIR") ?? "/tmp", "soarer-example.txt")
+path = join_path(temp_dir(), "soarer-example.txt")
 write_file(path, "one\ntwo\n")
 append_file(path, "three\n")
 each line in read_lines(path)        -- lines are read one at a time

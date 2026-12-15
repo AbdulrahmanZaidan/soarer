@@ -206,11 +206,12 @@ static void leak_report(void) {
  * per class and thread, and handed out again by the next allocation of that class. Programs
  * that make and drop many small objects (strings, list headers, objects) mostly skip
  * malloc and free. The blocks are ordinary malloc blocks: a block freed by another thread
- * just joins that thread's list, and each list holds at most SMALL_KEEP blocks, so the
- * memory kept is bounded (16 classes x 256 blocks x at most 256 bytes = 1 MB per thread);
- * beyond that, blocks go back to free(). */
+ * just joins that thread's list, and each list holds at most SMALL_KEEP blocks; beyond
+ * that, blocks go back to free(). Kept blocks are ones the program had allocated anyway,
+ * so the cache never raises its peak memory; a large limit lets a program that frees a
+ * big structure and builds another (binary trees) reuse all of it. */
 #define SMALL_CLASSES 16
-#define SMALL_KEEP 256
+#define SMALL_KEEP 8192
 typedef struct SmallList {
     void *head;
     int64_t n;

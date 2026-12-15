@@ -68,6 +68,13 @@ task read_lines(path: str) -> Generator<str>
     end
 end
 
+-- The folder for temporary files: TMPDIR, else TEMP or TMP (Windows), else /tmp. Paths
+-- use "/" on every system (Windows accepts it).
+task temp_dir() -> str
+    d = env("TMPDIR") ?? env("TEMP") ?? env("TMP") ?? "/tmp"
+    give d.replace("\\", "/")
+end
+
 -- Join path parts with "/".
 task join_path(a: str, b: str) -> str
     when a == "" => give b

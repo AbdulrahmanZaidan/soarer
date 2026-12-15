@@ -1,5 +1,5 @@
 use fs
-base = env("TMPDIR") ?? "/tmp"
+base = temp_dir()
 dir = join_path(base, "soarer-fs-test-" + str(random_int(1, 1000000000)))
 make_dir(dir)
 p = join_path(dir, "notes.txt")

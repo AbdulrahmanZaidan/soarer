@@ -322,7 +322,34 @@ C, Rust and Go took 23.1, 30.0 and 35.8 ms in the same run. Some loads in the mo
 loop are still repeated per entity because they come after a bounds check that may
 panic, so LLVM cannot move them out of the loop.
 
+### `str` of a string is the string (compiler)
+
+`join` turns every element into text with `str(x)`, and `str` of a string went through a
+string builder, copying it. `lines.join("\n")` in `records` copied all 300,000 lines once
+before joining them (13.6 MB), and every `tags.join("|")` copied its three tags. A sample
+of `records` run 15 times showed `memmove` under `join` as the largest single cost. Now
+`str(x)` where `x` is already a string gives `x` itself (one more reference, no copy), in
+both compilers.
+
+| Program | Before | After |
+|---|---|---|
+| records: time (Apple M4, median of 11, interleaved) | 154 ms | 134 ms |
+
+The output is byte-identical. C took about 110 ms in the same session.
+
 ## Tried and not kept
+
+### Telling LLVM that object pointers can be read early
+
+The loads that stay in the `ecs_world` movement loop come after bounds checks that may
+panic. LLVM may only move such a load out of the loop if the pointer is known to be
+readable at the loop's start. An experiment added `!nonnull`, `!dereferenceable` and
+`!align` to every load of an object or list pointer from a field or a global in that
+program's IR (by hand, as a test of the idea). LLVM then moved the loads of `vel`'s lists
+out of the loop, but not those of `pos`, and the time went from 61.5 to 59.2 ms (median of
+15, interleaved): under 4%. Doing this in the compilers needs the type of every loaded
+pointer at the load and a careful argument that a freed object is never read early, for
+a small gain; not done.
 
 ### One shared exit block per task
 

@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.sh | sh
 #
 # Settings (environment variables):
-#   SOARER_VERSION      a release such as 0.2.0 (default: the latest release)
+#   SOARER_VERSION      a release such as 0.3.0 (default: the latest release)
 #   SOARER_INSTALL_DIR  where to install (default: ~/.soarer)
 #   SOARER_ARCHIVE      install this downloaded archive instead of fetching one
 #

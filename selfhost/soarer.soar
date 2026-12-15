@@ -20,7 +20,7 @@ use fmt
 use docgen
 use lsp
 
-fixed VERSION = "0.2.0"
+fixed VERSION = "0.3.0"
 fixed RUNTIME_SRCS = ["soar_rt.c", "soar_sys.c", "soar_net.c"]
 
 -- where the compiler finds the standard library and the runtime

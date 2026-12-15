@@ -1,4 +1,4 @@
-# Where Soarer stands (0.2.0, 2026-12-15)
+# Where Soarer stands (0.3.0, 2026-12-15)
 
 Soarer is an experimental language. It works, it is tested, and it is fast, but it is
 young: nobody outside this project has used it yet, the language can still change, and
@@ -47,9 +47,9 @@ Work that still needs doing in the code:
 
 Steps that need your accounts or decisions (they are ready, and wait on you):
 
-- **Publish the first release.** Pushing the tag `v0.2.0` builds and tests the archives on
-  all three systems and creates a draft release; pressing Publish on GitHub makes it public,
-  and the installer works from then on.
+- **Publish a release.** The tags `v0.2.0` and `v0.3.0` are pushed: each builds and tests
+  the archives on every system and creates a draft release; pressing Publish on GitHub
+  makes it public, and the installer works from then on.
 - **Turn on the website.** In the repository's Settings > Pages, choose "GitHub Actions";
   the website workflow then publishes the docs whenever a release is published.
 - **VS Code Marketplace.** The extension packs and installs locally; publishing it needs a

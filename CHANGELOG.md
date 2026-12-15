@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (in progress)
+## 0.3.0 (2026-12-15)
 
 - Windows (x86_64): the runtime (threads, locks, processes through CreateProcessW, files
   with UTF-8 paths, Winsock, crash and stack-overflow reports, stack traces from the PDB

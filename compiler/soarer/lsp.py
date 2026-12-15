@@ -280,7 +280,7 @@ class Server:
                 "hoverProvider": True, "definitionProvider": True,
                 "completionProvider": {"triggerCharacters": ["."]},
                 "documentFormattingProvider": True, "documentSymbolProvider": True},
-                "serverInfo": {"name": "soarer-lsp", "version": "0.2.0"}})
+                "serverInfo": {"name": "soarer-lsp", "version": "0.3.0"}})
         elif method == "shutdown":
             self.reply(id_, None)
         elif method == "exit":

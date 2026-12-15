@@ -41,7 +41,7 @@ loop while win.is_open()
 end
 ```
 
-> **Status: experimental (0.2.0).** Soarer is a working language with a native compiler,
+> **Status: experimental (0.3.0).** Soarer is a working language with a native compiler,
 > runtime, standard library, tooling, tests and demos, but it is young and not
 > production-ready. See [STATUS.md](STATUS.md) for an honest account of where it stands
 > and what is missing, and [CHECKLIST.md](CHECKLIST.md) for each feature.

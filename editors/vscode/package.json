@@ -2,7 +2,7 @@
   "name": "soarer-lang",
   "displayName": "Soarer",
   "description": "Soarer (Simple by design. Fast by nature.) language support: syntax highlighting, snippets, diagnostics, hover, go to definition, completion, symbols and formatting via soarer-lsp. No dependencies.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "soarer-lang",
   "license": "MIT",
   "icon": "icon.png",

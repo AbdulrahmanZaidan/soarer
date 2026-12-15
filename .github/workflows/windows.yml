@@ -51,7 +51,7 @@ jobs:
           $env:SOARER_ARCHIVE = (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName
           $env:SOARER_INSTALL_DIR = "$env:RUNNER_TEMP\soarer-install"
           ./install.ps1
-          & "$env:RUNNER_TEMP\soarer-install\0.2.0\bin\soarer.exe" run examples/hello.soar
+          & "$env:RUNNER_TEMP\soarer-install\0.3.0\bin\soarer.exe" run examples/hello.soar
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.os }}

@@ -527,7 +527,7 @@ object Server
                     "\"hoverProvider\":true,\"definitionProvider\":true," +
                     "\"completionProvider\":{\"triggerCharacters\":[\".\"]}," +
                     "\"documentFormattingProvider\":true,\"documentSymbolProvider\":true}," +
-                    "\"serverInfo\":{\"name\":\"soarer-lsp\",\"version\":\"0.2.0\"}}")
+                    "\"serverInfo\":{\"name\":\"soarer-lsp\",\"version\":\"0.3.0\"}}")
             end
             "shutdown" => reply(id, "null")
             "exit" =>

@@ -246,6 +246,7 @@ def _runtime_objects(cc, debug):
         with open(os.path.join(RUNTIME, f), "rb") as fh:
             h.update(fh.read())
     h.update(" ".join(flags).encode())
+    h.update(platform.machine().encode())  # the CPU too: clang builds for it with no target
     key = h.hexdigest()[:16]
     out = []
     for f in RUNTIME_SRCS:

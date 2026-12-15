@@ -430,6 +430,9 @@ task runtime_objects(home: Home, cc: str, debug: bool, o: Options) -> [str]
     parts.push(read_file(path_join(home.runtime, "soar_rt.h")))
     parts.push(join(flags, " "))
     parts.push(cc)
+    -- the CPU as well: with no --target, clang builds for the CPU this compiler runs on,
+    -- which differs between the halves of a universal binary (x86_64 runs under Rosetta)
+    parts.push(process.host_arch())
     key = text_key(parts)
     out: [str] = []
     dir = cache_dir()

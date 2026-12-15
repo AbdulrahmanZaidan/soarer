@@ -30,7 +30,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT)
     # Windows (Git Bash): clang targets the MSVC libraries; lld links reproducibly (no time
     # stamp, so stages 1 and 2 can be compared) with an 8 MB main stack like Linux and macOS
-    LIBS="-lws2_32 -ldbghelp -lshell32 -fuse-ld=lld -Wl,/Brepro -Wl,/STACK:8388608"
+    LIBS="-lws2_32 -ldbghelp -lshell32 -fuse-ld=lld -Wl,-Brepro -Wl,-STACK:8388608"
     EXE=".exe" ;;
 esac
 

@@ -602,8 +602,8 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
         -- sockets, symbol names for stack traces, the UTF-8 command line; LLD links without
         -- a time stamp, with an 8 MB main stack as on Linux and macOS. Debug builds get a PDB:
         -- the stack traces of panics read function names from it.
-        push_all(cmd, ["-lws2_32", "-ldbghelp", "-lshell32", "-fuse-ld=lld", "-Wl,/Brepro", "-Wl,/STACK:8388608"])
-        when debug => cmd.push("-Wl,/DEBUG")
+        push_all(cmd, ["-lws2_32", "-ldbghelp", "-lshell32", "-fuse-ld=lld", "-Wl,-Brepro", "-Wl,-STACK:8388608"])
+        when debug => cmd.push("-Wl,-DEBUG")
     otherwise
         -- the runtime uses libm and dladdr; macOS keeps both in libSystem, glibc < 2.34 does not
         push_all(cmd, ["-lpthread", "-lm"])

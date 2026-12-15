@@ -2,6 +2,10 @@
  * Reference counts are atomic; rc < 0 marks an immortal block (string literals). */
 #ifndef SOAR_RT_H
 #define SOAR_RT_H
+/* the Microsoft C library calls strerror, fopen and friends unsafe; they are used safely here */
+#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

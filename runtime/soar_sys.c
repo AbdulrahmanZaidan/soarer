@@ -6,18 +6,21 @@
 #endif
 #include "soar_rt.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 #include <fcntl.h>
 #include <limits.h>
+#ifdef _WIN32
+#include "soar_win.h"
+#else
+#include <dirent.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <signal.h>
 #include <poll.h>
 #include <spawn.h>
@@ -29,6 +32,7 @@
 #endif
 
 extern char **environ;
+#endif
 
 extern void soar_drop_ptr_elem(void *slot);
 extern void soar_set_error_obj(void *e);
@@ -63,8 +67,13 @@ static void *worker_main(void *unused) {
 }
 
 int64_t soar_cpu_count(void) {
+#ifdef _WIN32
+    DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    return n > 0 ? (int64_t)n : 1;
+#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n > 0 ? n : 1;
+#endif
 }
 
 static void pool_start(void) {
@@ -581,8 +590,12 @@ void soar_sleep(double secs) {
     struct timespec ts;
     ts.tv_sec = (time_t)secs;
     ts.tv_nsec = (long)((secs - (double)ts.tv_sec) * 1e9);
+#ifdef _WIN32
+    nanosleep(&ts, NULL);
+#else
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
     }
+#endif
 }
 
 /* ------------------------------------------------------------------ random (xoshiro256**) */
@@ -619,8 +632,59 @@ int64_t soar_random_int(int64_t lo, int64_t hi) {
 }
 
 /* ------------------------------------------------------------------ files */
+#ifdef _WIN32
+/* paths are UTF-8; the "W" functions take UTF-16 */
+static FILE *u_fopen(const char *path, const char *mode) {
+    wchar_t *wp = soar_wide(path), *wm = soar_wide(mode);
+    FILE *f = _wfopen(wp, wm);
+    free(wp);
+    free(wm);
+    return f;
+}
+typedef struct _stat64 soar_stat_t;
+static int u_stat(const char *path, soar_stat_t *st) {
+    wchar_t *wp = soar_wide(path);
+    size_t n = wcslen(wp);
+    /* _wstat64 refuses a folder written with a trailing slash */
+    while (n > 1 && (wp[n - 1] == L'/' || wp[n - 1] == L'\\') && wp[n - 2] != L':') wp[--n] = 0;
+    int r = _wstat64(wp, st);
+    free(wp);
+    return r;
+}
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+static int u_remove(const char *path) {
+    wchar_t *wp = soar_wide(path);
+    int r = _wremove(wp);
+    if (r != 0 && RemoveDirectoryW(wp)) r = 0;
+    free(wp);
+    return r;
+}
+static int u_mkdir(const char *path) {
+    wchar_t *wp = soar_wide(path);
+    int r = _wmkdir(wp);
+    free(wp);
+    return r;
+}
+/* like POSIX rename: an existing target is replaced */
+static int u_rename(const char *from, const char *to) {
+    wchar_t *wf = soar_wide(from), *wt = soar_wide(to);
+    BOOL ok = MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+    free(wf);
+    free(wt);
+    if (!ok) errno = GetLastError() == ERROR_ACCESS_DENIED ? EACCES : ENOENT;
+    return ok ? 0 : -1;
+}
+#else
+#define u_fopen fopen
+typedef struct stat soar_stat_t;
+#define u_stat stat
+#define u_remove remove
+#define u_mkdir(p) mkdir((p), 0755)
+#define u_rename rename
+#endif
+
 SoarStr *soar_file_read(SoarStr *path) {
-    FILE *f = fopen(path->data, "rb");
+    FILE *f = u_fopen(path->data, "rb");
     if (!f) {
         char buf[600];
         snprintf(buf, sizeof buf, "cannot open file \"%.400s\": %s", path->data, strerror(errno));
@@ -642,7 +706,7 @@ SoarStr *soar_file_read(SoarStr *path) {
 }
 
 static void file_write_impl(SoarStr *path, SoarStr *content, const char *mode) {
-    FILE *f = fopen(path->data, mode);
+    FILE *f = u_fopen(path->data, mode);
     if (!f) {
         char buf[600];
         snprintf(buf, sizeof buf, "cannot write file \"%.400s\": %s", path->data, strerror(errno));
@@ -656,30 +720,30 @@ void soar_file_write(SoarStr *path, SoarStr *content) { file_write_impl(path, co
 void soar_file_append(SoarStr *path, SoarStr *content) { file_write_impl(path, content, "ab"); }
 
 bool soar_file_exists(SoarStr *path) {
-    struct stat st;
-    return stat(path->data, &st) == 0;
+    soar_stat_t st;
+    return u_stat(path->data, &st) == 0;
 }
 bool soar_is_dir(SoarStr *path) {
-    struct stat st;
-    return stat(path->data, &st) == 0 && S_ISDIR(st.st_mode);
+    soar_stat_t st;
+    return u_stat(path->data, &st) == 0 && S_ISDIR(st.st_mode);
 }
 int64_t soar_file_size(SoarStr *path) {
-    struct stat st;
-    if (stat(path->data, &st) != 0) {
+    soar_stat_t st;
+    if (u_stat(path->data, &st) != 0) {
         soar_set_error("cannot read file size");
         return 0;
     }
     return (int64_t)st.st_size;
 }
 void soar_file_remove(SoarStr *path) {
-    if (remove(path->data) != 0) {
+    if (u_remove(path->data) != 0) {
         char buf[600];
         snprintf(buf, sizeof buf, "cannot remove \"%.400s\": %s", path->data, strerror(errno));
         soar_set_error(buf);
     }
 }
 void soar_make_dir(SoarStr *path) {
-    if (mkdir(path->data, 0755) != 0 && errno != EEXIST) {
+    if (u_mkdir(path->data) != 0 && errno != EEXIST) {
         char buf[600];
         snprintf(buf, sizeof buf, "cannot create directory \"%.400s\": %s", path->data, strerror(errno));
         soar_set_error(buf);
@@ -687,6 +751,36 @@ void soar_make_dir(SoarStr *path) {
 }
 SoarList *soar_list_dir(SoarStr *path) {
     SoarList *l = soar_list_new(sizeof(void *), soar_drop_ptr_elem, 8);
+#ifdef _WIN32
+    size_t pl = strlen(path->data);
+    char *pat = (char *)malloc(pl + 3);
+    memcpy(pat, path->data, pl);
+    if (pl && pat[pl - 1] != '/' && pat[pl - 1] != '\\') pat[pl++] = '/';
+    pat[pl++] = '*';
+    pat[pl] = 0;
+    wchar_t *wpat = soar_wide(pat);
+    free(pat);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(wpat, &fd);
+    free(wpat);
+    if (h == INVALID_HANDLE_VALUE) {
+        char buf[600];
+        snprintf(buf, sizeof buf, "cannot list directory \"%.400s\": %s", path->data,
+                 GetLastError() == ERROR_PATH_NOT_FOUND || GetLastError() == ERROR_FILE_NOT_FOUND
+                     ? "No such file or directory" : "access denied");
+        soar_set_error(buf);
+        return l;
+    }
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        char *u = soar_utf8(fd.cFileName);
+        SoarStr *s = soar_str_from_cstr(u);
+        free(u);
+        soar_list_push(l, &s);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return l;
+#else
     DIR *d = opendir(path->data);
     if (!d) {
         char buf[600];
@@ -702,11 +796,12 @@ SoarList *soar_list_dir(SoarStr *path) {
     }
     closedir(d);
     return l;
+#endif
 }
 
 /* low-level file handles */
 void *soar_fopen(SoarStr *path, SoarStr *mode) {
-    FILE *f = fopen(path->data, mode->data);
+    FILE *f = u_fopen(path->data, mode->data);
     if (!f) {
         char buf[600];
         snprintf(buf, sizeof buf, "cannot open file \"%.400s\": %s", path->data, strerror(errno));
@@ -755,6 +850,7 @@ void *soar_future_wait_all(SoarList *fs, int64_t esize, soar_drop_fn edrop, void
 }
 
 
+#ifndef _WIN32
 /* ------------------------------------------------------------------ processes
    Commands are started with posix_spawnp (no shell: arguments are passed as they are). */
 static char **proc_argv(SoarList *args) {
@@ -953,10 +1049,9 @@ SoarStr *soar_proc_output(SoarList *args, int64_t *status) {
     return s;
 }
 
-int64_t soar_getpid(void) { return (int64_t)getpid(); }
 
 void soar_file_rename(SoarStr *from, SoarStr *to) {
-    if (rename(from->data, to->data) != 0) {
+    if (u_rename(from->data, to->data) != 0) {
         char buf[900];
         snprintf(buf, sizeof buf, "cannot rename \"%.400s\" to \"%.400s\": %s", from->data, to->data, strerror(errno));
         soar_set_error(buf);
@@ -1004,31 +1099,9 @@ double soar_file_mtime(SoarStr *path) {
 #endif
 }
 
-/* writes text to the standard error stream (diagnostics) */
-void soar_eprint(SoarStr *s) {
-    fflush(stdout);
-    fwrite(s->data, 1, (size_t)s->len, stderr);
-    fflush(stderr);
-}
 
-bool soar_isatty(int64_t fd) { return isatty((int)fd) == 1; }
 
-/* writes text to standard output as it is (no line break added), at once */
-void soar_write_out(SoarStr *s) {
-    fwrite(s->data, 1, (size_t)s->len, stdout);
-    fflush(stdout);
-}
 
-/* reads up to n bytes from standard input (fewer only at its end) */
-SoarStr *soar_read_in(int64_t n) {
-    if (n <= 0) return soar_str_new("", 0);
-    char *buf = (char *)malloc((size_t)n);
-    if (!buf) soar_panic("out of memory", NULL);
-    size_t got = fread(buf, 1, (size_t)n, stdin);
-    SoarStr *s = soar_str_new(buf, (int64_t)got);
-    free(buf);
-    return s;
-}
 
 /* a pipe: its read end in *r and its write end in *w (both closed on exec); false when
    none could be made */
@@ -1142,21 +1215,7 @@ int64_t soar_wait_child(int64_t pid, double timeout) {
     }
 }
 
-/* whether standard input has ended (after a read found nothing more) */
-bool soar_stdin_ended(void) { return feof(stdin) != 0; }
 
-/* the operating system this program was built for */
-SoarStr *soar_host_os(void) {
-#if defined(__APPLE__)
-    return soar_str_from_cstr("macos");
-#elif defined(__linux__)
-    return soar_str_from_cstr("linux");
-#elif defined(_WIN32)
-    return soar_str_from_cstr("windows");
-#else
-    return soar_str_from_cstr("unknown");
-#endif
-}
 
 /* the CPU the system reports (uname -m), e.g. arm64 or x86_64 */
 SoarStr *soar_host_arch(void) {
@@ -1215,5 +1274,409 @@ int64_t soar_proc_run_files(SoarList *args, SoarStr *in_path, SoarStr *out_path,
         nanosleep(&nap, NULL);
     }
 }
+#else
+/* ------------------------------------------------------------------ processes (Windows)
+   Commands start with CreateProcessW; each argument is quoted the way the Microsoft C
+   runtime splits a command line. Handles a child must inherit are made inheritable only
+   while spawn_mu is held, so a child started by another thread at the same moment does
+   not inherit them (a pipe would otherwise not end until that child ends too). */
+#include <psapi.h>
+
+static SRWLOCK spawn_mu = SRWLOCK_INIT;
+
+typedef struct { wchar_t *buf; size_t len, cap; } WBuf;
+static void wb_put(WBuf *b, wchar_t c) {
+    if (b->len + 2 > b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 256;
+        b->buf = (wchar_t *)realloc(b->buf, b->cap * sizeof(wchar_t));
+    }
+    b->buf[b->len++] = c;
+    b->buf[b->len] = 0;
+}
+static void wb_arg(WBuf *b, const char *arg) {
+    wchar_t *w = soar_wide(arg);
+    if (b->len) wb_put(b, L' ');
+    if (*w && !wcspbrk(w, L" \t\n\v\"")) {
+        for (wchar_t *p = w; *p; p++) wb_put(b, *p);
+        free(w);
+        return;
+    }
+    wb_put(b, L'"');
+    for (wchar_t *p = w;; p++) {
+        size_t slashes = 0;
+        while (*p == L'\\') { slashes++; p++; }
+        if (!*p) {
+            for (size_t k = 0; k < slashes * 2; k++) wb_put(b, L'\\');
+            break;
+        }
+        if (*p == L'"') {
+            for (size_t k = 0; k < slashes * 2 + 1; k++) wb_put(b, L'\\');
+        } else {
+            for (size_t k = 0; k < slashes; k++) wb_put(b, L'\\');
+        }
+        wb_put(b, *p);
+    }
+    wb_put(b, L'"');
+    free(w);
+}
+static wchar_t *command_line(SoarList *args) {
+    WBuf b = {0};
+    for (int64_t i = 0; i < args->len; i++) wb_arg(&b, ((SoarStr **)args->data)[i]->data);
+    if (!b.buf) {
+        wb_put(&b, L' ');
+        b.len = 0;
+        b.buf[0] = 0;
+    }
+    return b.buf;
+}
+
+static void proc_start_error(SoarList *args, DWORD err) {
+    char msg[300] = "";
+    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err, 0, msg, sizeof msg, NULL);
+    size_t n = strlen(msg);
+    while (n && (msg[n - 1] == '\n' || msg[n - 1] == '\r' || msg[n - 1] == '.')) msg[--n] = 0;
+    char buf[800];
+    snprintf(buf, sizeof buf, "cannot run \"%.400s\": %s", args->len ? ((SoarStr **)args->data)[0]->data : "",
+             n ? msg : "cannot start the program");
+    soar_set_error(buf);
+}
+
+static void inheritable(HANDLE h, int on) {
+    if (h && h != INVALID_HANDLE_VALUE) SetHandleInformation(h, HANDLE_FLAG_INHERIT, on ? HANDLE_FLAG_INHERIT : 0);
+}
+
+/* starts ARGS; the three handles (NULL: this program's own) become its standard streams */
+static BOOL spawn(SoarList *args, HANDLE in, HANDLE out, HANDLE err, PROCESS_INFORMATION *pi) {
+    if (!in) in = GetStdHandle(STD_INPUT_HANDLE);
+    if (!out) out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!err) err = GetStdHandle(STD_ERROR_HANDLE);
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in;
+    si.hStdOutput = out;
+    si.hStdError = err;
+    wchar_t *cmd = command_line(args);
+    fflush(stdout);
+    fflush(stderr);
+    AcquireSRWLockExclusive(&spawn_mu);
+    inheritable(in, 1);
+    inheritable(out, 1);
+    inheritable(err, 1);
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, pi);
+    DWORD e = GetLastError();
+    inheritable(in, 0);
+    inheritable(out, 0);
+    inheritable(err, 0);
+    ReleaseSRWLockExclusive(&spawn_mu);
+    free(cmd);
+    if (!ok) proc_start_error(args, e);
+    else CloseHandle(pi->hThread);
+    return ok;
+}
+
+static int64_t finish(PROCESS_INFORMATION *pi) {
+    WaitForSingleObject(pi->hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(pi->hProcess, &code);
+    CloseHandle(pi->hProcess);
+    return (int64_t)code;
+}
+
+int64_t soar_proc_run(SoarList *args) {
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return -1;
+    }
+    PROCESS_INFORMATION pi;
+    if (!spawn(args, NULL, NULL, NULL, &pi)) return -1;
+    return finish(&pi);
+}
+
+static double filetime_secs(FILETIME t) {
+    return (double)((uint64_t)t.dwHighDateTime << 32 | t.dwLowDateTime) * 1e-7;
+}
+
+/* `soarer profile`: as on POSIX, without the sampler (there is none on Windows) */
+int64_t soar_proc_profile(SoarList *args, SoarStr *sampler, int64_t seconds, SoarStr *report, double *out,
+                          bool *sampled) {
+    (void)sampler;
+    (void)seconds;
+    (void)report;
+    *sampled = false;
+    for (int k = 0; k < 4; k++) out[k] = 0;
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return -1;
+    }
+    double t0 = soar_clock();
+    PROCESS_INFORMATION pi;
+    if (!spawn(args, NULL, NULL, NULL, &pi)) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    out[0] = soar_clock() - t0;
+    FILETIME c, e, k, u;
+    if (GetProcessTimes(pi.hProcess, &c, &e, &k, &u)) {
+        out[1] = filetime_secs(u);
+        out[2] = filetime_secs(k);
+    }
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (K32GetProcessMemoryInfo(pi.hProcess, &pmc, sizeof pmc))
+        out[3] = (double)pmc.PeakWorkingSetSize / (1024.0 * 1024.0);
+    return finish(&pi);
+}
+
+SoarStr *soar_proc_output(SoarList *args, int64_t *status) {
+    *status = -1;
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return soar_str_new("", 0);
+    }
+    HANDLE r, w;
+    if (!CreatePipe(&r, &w, NULL, 0)) {
+        proc_start_error(args, GetLastError());
+        return soar_str_new("", 0);
+    }
+    PROCESS_INFORMATION pi;
+    BOOL ok = spawn(args, NULL, w, w, &pi);
+    CloseHandle(w);
+    if (!ok) {
+        CloseHandle(r);
+        return soar_str_new("", 0);
+    }
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap);
+    for (;;) {
+        if (len == cap) buf = (char *)realloc(buf, cap *= 2);
+        DWORD n = 0;
+        if (!ReadFile(r, buf + len, (DWORD)(cap - len), &n, NULL) || n == 0) break;
+        len += n;
+    }
+    CloseHandle(r);
+    *status = finish(&pi);
+    SoarStr *s = soar_str_new(buf, (int64_t)len);
+    free(buf);
+    return s;
+}
+
+static HANDLE open_for_child(const char *path, int write) {
+    if (!strcmp(path, "/dev/null")) path = "NUL";
+    wchar_t *wp = soar_wide(path);
+    HANDLE h = CreateFileW(wp, write ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           write ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wp);
+    return h;
+}
+
+int64_t soar_proc_run_files(SoarList *args, SoarStr *in_path, SoarStr *out_path, SoarStr *err_path,
+                            double timeout) {
+    if (args->len == 0) {
+        soar_set_error("cannot run an empty command");
+        return -1;
+    }
+    HANDLE in = open_for_child(in_path->len ? in_path->data : "NUL", 0);
+    HANDLE out = out_path->len ? open_for_child(out_path->data, 1) : NULL;
+    HANDLE err = err_path->len ? open_for_child(err_path->data, 1) : NULL;
+    if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE || err == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+        if (out && out != INVALID_HANDLE_VALUE) CloseHandle(out);
+        if (err && err != INVALID_HANDLE_VALUE) CloseHandle(err);
+        proc_start_error(args, e);
+        return -1;
+    }
+    PROCESS_INFORMATION pi;
+    BOOL ok = spawn(args, in, out, err, &pi);
+    CloseHandle(in);
+    if (out) CloseHandle(out);
+    if (err) CloseHandle(err);
+    if (!ok) return -1;
+    if (timeout > 0 && WaitForSingleObject(pi.hProcess, (DWORD)(timeout * 1000)) == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hProcess);
+        return -2;
+    }
+    return finish(&pi);
+}
+
+void soar_file_rename(SoarStr *from, SoarStr *to) {
+    if (u_rename(from->data, to->data) != 0) {
+        char buf[900];
+        snprintf(buf, sizeof buf, "cannot rename \"%.400s\" to \"%.400s\": %s", from->data, to->data, strerror(errno));
+        soar_set_error(buf);
+    }
+}
+
+static SoarStr *wide_path_str(const wchar_t *w) {
+    char *u = soar_utf8(w);
+    soar_slashes(u);
+    SoarStr *s = soar_str_from_cstr(u);
+    free(u);
+    return s;
+}
+
+/* the absolute path of an existing file, with forward slashes, or "" */
+SoarStr *soar_real_path(SoarStr *path) {
+    wchar_t *wp = soar_wide(path->data);
+    static _Thread_local wchar_t full[32768];
+    DWORD n = GetFullPathNameW(wp, 32768, full, NULL);
+    free(wp);
+    if (n == 0 || n >= 32768 || GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) return soar_str_new("", 0);
+    return wide_path_str(full);
+}
+
+SoarStr *soar_cwd(void) {
+    static _Thread_local wchar_t buf[32768];
+    if (!_wgetcwd(buf, 32768)) return soar_str_new("", 0);
+    return wide_path_str(buf);
+}
+
+SoarStr *soar_exe_path(void) {
+    static _Thread_local wchar_t buf[32768];
+    DWORD n = GetModuleFileNameW(NULL, buf, 32768);
+    if (n == 0 || n >= 32768) return soar_str_new("", 0);
+    return wide_path_str(buf);
+}
+
+double soar_file_mtime(SoarStr *path) {
+    soar_stat_t st;
+    if (u_stat(path->data, &st) != 0) return -1;
+    return (double)st.st_mtime;
+}
+
+/* there are no pipes between copies of a program here (no fork): the callers do the work
+   themselves instead */
+bool soar_pipe(int64_t *r, int64_t *w) {
+    *r = -1;
+    *w = -1;
+    return false;
+}
+
+bool soar_fd_write(int64_t fd, SoarStr *s) {
+    int64_t done = 0;
+    while (done < s->len) {
+        int n = _write((int)fd, s->data + done, (unsigned)(s->len - done));
+        if (n <= 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+SoarStr *soar_fd_read_line(int64_t fd, double timeout, bool *ok) {
+    (void)timeout;
+    *ok = false;
+    size_t cap = 128, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) soar_panic("out of memory", NULL);
+    for (;;) {
+        char c;
+        if (_read((int)fd, &c, 1) != 1) break;
+        if (c == '\n') {
+            *ok = true;
+            break;
+        }
+        if (len == cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) soar_panic("out of memory", NULL);
+            buf = nb;
+        }
+        buf[len++] = c;
+    }
+    while (len && buf[len - 1] == '\r') len--;
+    SoarStr *s = soar_str_new(buf, (int64_t)len);
+    free(buf);
+    return s;
+}
+
+void soar_fd_close(int64_t fd) { _close((int)fd); }
+
+void soar_ignore_broken_pipes(void) {}
+
+void soar_kill(int64_t pid) {
+    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+    if (h) {
+        TerminateProcess(h, 1);
+        CloseHandle(h);
+    }
+}
+
+/* Windows has no fork: always -1, and the callers do the work in this process */
+int64_t soar_fork(void) { return -1; }
+
+void soar_exit_now(int64_t code) {
+    fflush(stdout);
+    fflush(stderr);
+    _exit((int)code);
+}
+
+int64_t soar_wait_child(int64_t pid, double timeout) {
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, (DWORD)pid);
+    if (!h) return -1;
+    if (WaitForSingleObject(h, timeout > 0 ? (DWORD)(timeout * 1000) : INFINITE) == WAIT_TIMEOUT) {
+        TerminateProcess(h, 1);
+        CloseHandle(h);
+        return -1;
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    return (int64_t)code;
+}
+
+SoarStr *soar_host_arch(void) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return soar_str_from_cstr("arm64");
+#else
+    return soar_str_from_cstr("x86_64");
+#endif
+}
+#endif
+
+/* ------------------------------------------------------------------ portable I/O */
+/* writes text to the standard error stream (diagnostics) */
+void soar_eprint(SoarStr *s) {
+    fflush(stdout);
+    fwrite(s->data, 1, (size_t)s->len, stderr);
+    fflush(stderr);
+}
+
+bool soar_isatty(int64_t fd) { return isatty((int)fd) == 1; }
+
+/* writes text to standard output as it is (no line break added), at once */
+void soar_write_out(SoarStr *s) {
+    fwrite(s->data, 1, (size_t)s->len, stdout);
+    fflush(stdout);
+}
+
+/* reads up to n bytes from standard input (fewer only at its end) */
+SoarStr *soar_read_in(int64_t n) {
+    if (n <= 0) return soar_str_new("", 0);
+    char *buf = (char *)malloc((size_t)n);
+    if (!buf) soar_panic("out of memory", NULL);
+    size_t got = fread(buf, 1, (size_t)n, stdin);
+    SoarStr *s = soar_str_new(buf, (int64_t)got);
+    free(buf);
+    return s;
+}
+
+/* whether standard input has ended (after a read found nothing more) */
+bool soar_stdin_ended(void) { return feof(stdin) != 0; }
+
+/* the operating system this program was built for */
+SoarStr *soar_host_os(void) {
+#if defined(__APPLE__)
+    return soar_str_from_cstr("macos");
+#elif defined(__linux__)
+    return soar_str_from_cstr("linux");
+#elif defined(_WIN32)
+    return soar_str_from_cstr("windows");
+#else
+    return soar_str_from_cstr("unknown");
+#endif
+}
 
 void soar_setenv(SoarStr *name, SoarStr *value) { setenv(name->data, value->data, 1); }
+
+int64_t soar_getpid(void) { return (int64_t)getpid(); }

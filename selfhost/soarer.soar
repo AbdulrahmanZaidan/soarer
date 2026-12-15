@@ -53,6 +53,8 @@ task dir_of(path: str) -> str
         k -= 1
     end
     when k <= 0 => give when path.startsWith("/") => "/" otherwise "."
+    -- C:/x: the folder is the drive's root, C:/
+    when k == 2 and path[1] == 58 => give path[0..<3]
     give path[0..<k]
 end
 
@@ -67,6 +69,21 @@ task stem_of(path: str) -> str
 end
 
 task env_or(name: str, dflt: str) -> str => env(name) ?? dflt
+
+-- Windows names an executable NAME.exe; elsewhere it is NAME as it is
+task exe_name(path: str, o: Options) -> str
+    when target_os(o) == "windows" and not path.endsWith(".exe") => give path + ".exe"
+    give path
+end
+
+-- the separator of the folders in PATH
+task path_list_sep() -> str => when process.host_os() == "windows" => ";" otherwise ":"
+
+-- the user's home folder (USERPROFILE on Windows)
+task home_dir() -> str
+    when process.host_os() == "windows" => give (env("USERPROFILE") ?? env("HOME") ?? "C:/").replace("\\", "/")
+    give env("HOME") ?? "/tmp"
+end
 
 -- seconds with two decimals, like Python's f"{t:.2f}"
 task fixed2(x: float) -> str
@@ -114,13 +131,15 @@ task skip_nothing()
 end
 
 task find_home() -> Home
-    root = env("SOARER_HOME") ?? ""
+    root = (env("SOARER_HOME") ?? "").replace("\\", "/")
     when root == ""
         -- the folder above the executable that holds stdlib/ (the compiler lives in
         -- <root>/bin, <root>/build or a folder below them)
         d = dir_of(process.exe_path())
         loop while d != "/" and d != "." and not exists(path_join(d, "stdlib/prelude.soar"))
-            d = dir_of(d)
+            up = dir_of(d)
+            when up == d => stop
+            d = up
         end
         root = d
     end
@@ -395,15 +414,11 @@ task find_cc() -> str
 end
 
 task on_path(name: str) -> bool
-    when name.contains("/") => give exists(name)
-    each d in (env("PATH") ?? "").split(":")
-        when d != "" and exists(path_join(d, name)) => give true
-    end
-    give false
+    give which(name) != "" or (name.contains("/") and exists(name))
 end
 
 task cache_dir() -> str
-    d = env("SOARER_CACHE") ?? path_join(env("HOME") ?? "/tmp", ".cache/soarer")
+    d = env("SOARER_CACHE") ?? path_join(home_dir(), ".cache/soarer")
     make_dirs(d)
     give d
 end
@@ -580,16 +595,24 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
         push_all(cmd, ["-x", "ir", ll, "-x", "none"])
     end
     push_all(cmd, objs)
-    push_all(cmd, ["-o", output, "-lpthread", "-Wno-override-module"])
+    push_all(cmd, ["-o", output, "-Wno-override-module"])
     push_all(cmd, target_flags(o))
-    -- the runtime uses libm and dladdr; macOS keeps both in libSystem, glibc < 2.34 does not
-    cmd.push("-lm")
     t = host_target(o)
-    when t.contains("linux") or (t == "" and process.host_os() == "linux") => cmd.push("-ldl")
-    when debug
-        cmd.push("-rdynamic")
+    when target_os(o) == "windows"
+        -- sockets, symbol names for stack traces, the UTF-8 command line; LLD links without
+        -- a time stamp, with an 8 MB main stack as on Linux and macOS. Debug builds get a PDB:
+        -- the stack traces of panics read function names from it.
+        push_all(cmd, ["-lws2_32", "-ldbghelp", "-lshell32", "-fuse-ld=lld", "-Wl,/Brepro", "-Wl,/STACK:8388608"])
+        when debug => cmd.push("-Wl,/DEBUG")
     otherwise
-        cmd.push(when process.host_os() == "macos" => "-Wl,-dead_strip" otherwise "-Wl,--gc-sections")
+        -- the runtime uses libm and dladdr; macOS keeps both in libSystem, glibc < 2.34 does not
+        push_all(cmd, ["-lpthread", "-lm"])
+        when t.contains("linux") or (t == "" and process.host_os() == "linux") => cmd.push("-ldl")
+        when debug
+            cmd.push("-rdynamic")
+        otherwise
+            cmd.push(when process.host_os() == "macos" => "-Wl,-dead_strip" otherwise "-Wl,--gc-sections")
+        end
     end
     ch = comp.ch
     when ch is empty => fail "internal: the program was not checked"
@@ -959,7 +982,7 @@ task cmd_build(home: Home, o: Options) -> int
         when not o.quiet => process.eprint("built $out (freestanding object, ${fixed2(clock() - t0)}s)\n")
         give 0
     end
-    out = when o.output != "" => o.output otherwise default_output(f)
+    out = when o.output != "" => o.output otherwise exe_name(default_output(f), o)
     extra: [str] = []
     when o.g => extra.push("-g")
     build(home, f, out, not o.release, o, extra)
@@ -972,9 +995,9 @@ end
 
 task cmd_run(home: Home, o: Options) -> int
     f = entry(o)
-    d = path_join(env("TMPDIR") ?? "/tmp", "soarer-run")
+    d = path_join(temp_dir(), "soarer-run")
     make_dirs(d)
-    out = path_join(d, stem_of(f) + "-${process.pid()}")
+    out = exe_name(path_join(d, stem_of(f) + "-${process.pid()}"), o)
     build(home, f, out, not o.release, o, [])
     cmd = [out]
     push_all(cmd, o.run_args)
@@ -1137,16 +1160,24 @@ end
 
 -- the program on PATH called NAME, or ""
 task which(name: str) -> str
-    each d in (env("PATH") ?? "").split(":")
+    when name.contains("/") => give when exists(name) and not is_dir(name) => name otherwise ""
+    windows = process.host_os() == "windows"
+    each d in (env("PATH") ?? "").split(path_list_sep())
         when d == "" => skip
-        p = path_join(d, name)
+        p = path_join(d.replace("\\", "/"), name)
         when exists(p) and not is_dir(p) => give p
+        when windows and exists(p + ".exe") => give p + ".exe"
     end
     give ""
 end
 
 -- the folder for temporary files
-task temp_dir() -> str => env("TMPDIR") ?? "/tmp"
+task temp_dir() -> str
+    when process.host_os() == "windows"
+        give (env("TEMP") ?? env("TMP") ?? path_join(home_dir(), "AppData/Local/Temp")).replace("\\", "/")
+    end
+    give env("TMPDIR") ?? "/tmp"
+end
 
 -- `soarer bench [FILE] [--runs N]`: times one program (release build, one warm-up run, then
 -- N runs; median and fastest), or runs the benchmark suite (benchmarks/run.py, in Python,
@@ -1173,7 +1204,7 @@ task cmd_bench(argv: [str]) -> int
         give process.run([env("SOARER_PYTHON") ?? "python3", script, "--runs", "$runs"])
     end
     o = Options(release: true)
-    out = path_join(temp_dir(), "soarer-bench-" + stem_of(file))
+    out = exe_name(path_join(temp_dir(), "soarer-bench-" + stem_of(file)), o)
     build(home, file, out, false, o, [])
     quiet = (cmd: [str]) => process.run_files(cmd, stdout: "/dev/null")
     quiet([out])
@@ -1216,7 +1247,7 @@ task cmd_tool(argv: [str]) -> int
     o = Options(file: file)
     f = entry(o)
     when cmd == "debug"
-        out = default_output(f) + "-debug"
+        out = exe_name(default_output(f) + "-debug", o)
         o.g = true
         build(home, f, out, true, o, ["-g"])
         dbg = which("lldb")
@@ -1239,7 +1270,7 @@ task cmd_tool(argv: [str]) -> int
         push_all(run, rest)
         give process.run(run)
     end
-    out = path_join(temp_dir(), "soarer-prof-" + stem_of(f))
+    out = exe_name(path_join(temp_dir(), "soarer-prof-" + stem_of(f)), o)
     build(home, f, out, false, Options(file: f, release: true), ["-fno-omit-frame-pointer"])
     sampler = when process.host_os() == "macos" => which("sample") otherwise ""
     report = when sampler != "" => out + ".sample.txt" otherwise ""
@@ -1294,7 +1325,7 @@ end
 task repl_run(home: Home, program: str, dir: str) -> ReplRun
     r = ReplRun()
     src = path_join(dir, "repl.soar")
-    exe = path_join(dir, "repl")
+    exe = exe_name(path_join(dir, "repl"), Options())
     write_file(src, program)
     DIAGS.capture = true
     DIAGS.text = []
@@ -1635,8 +1666,8 @@ task run_test(home: Home, path: str, tmpdir: str, release: bool) -> (bool, str)
         alnum = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
         name += when alnum => "$ch" otherwise "_"
     end
-    exe = path_join(tmpdir, name)
     o = Options()
+    exe = exe_name(path_join(tmpdir, name), o)
     o.quiet = true
     DIAGS.capture = true
     DIAGS.text = []
@@ -1744,7 +1775,7 @@ task cmd_test(home: Home, argv: [str]) -> int
         process.eprint("no tests found\n")
         give 1
     end
-    tmpdir = path_join(env("TMPDIR") ?? "/tmp", "soarer-test-${process.pid()}")
+    tmpdir = path_join(temp_dir(), "soarer-test-${process.pid()}")
     make_dirs(tmpdir)
     t0 = clock()
     when jobs <= 0 => jobs = min(8, process.cpu_count())

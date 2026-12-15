@@ -23,7 +23,8 @@ fixed MANIFEST = "soarer.toml"
 fixed LOCK = "soarer.lock"
 
 task registry_dir() -> str
-    give env("SOARER_REGISTRY") ?? path_join(env("HOME") ?? "/", ".soar/registry")
+    home = env("HOME") ?? (env("USERPROFILE") ?? "/").replace("\\", "/")
+    give env("SOARER_REGISTRY") ?? path_join(home, ".soar/registry")
 end
 
 -- the folder holding soarer.toml, from `start` upwards, or ""

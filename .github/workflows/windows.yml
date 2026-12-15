@@ -1,0 +1,29 @@
+name: Windows
+# Builds and tests Soarer on Windows (x86_64, clang with the MSVC libraries).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tool versions
+        run: |
+          which clang && clang --version
+      - name: Build the compiler from the seed
+        run: bootstrap/build.sh
+      - name: Hello
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          build/soarer.exe --version
+          build/soarer.exe run examples/hello.soar
+      - name: Test suite
+        run: bin/soarer test
+      - name: Test suite (release builds)
+        run: bin/soarer test --release

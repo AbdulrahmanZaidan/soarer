@@ -12,34 +12,99 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+/* Winsock: the same calls, except that errors are in WSAGetLastError (the wrappers below
+   copy them into errno), sockets close with closesocket, and option values are char *. */
+#include "soar_win.h"
+static _Thread_local int wsa_last;
+static int wsa_errno(int e) {
+    switch (e) {
+    case WSAEWOULDBLOCK: return EAGAIN;
+    case WSAEINPROGRESS: return EINPROGRESS;
+    case WSAEINTR: return EINTR;
+    case WSAETIMEDOUT: return EAGAIN;
+    case WSAECONNREFUSED: return ECONNREFUSED;
+    case WSAECONNRESET: return ECONNRESET;
+    case WSAEADDRINUSE: return EADDRINUSE;
+    default: return EIO;
+    }
+}
+static int wsa_check(int r) {
+    if (r == SOCKET_ERROR) {
+        wsa_last = WSAGetLastError();
+        errno = wsa_errno(wsa_last);
+    }
+    return r;
+}
+static int wsa_sock(SOCKET s) {
+    if (s == INVALID_SOCKET) {
+        wsa_last = WSAGetLastError();
+        errno = wsa_errno(wsa_last);
+        return -1;
+    }
+    return (int)s; /* socket handles fit in 32 bits */
+}
+#define socket(a, b, c) wsa_sock(socket(a, b, c))
+#define accept(a, b, c) wsa_sock(accept(a, b, c))
+#define connect(a, b, c) wsa_check(connect(a, b, (int)(c)))
+#define bind(a, b, c) wsa_check(bind(a, b, (int)(c)))
+#define listen(a, b) wsa_check(listen(a, b))
+#define send(a, b, c, d) wsa_check(send(a, b, (int)(c), d))
+#define recv(a, b, c, d) wsa_check(recv(a, b, (int)(c), d))
+#define sendto(a, b, c, d, e, f) wsa_check(sendto(a, b, (int)(c), d, e, (int)(f)))
+#define recvfrom(a, b, c, d, e, f) wsa_check(recvfrom(a, b, (int)(c), d, e, f))
+#define setsockopt(a, b, c, d, e) wsa_check(setsockopt(a, b, c, (const char *)(d), (int)(e)))
+#define getsockopt(a, b, c, d, e) wsa_check(getsockopt(a, b, c, (char *)(d), e))
+#define poll(a, b, c) wsa_check(WSAPoll(a, b, c))
+#define close(fd) closesocket(fd)
+#define SHUT_WR SD_SEND
+#else
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#endif
 
 static void net_error(const char *what, const char *detail) {
-    char buf[512];
+    char reason[300];
+#ifdef _WIN32
+    reason[0] = 0;
+    if (errno == ETIMEDOUT) snprintf(reason, sizeof reason, "timed out");
+    else FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)wsa_last, 0, reason,
+                        sizeof reason, NULL);
+    size_t rn = strlen(reason);
+    while (rn && (reason[rn - 1] == '\n' || reason[rn - 1] == '\r' || reason[rn - 1] == '.')) reason[--rn] = 0;
+    if (!rn) snprintf(reason, sizeof reason, "%s", strerror(errno));
+#else
+    snprintf(reason, sizeof reason, "%s", strerror(errno));
+#endif
+    char buf[600];
     if (detail && *detail)
-        snprintf(buf, sizeof buf, "%s (%.200s): %s", what, detail, strerror(errno));
+        snprintf(buf, sizeof buf, "%s (%.200s): %s", what, detail, reason);
     else
-        snprintf(buf, sizeof buf, "%s: %s", what, strerror(errno));
+        snprintf(buf, sizeof buf, "%s: %s", what, reason);
     soar_set_error(buf);
 }
 
 static void net_init(void) {
-    /* writing to a closed connection must fail with an error, not kill the program */
     static int done;
     if (!done) {
         done = 1;
+#ifdef _WIN32
+        WSADATA w;
+        WSAStartup(MAKEWORD(2, 2), &w);
+#else
+        /* writing to a closed connection must fail with an error, not kill the program */
         signal(SIGPIPE, SIG_IGN);
+#endif
     }
 }
 
@@ -64,6 +129,7 @@ static struct addrinfo *resolve(SoarStr *host, int64_t port, int socktype, int p
 
 /* the addresses of a host name, as text */
 SoarList *soar_net_resolve(SoarStr *host) {
+    net_init();
     SoarList *l = soar_list_new(sizeof(void *), soar_drop_ptr_elem, 4);
     struct addrinfo *res = resolve(host, 0, SOCK_STREAM, 0);
     for (struct addrinfo *a = res; a; a = a->ai_next) {
@@ -92,23 +158,39 @@ int64_t soar_tcp_connect(SoarStr *host, int64_t port, double timeout) {
         if (fd < 0) { err = errno; continue; }
         if (timeout > 0) {
             /* non-blocking connect, then wait for it with poll */
+#ifdef _WIN32
+            u_long nb = 1;
+            ioctlsocket(fd, FIONBIO, &nb);
+            int rc = connect(fd, a->ai_addr, a->ai_addrlen);
+            if (rc != 0 && (errno == EAGAIN || errno == EINPROGRESS)) {
+#else
             int fl = fcntl(fd, F_GETFL, 0);
             fcntl(fd, F_SETFL, fl | O_NONBLOCK);
             int rc = connect(fd, a->ai_addr, a->ai_addrlen);
             if (rc != 0 && errno == EINPROGRESS) {
+#endif
                 struct pollfd p = { fd, POLLOUT, 0 };
                 rc = poll(&p, 1, (int)(timeout * 1000));
                 if (rc == 1) {
                     socklen_t len = sizeof err;
                     getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
                     rc = err ? -1 : 0;
+#ifdef _WIN32
+                    if (err) { wsa_last = err; errno = wsa_errno(err); }
+#else
                     if (err) errno = err;
+#endif
                 } else {
                     errno = rc == 0 ? ETIMEDOUT : errno;
                     rc = -1;
                 }
             }
+#ifdef _WIN32
+            nb = 0;
+            ioctlsocket(fd, FIONBIO, &nb);
+#else
             fcntl(fd, F_SETFL, fl);
+#endif
             if (rc == 0) break;
         } else if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
             break;
@@ -122,6 +204,9 @@ int64_t soar_tcp_connect(SoarStr *host, int64_t port, double timeout) {
         char d[300];
         snprintf(d, sizeof d, "%.200s:%lld", host->data, (long long)port);
         errno = err;
+#ifdef _WIN32
+        if (err != ETIMEDOUT) errno = wsa_errno(wsa_last);
+#endif
         net_error("cannot connect", d);
         return -1;
     }
@@ -250,11 +335,17 @@ bool soar_sock_ready(int64_t fd, double timeout) {
 }
 
 void soar_sock_set_timeout(int64_t fd, double seconds) {
+#ifdef _WIN32
+    DWORD ms = (DWORD)(seconds * 1000);
+    setsockopt((SOCKET)fd, SOL_SOCKET, SO_RCVTIMEO, &ms, sizeof ms);
+    setsockopt((SOCKET)fd, SOL_SOCKET, SO_SNDTIMEO, &ms, sizeof ms);
+#else
     struct timeval tv;
     tv.tv_sec = (time_t)seconds;
     tv.tv_usec = (suseconds_t)((seconds - (double)tv.tv_sec) * 1e6);
     setsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt((int)fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
 }
 
 /* disable Nagle's algorithm: small messages go out immediately (games, RPC) */

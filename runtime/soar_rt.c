@@ -6,18 +6,24 @@
 #include "soar_rt.h"
 
 #include <ctype.h>
-#include <dlfcn.h>
 #include <errno.h>
-#include <execinfo.h>
 #include <math.h>
-#include <pthread.h>
-#include <sched.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include "soar_win.h"
+#include <dbghelp.h>
+#include <shellapi.h>
+#else
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
 #include <unistd.h>
+#endif
 
 _Thread_local void *soar_err = NULL;
 
@@ -104,10 +110,46 @@ static void leak_remove(void *p) {
     }
     spin_unlock(&leak_mu);
 }
-static void leak_type_name(soar_drop_fn d, char *out, size_t n) {
+/* The name of the function that holds ADDR, or NULL (no symbol, or none for this build).
+   On Windows the names come from the debug information (a PDB), so only debug builds
+   have them. */
+#ifdef _WIN32
+static SRWLOCK sym_mu = SRWLOCK_INIT;
+static const char *addr_name(void *addr, char *buf, size_t n) {
+    static int ready = 0;
+    AcquireSRWLockExclusive(&sym_mu);
+    if (!ready) {
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+        ready = SymInitialize(GetCurrentProcess(), NULL, TRUE) ? 1 : -1;
+    }
+    const char *res = NULL;
+    if (ready == 1) {
+        char space[sizeof(SYMBOL_INFO) + 512];
+        SYMBOL_INFO *si = (SYMBOL_INFO *)space;
+        memset(si, 0, sizeof(SYMBOL_INFO));
+        si->SizeOfStruct = sizeof(SYMBOL_INFO);
+        si->MaxNameLen = 511;
+        DWORD64 off = 0;
+        if (SymFromAddr(GetCurrentProcess(), (DWORD64)(uintptr_t)addr, &off, si)) {
+            snprintf(buf, n, "%s", si->Name);
+            res = buf;
+        }
+    }
+    ReleaseSRWLockExclusive(&sym_mu);
+    return res;
+}
+#else
+static const char *addr_name(void *addr, char *buf, size_t n) {
     Dl_info info;
-    const char *s = NULL;
-    if (d && dladdr((void *)d, &info) && info.dli_sname) s = info.dli_sname;
+    if (!dladdr(addr, &info) || !info.dli_sname) return NULL;
+    snprintf(buf, n, "%s", info.dli_sname);
+    return buf;
+}
+#endif
+
+static void leak_type_name(soar_drop_fn d, char *out, size_t n) {
+    char symbuf[512];
+    const char *s = d ? addr_name((void *)d, symbuf, sizeof symbuf) : NULL;
     if (!s) { snprintf(out, n, "%s", d ? "object" : "value (string, list or map buffer)"); return; }
     if (strncmp(s, "objdrop.", 8) == 0) s += 8;
     else if (strncmp(s, "soar_", 5) == 0) s += 5;
@@ -173,7 +215,7 @@ typedef struct SmallList {
     void *head;
     int64_t n;
 } SmallList;
-static __thread SmallList small_lists[SMALL_CLASSES + 1];
+static _Thread_local SmallList small_lists[SMALL_CLASSES + 1];
 
 /* ZERO: whether the bytes after the header must be zero (strings write all of theirs) */
 static inline void *alloc_obj(int64_t size, soar_drop_fn drop, int zero) {
@@ -414,7 +456,12 @@ void soar_memset(void *d, int64_t v, int64_t n) { memset(d, (int)v, (size_t)n); 
 void *soar_aligned_alloc(int64_t size, int64_t align) {
     void *p = NULL;
     if (align < (int64_t)sizeof(void *)) align = sizeof(void *);
+#ifdef _WIN32
+    p = _aligned_malloc((size_t)size, (size_t)align);
+    if (!p) soar_panic("out of memory in aligned alloc", NULL);
+#else
     if (posix_memalign(&p, (size_t)align, (size_t)size) != 0) soar_panic("out of memory in aligned alloc", NULL);
+#endif
     memset(p, 0, (size_t)size);
     return p;
 }
@@ -439,15 +486,19 @@ static void pretty_name(const char *s, char *out, size_t sz) {
 static void print_trace(void) {
     if (getenv("SOARER_NO_TRACE")) return;
     void *frames[64];
+#ifdef _WIN32
+    int n = (int)CaptureStackBackTrace(0, 64, frames, NULL);
+#else
     int n = backtrace(frames, 64);
+#endif
     int shown = 0;
     char last[256] = "";
     fprintf(stderr, "stack trace (most recent call first):\n");
     for (int i = 1; i < n && shown < 20; i++) {
-        Dl_info info;
+        char symbuf[512];
         /* return addresses point after the call; step back into the calling function */
-        if (dladdr((char *)frames[i] - 1, &info) && info.dli_sname) {
-            const char *s = info.dli_sname;
+        const char *s = addr_name((char *)frames[i] - 1, symbuf, sizeof symbuf);
+        if (s) {
             if (strncmp(s, "soar_", 5) == 0 || strncmp(s, "drop.", 5) == 0 || strcmp(s, "start") == 0 ||
                 strcmp(s, "crash_handler") == 0 || strcmp(s, "_sigtramp") == 0) continue;
             if (strcmp(s, "main") == 0) break;
@@ -531,6 +582,51 @@ void soar_uncaught(void *err) {
  * A stack overflow or bad memory access would otherwise end the program with a
  * bare "Segmentation fault". The handler runs on a small alternate stack (one per
  * thread), says what happened and prints the stack trace. */
+#ifdef _WIN32
+/* A vectored handler sees the fault first; SetThreadStackGuarantee keeps enough stack
+   for it to report a stack overflow on every thread. */
+static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    const char *what;
+    if (code == EXCEPTION_STACK_OVERFLOW) what = "stack overflow (probably endless recursion)";
+    else if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
+        what = "invalid memory access (access violation)";
+    else if (code == EXCEPTION_INT_DIVIDE_BY_ZERO) what = "division by zero";
+    else if (code == EXCEPTION_ILLEGAL_INSTRUCTION) what = "illegal instruction";
+    else return EXCEPTION_CONTINUE_SEARCH;
+    fflush(stdout);
+    fprintf(stderr, "\npanic: %s\n", what);
+    if (code != EXCEPTION_STACK_OVERFLOW) print_trace();
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), 101);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void soar_thread_setup(void) {
+    ULONG guarantee = 64 << 10;
+    SetThreadStackGuarantee(&guarantee);
+}
+
+static void install_crash_handler(void) {
+    if (getenv("SOARER_NO_CRASH_HANDLER")) return;
+    /* no "this program has stopped working" dialog box: report and exit instead */
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    soar_thread_setup();
+    AddVectoredExceptionHandler(1, crash_handler);
+}
+
+/* the arguments as UTF-8 (main's argv is in the system's code page) */
+static void windows_args(int *argc, char ***argv) {
+    int n = 0;
+    wchar_t **w = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!w) return;
+    char **out = (char **)calloc((size_t)n + 1, sizeof(char *));
+    for (int i = 0; i < n; i++) out[i] = soar_utf8(w[i]);
+    LocalFree(w);
+    *argc = n;
+    *argv = out;
+}
+#else
 #include <sys/ucontext.h>
 static char *fault_sp(void *ctx) {
     ucontext_t *uc = (ucontext_t *)ctx;
@@ -602,8 +698,19 @@ static void install_crash_handler(void) {
     sigaction(SIGBUS, &sa, NULL);
 }
 
+#endif
+
 void soar_init(int argc, char **argv) {
     install_crash_handler();
+#ifdef _WIN32
+    /* text goes out as it is ("\n" stays "\n") and the console shows UTF-8 */
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    windows_args(&argc, &argv);
+#endif
     g_argc = argc;
     g_argv = argv;
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
@@ -1546,7 +1653,20 @@ SoarList *soar_args(void) {
     return l;
 }
 
+#ifdef _WIN32
+SoarStr *soar_getenv(SoarStr *name) {
+    wchar_t *wn = soar_wide(name->data);
+    const wchar_t *v = _wgetenv(wn);
+    free(wn);
+    if (!v) return soar_str_from_cstr(NULL);
+    char *u = soar_utf8(v);
+    SoarStr *s = soar_str_from_cstr(u);
+    free(u);
+    return s;
+}
+#else
 SoarStr *soar_getenv(SoarStr *name) { return soar_str_from_cstr(getenv(name->data)); }
+#endif
 int64_t soar_system(SoarStr *cmd) {
     fflush(stdout);
     return system(cmd->data);

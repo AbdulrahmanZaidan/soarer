@@ -60,6 +60,13 @@ task hex_digit(c: u8) -> int
 end
 
 task uri_to_path(uri: str) -> str
+    p = uri_path_part(uri)
+    -- file:///C:/x on Windows: the path is C:/x
+    when p.len >= 4 and p[0] == 47 and p[2] == 58 and p[3] == 47 => give p[1..<p.len]
+    give p
+end
+
+task uri_path_part(uri: str) -> str
     s = when uri.startsWith("file://") => uri["file://".len..<uri.len] otherwise uri
     -- file://host/path: drop the host
     when not s.startsWith("/")
@@ -113,7 +120,8 @@ end
 fixed HEX = "0123456789ABCDEF"
 
 task path_to_uri(path: str) -> str
-    out = "file://"
+    -- C:/x on Windows becomes file:///C%3A/x
+    out = when path.startsWith("/") => "file://" otherwise "file:///"
     each c in path.bytes()
         safe = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or
                c == 47 or c == 45 or c == 46 or c == 95 or c == 126

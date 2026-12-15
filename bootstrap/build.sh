@@ -24,7 +24,15 @@ SEED="$ROOT/bootstrap/soarer-$ARCH.ll.gz"
 rm -rf "$OUT"
 mkdir -p "$OUT/stage0" "$OUT/stage1" "$OUT/stage2"
 LIBS="-lpthread -lm"
-[ "$(uname -s)" = "Linux" ] && LIBS="$LIBS -ldl"
+EXE=""
+case "$(uname -s)" in
+  Linux) LIBS="$LIBS -ldl" ;;
+  MINGW*|MSYS*|CYGWIN*|Windows_NT)
+    # Windows (Git Bash): clang targets the MSVC libraries; lld links reproducibly (no time
+    # stamp, so stages 1 and 2 can be compared) with an 8 MB main stack like Linux and macOS
+    LIBS="-lws2_32 -ldbghelp -lshell32 -fuse-ld=lld -Wl,/Brepro -Wl,/STACK:8388608"
+    EXE=".exe" ;;
+esac
 
 echo "stage 0: clang builds the seed ($ARCH)"
 gunzip -c "$SEED" > "$OUT/seed.ll"
@@ -34,25 +42,25 @@ done
 # stage 0 only compiles stage 1, so it is built without optimisation: much faster to build
 # (about 1 s instead of 5), and the result is the same
 "$CC" -O0 -x ir "$OUT/seed.ll" -x none "$OUT/soar_rt.o" "$OUT/soar_sys.o" "$OUT/soar_net.o" \
-  -o "$OUT/stage0/soarer" -Wno-override-module $LIBS
+  -o "$OUT/stage0/soarer$EXE" -Wno-override-module $LIBS
 
 export SOARER_HOME="$ROOT"
 # source locations in the IR are relative to the working folder: build from the root
 cd "$ROOT"
 echo "stage 1: stage 0 compiles selfhost/soarer.soar"
-"$OUT/stage0/soarer" build --release -q selfhost/soarer.soar -o "$OUT/stage1/soarer" \
+"$OUT/stage0/soarer$EXE" build --release -q selfhost/soarer.soar -o "$OUT/stage1/soarer$EXE" \
   --emit-ir "$OUT/stage1/soarer.ll"
 echo "stage 2: stage 1 compiles it again"
-"$OUT/stage1/soarer" build --release -q selfhost/soarer.soar -o "$OUT/stage2/soarer" \
+"$OUT/stage1/soarer$EXE" build --release -q selfhost/soarer.soar -o "$OUT/stage2/soarer$EXE" \
   --emit-ir "$OUT/stage2/soarer.ll"
 if ! cmp -s "$OUT/stage1/soarer.ll" "$OUT/stage2/soarer.ll"; then
   echo "bootstrap: stage 1 and stage 2 generate different IR" >&2; exit 1
 fi
-if ! cmp -s "$OUT/stage1/soarer" "$OUT/stage2/soarer"; then
+if ! cmp -s "$OUT/stage1/soarer$EXE" "$OUT/stage2/soarer$EXE"; then
   echo "bootstrap: stage 1 and stage 2 executables differ" >&2; exit 1
 fi
 mkdir -p "$ROOT/build"
-cp "$OUT/stage2/soarer" "$ROOT/build/soarer"
+cp "$OUT/stage2/soarer$EXE" "$ROOT/build/soarer$EXE"
 # stages 1 and 2 generate code for SOARER_TARGET when it is set: compare with that CPU's seed
 CHECK="$SEED"
 case "${SOARER_TARGET:-}" in
@@ -65,4 +73,4 @@ else
   echo "note: the seed is older than selfhost/ (stage 2's IR differs from it); tools/update_seed.sh refreshes it"
 fi
 [ "$1" = "--keep" ] || rm -rf "$OUT"
-echo "built build/soarer (stages 1 and 2 identical, $(wc -c < "$ROOT/build/soarer" | tr -d ' ') bytes)"
+echo "built build/soarer$EXE (stages 1 and 2 identical, $(wc -c < "$ROOT/build/soarer$EXE" | tr -d ' ') bytes)"

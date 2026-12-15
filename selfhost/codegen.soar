@@ -7410,7 +7410,10 @@ end
 
 -- os.path.abspath: an absolute, normalized path
 task abs_path(path: str, cwd: str) -> str
-    full = when path.startsWith("/") => path otherwise cwd + "/" + path
+    drive = path.len >= 3 and path[1] == 58 and path[2] == 47
+    full = when path.startsWith("/") or drive => path otherwise cwd + "/" + path
+    -- on Windows the root is a drive (C:/), which stays the first part
+    drive = full.len >= 3 and full[1] == 58 and full[2] == 47
     out: [str] = []
     each part in full.split("/")
         when part == "" or part == "." => skip
@@ -7420,6 +7423,7 @@ task abs_path(path: str, cwd: str) -> str
         end
         out.push(part)
     end
+    when drive => give join(out, "/")
     give "/" + join(out, "/")
 end
 

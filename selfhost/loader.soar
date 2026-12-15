@@ -42,8 +42,11 @@ task stem(name: str) -> str
     give name[0..<k]
 end
 
+-- whether a path starts at a root: /x, or C:/x on Windows
+task is_abs_path(p: str) -> bool => p.startsWith("/") or (p.len >= 3 and p[1] == 58 and p[2] == 47)
+
 task path_join(a: str, b: str) -> str
-    when b.startsWith("/") or a == "" => give b
+    when is_abs_path(b) or a == "" => give b
     when a.endsWith("/") => give a + b
     give a + "/" + b
 end

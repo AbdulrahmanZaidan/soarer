@@ -48,7 +48,7 @@ end
 
 ## Install
 
-Requirements: macOS, Linux (x86_64 or arm64) or Windows (x86_64), and clang
+Requirements: macOS, Linux or Windows (x86_64 or arm64), and clang
 (`xcode-select --install` on macOS, `apt-get install clang` on Linux; on Windows LLVM and
 the Visual Studio Build Tools, see below). Windowed programs also need SDL2 (`brew install
 sdl2` or `apt-get install libsdl2-dev`).

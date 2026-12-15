@@ -124,7 +124,7 @@ def compile_case(path, text, timeout):
 def ir_ok(ir, tmp):
     ll = os.path.join(tmp, "case.ll")
     with open(ll, "w") as fh:
-        fh.write(ir)
+        fh.write(driver.for_clang(ir, "clang"))   # as the drivers hand it to this clang
     r = subprocess.run(["clang", "-c", "-O0", "-Wno-override-module", "-x", "ir", ll, "-o",
                         os.path.join(tmp, "case.o")], capture_output=True, text=True)
     return r.returncode == 0, r.stderr

@@ -4,7 +4,7 @@
 
 You need:
 
-- macOS (Apple silicon or Intel), Linux (x86_64 or arm64) or Windows (x86_64).
+- macOS (Apple silicon or Intel), Linux or Windows (x86_64 or arm64).
 - clang. On macOS it comes with the Xcode command-line tools: `xcode-select --install`.
   On Debian or Ubuntu: `sudo apt-get install clang`. On Windows: `winget install
   LLVM.LLVM`, and the Visual Studio Build Tools for the C libraries: `winget install
@@ -34,7 +34,7 @@ soarer --version
 ```
 
 Every change is tested on macOS (Apple silicon, and x86_64 through Rosetta), on Linux
-x86_64 and arm64, and on Windows x86_64 (GitHub's runners). See
+x86_64 and arm64, and on Windows x86_64 and arm64 (GitHub's runners). See
 [Platforms](tooling.md#platforms-and-cross-compiling).
 
 ## Your first program

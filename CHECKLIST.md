@@ -115,5 +115,5 @@ Last updated: 2026-12-15.
 | x86_64 (`--target`, `SOARER_TARGET`) | Tested | macOS x86_64 and Linux x86_64 builds pass the test suite and stress tests through Rosetta; example outputs identical to arm64. Not run on Intel/AMD hardware |
 | Linux CI jobs (x86_64 and arm64 runners) | Verified | `.github/workflows/ci.yml`, passing on GitHub |
 | Benchmarks on x86-64 | Verified | `benchmarks/RESULTS-x86_64.md`, GitHub runner (Intel Xeon) |
-| Windows support (x86_64) | Tested | runtime (threads, processes, files with UTF-8 paths, sockets, crash reports) and driver ported; CI: bootstrap, test suite in both modes, stress tests, packing and `install.ps1`. Windowed programs and toolchain tests not yet run on Windows |
+| Windows support (x86_64, arm64) | Tested | runtime and driver ported; CI on both: bootstrap, test suite in both modes, stress tests, toolchain tests (language server, VS Code extension, packages, PDB debug info, freestanding, leak checks, fuzzers), packing and `install.ps1`; SDL2 demos on x86_64. OpenGL and an interactive debugger session not tested on Windows |
 | Version control with meaningful commits | Verified | |

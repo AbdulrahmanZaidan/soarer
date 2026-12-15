@@ -184,7 +184,8 @@ done
 pass "allocators"
 # the runtime's number sort against qsort, sanitized when the C compiler can
 RT="$ROOT/runtime"
-if ! "$CC" -O1 -g -fsanitize=address,undefined -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" \
+# (not on Windows: the sanitizers' runtime DLLs are not on the PATH there)
+if [ -n "$WINDOWS" ] || ! "$CC" -O1 -g -fsanitize=address,undefined -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" \
      "$RT/soar_sys.c" "$RT/soar_net.c" -o "$TMP/sort_check" $RTLIBS 2>/dev/null; then
   "$CC" -O2 -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" "$RT/soar_sys.c" "$RT/soar_net.c" \
     -o "$TMP/sort_check" $RTLIBS

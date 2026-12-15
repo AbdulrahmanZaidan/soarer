@@ -79,7 +79,7 @@ and cached in `~/.cache/soarer`.
 | Linux, arm64 | every push on GitHub's `ubuntu-24.04-arm` runner: bootstrap, every test, tool test (including OpenGL demos on Mesa's software renderer under Xvfb), stress tests at 10x scale |
 | Linux, x86_64 | every push on GitHub's `ubuntu-24.04` runner: the same as arm64; the full benchmark set has been measured there ([results](../benchmarks/RESULTS-x86_64.md)) |
 | Windows, x86_64 | every push on GitHub's `windows-latest` runner: bootstrap from the seed with clang and the Microsoft C libraries (stages 1 and 2 identical), the test suite in debug and release builds, stress tests, and the release archive packed and installed with `install.ps1`. Not tested there yet: windowed programs (SDL2, OpenGL), the toolchain tests (formatter, language server, packages), the debugger. |
-| Windows, arm64 | not built yet |
+| Windows, arm64 | every push on GitHub's `windows-11-arm` runner (clang 22): the same as x86_64, without the SDL2 demos (SDL2's Visual C++ archive has no arm64 libraries) |
 
 Release archives are built for macOS (one universal binary for both CPUs) and for Linux
 on x86_64 and arm64; see [Releases](#releases) below.

@@ -47,11 +47,11 @@ Work that still needs doing in the code:
 
 Steps that need your accounts or decisions (they are ready, and wait on you):
 
-- **Publish a release.** The tags `v0.2.0` and `v0.3.0` are pushed: each builds and tests
-  the archives on every system and creates a draft release; pressing Publish on GitHub
-  makes it public, and the installer works from then on.
-- **Turn on the website.** In the repository's Settings > Pages, choose "GitHub Actions";
-  the website workflow then publishes the docs whenever a release is published.
+- **Releases.** 0.3.0 is published, and the installers fetch it; the `v0.2.0` release is
+  still a draft. Pushing a tag builds and tests the archives on every system and creates
+  a draft release, published by pressing Publish on GitHub.
+- **Website.** Live at https://abdulrahmanzaidan.github.io/soarer/, published from `master`
+  whenever the docs change.
 - **VS Code Marketplace.** The extension packs and installs locally; publishing it needs a
   Marketplace publisher account.
 - **A hosted package registry.** Packages come from a registry folder (which can be a

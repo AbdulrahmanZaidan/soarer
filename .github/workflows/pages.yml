@@ -1,10 +1,12 @@
 name: Website
 # Builds the documentation website (website/build.py) and publishes it with GitHub Pages
-# when a release is published, or when run by hand. Pages must be turned on for the
-# repository with "GitHub Actions" as its source (Settings > Pages).
+# when the docs change on master, or when run by hand. Pages must be turned on for the
+# repository with "GitHub Actions" as its source (Settings > Pages). It runs from master,
+# not from a release tag: Pages only accepts deployments from the default branch.
 on:
-  release:
-    types: [published]
+  push:
+    branches: [master]
+    paths: ["docs/**", "website/**", "README.md", "CHANGELOG.md", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:

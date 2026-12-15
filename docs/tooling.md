@@ -283,5 +283,5 @@ tag such as `v0.2.0` is pushed (after the test suite passes on each), checks tha
 matches the compiler's version, and creates a draft GitHub release with the archives and
 the matching section of `CHANGELOG.md` as notes. `install.sh` downloads the archive for
 the user's system from the latest release, checks its SHA-256 and installs it in
-`~/.soarer`. `.github/workflows/pages.yml` publishes the documentation website when a
-release is published.
+`~/.soarer`. `.github/workflows/pages.yml` publishes the documentation website
+(https://abdulrahmanzaidan.github.io/soarer/) whenever the docs change on `master`.

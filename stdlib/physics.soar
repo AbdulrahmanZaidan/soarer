@@ -1,5 +1,7 @@
--- physics: rigid bodies for games. Spheres, boxes and capsules fall under gravity,
--- collide, bounce, tip over, roll and come to rest on each other and on static bodies.
+-- physics: rigid bodies for games. Spheres, boxes, capsules and convex hulls fall under
+-- gravity, collide, bounce, tip over, roll and come to rest on each other, on static bodies
+-- and on triangle meshes (level geometry). Fast bodies are swept, so they cannot pass
+-- through thin ones.
 -- Bodies turn: each has an orientation and an angular velocity, and contacts push and
 -- twist them through the contact points. Joints tie bodies together: ball joints (chains,
 -- ragdolls), hinges with limits and motors (doors, wheels) and distance joints (ropes,

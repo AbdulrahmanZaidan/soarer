@@ -42,8 +42,11 @@ esac
 echo "stage 0: clang builds the seed ($ARCH)"
 gunzip -c "$SEED" > "$OUT/seed.ll"
 # LLVM 22 made llvm.coro.end return void (it gave i1): rewrite the seed's two uses for it
-printf 'declare void @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %%h) {\n  call void @llvm.coro.end(ptr %%h, i1 false, token none)\n  ret void\n}\n' > "$OUT/probe.ll"
-if "$CC" -c -x ir "$OUT/probe.ll" -o "$OUT/probe.o" -Wno-override-module >/dev/null 2>&1; then
+# (the i1 form is tried: if this clang rejects it, the seed gets the void form)
+printf 'declare i1 @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %%h) {\n  %%e = call i1 @llvm.coro.end(ptr %%h, i1 false, token none)\n  ret void\n}\n' > "$OUT/probe.ll"
+# (read and verified only: code generation would crash on a coro.end outside a coroutine)
+if ! "$CC" -S -emit-llvm -x ir "$OUT/probe.ll" -o "$OUT/probe.out" -Wno-override-module >/dev/null 2>&1; then
+  echo "stage 0: this clang wants llvm.coro.end to return void"
   sed -e 's/^declare i1 @llvm\.coro\.end(/declare void @llvm.coro.end(/' \
       -e 's/%[A-Za-z0-9_.]* = call i1 @llvm\.coro\.end(/call void @llvm.coro.end(/' \
       "$OUT/seed.ll" > "$OUT/seed2.ll" && mv "$OUT/seed2.ll" "$OUT/seed.ll"

@@ -100,8 +100,10 @@ def compile_case(path, text, timeout):
     """'ok' | 'error' | ('crash', traceback) | ('hang', None), plus the IR when ok."""
     rep = Reporter(stream=io.StringIO())
     rep.quiet = True
-    signal.signal(signal.SIGALRM, on_alarm)
-    signal.alarm(timeout)
+    # (Windows has no SIGALRM: no time limit there)
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, on_alarm)
+        signal.alarm(timeout)
     try:
         ir, _ = driver.compile_ir(path, rep, text=text, debug=True)
         return "ok", ir
@@ -115,7 +117,8 @@ def compile_case(path, text, timeout):
     except Exception:
         return ("crash", traceback.format_exc()), None
     finally:
-        signal.alarm(0)
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
 
 
 def ir_ok(ir, tmp):

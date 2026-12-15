@@ -109,12 +109,15 @@ task coro_end_void(o: Options) -> bool
     when exists(mark + ".i1") => give false
     make_dirs(cache_dir())
     probe = mark + ".probe.ll"
-    write_file(probe, "declare void @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %h) {\n" +
-               "  call void @llvm.coro.end(ptr %h, i1 false, token none)\n  ret void\n}\n")
-    res = process.output([cc, "-c", "-x", "ir", probe, "-o", mark + ".probe.o", "-Wno-override-module"])
+    -- the i1 form, as Soarer writes it: a clang that rejects it wants void
+    write_file(probe, "declare i1 @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %h) {\n" +
+               "  %e = call i1 @llvm.coro.end(ptr %h, i1 false, token none)\n  ret void\n}\n")
+    -- read and verified only: code generation would crash on a coro.end outside a coroutine
+    res = process.output([cc, "-S", "-emit-llvm", "-x", "ir", probe, "-o", mark + ".probe.o",
+                          "-Wno-override-module"])
     remove_quietly(probe)
     remove_quietly(mark + ".probe.o")
-    yes = res.status == 0
+    yes = res.status != 0
     write_file(mark + (when yes => ".void" otherwise ".i1"), "")
     give yes
 end

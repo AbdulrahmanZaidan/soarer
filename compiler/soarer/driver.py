@@ -238,10 +238,12 @@ def coro_end_void(cc):
         return False
     os.makedirs(cache_dir(), exist_ok=True)
     with open(mark + ".probe.ll", "w") as fh:
-        fh.write("declare void @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %h) {\n"
-                 "  call void @llvm.coro.end(ptr %h, i1 false, token none)\n  ret void\n}\n")
-    yes = subprocess.run([cc, "-c", "-x", "ir", mark + ".probe.ll", "-o", mark + ".probe.o",
-                          "-Wno-override-module"], capture_output=True).returncode == 0
+        # the i1 form, as Soarer writes it: a clang that rejects it wants void
+        fh.write("declare i1 @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %h) {\n"
+                 "  %e = call i1 @llvm.coro.end(ptr %h, i1 false, token none)\n  ret void\n}\n")
+    # read and verified only: code generation would crash on a coro.end outside a coroutine
+    yes = subprocess.run([cc, "-S", "-emit-llvm", "-x", "ir", mark + ".probe.ll", "-o", mark + ".probe.o",
+                          "-Wno-override-module"], capture_output=True).returncode != 0
     for ext in (".probe.ll", ".probe.o"):
         if os.path.exists(mark + ext):
             os.remove(mark + ext)

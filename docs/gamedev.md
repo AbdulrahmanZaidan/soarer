@@ -202,6 +202,43 @@ hinge.lower = radians(-90.0)
 hinge.upper = radians(90.0)
 ```
 
+### Level geometry and convex shapes
+
+`mesh_body(pos, verts, tris)` makes a static body of triangles: ground with hills, ramps,
+rooms, a level loaded from a file. `verts` are points in the body's own space and `tris`
+three indices per triangle, counter-clockwise seen from the side bodies rest on; only that
+side holds them, so a body below a floor can rise through it. Spheres, capsules, boxes and
+hulls collide with meshes, rays hit them, and the character controller walks on them. Each
+triangle's bounds are kept, so only the triangles near a body are tested; two meshes never
+collide with each other.
+
+`hull_body(pos, points, mass)` makes a convex body: the convex hull of the points (around
+the body's centre). It falls, tumbles and stacks like a box, against every kind of body;
+it turns with the inertia of its bounding box. Building a hull looks at every plane through
+three of the points, so it is meant for shapes of up to a few dozen points (rocks, wedges,
+bevelled crates, gems). `convex_hull(points)` gives the hull itself (`verts`, `faces`,
+`normals`, `edges`).
+
+```soarer
+use math
+use physics
+
+world = PhysicsWorld()
+ground = [Vec3(-10.0, 0.0, -10.0), Vec3(10.0, 0.0, -10.0), Vec3(10.0, 0.0, 10.0), Vec3(-10.0, 0.0, 10.0)]
+world.add(mesh_body(Vec3(0.0, 0.0, 0.0), ground, [0, 2, 1, 0, 3, 2]))
+wedge = [Vec3(-0.5, -0.5, -0.5), Vec3(0.5, -0.5, -0.5), Vec3(-0.5, 0.5, -0.5),
+         Vec3(-0.5, -0.5, 0.5), Vec3(0.5, -0.5, 0.5), Vec3(-0.5, 0.5, 0.5)]
+w = world.add(hull_body(Vec3(0.0, 2.0, 0.0), wedge))
+loop 240 times
+    world.step(1.0 / 60.0)
+end
+show round(world.bodies[w].pos.y * 100.0) / 100.0      -- 0.5: resting on a face
+```
+
+Fast bodies are swept (`continuous`, on by default): a body that moves more than half its
+smallest size in one step is cast along its path against the other bodies first, and stops
+where it first touches one, so a bullet-fast ball cannot pass through a thin wall.
+
 ### Character controller
 
 `Character(world, pos, radius, half_height)` is a capsule that walks rather than tumbles:
@@ -254,9 +291,10 @@ end
 show round(world.bodies[ball].pos.y * 100.0) / 100.0   -- 0.5: resting on the ground
 ```
 
-Limits, for now: only spheres, boxes and capsules (no convex hulls or triangle meshes as
-bodies), and there is no continuous collision detection, so a small body moving more than its own size in one step
-can pass through a thin one. Use a smaller step for fast projectiles. The solver does not
+Limits, for now: the sweep of a fast body treats it as a ball of its smallest size, and
+only its movement, not its turning, is swept; a capsule touches a hull at its ends and its
+point nearest the hull's centre; a box or hull meets a mesh only at its own corners (a
+small mesh spike can poke into a box). The solver does not
 carry impulses from one step to the next, so tall stacks settle a few centimetres off
 straight before they sleep; raise `iterations` (20 by default) for stiffer stacks. The
 pass that pushes overlapping bodies apart moves them without changing their velocities,

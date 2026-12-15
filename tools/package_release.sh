@@ -104,7 +104,7 @@ fi
 TRY="$WORK/try"
 mkdir -p "$TRY"
 if [ "$OS" = windows ]; then
-  (cd "$TRY" && unzip -q "$OUTDIR/$ARCHIVE")
+  (cd "$TRY" && powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$OUTDIR/$ARCHIVE")' -DestinationPath '.'")
 else
   (cd "$TRY" && tar -xzf "$OUTDIR/$ARCHIVE")
 fi

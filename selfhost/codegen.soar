@@ -20,6 +20,7 @@ shape CgOptions
     triple: str = ""
     arch: str = ""
     source: str = "main.soar"
+    codeview: bool = false      -- debug info for Windows debuggers (CodeView, in the PDB)
 end
 
 -- a value that must be released at the end of the statement
@@ -1250,7 +1251,12 @@ object CodeGen
             v1 = md("!{i32 7, !\"Dwarf Version\", i32 4}")
             v2 = md("!{i32 2, !\"Debug Info Version\", i32 3}")
             parts.push("!llvm.dbg.cu = !{$di_cu}")
-            parts.push("!llvm.module.flags = !{$v1, $v2}")
+            when opts.codeview
+                v3 = md("!{i32 2, !\"CodeView\", i32 1}")
+                parts.push("!llvm.module.flags = !{$v1, $v2, $v3}")
+            otherwise
+                parts.push("!llvm.module.flags = !{$v1, $v2}")
+            end
         end
         push_all(parts, mds)
         give join(parts, "\n") + "\n"

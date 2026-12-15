@@ -7,7 +7,11 @@ on:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
@@ -27,13 +31,16 @@ jobs:
         run: bin/soarer test
       - name: Test suite (release builds)
         run: bin/soarer test --release
-      - name: SDL2 (the development archive for Visual C++)
+      - name: SDL2 (the development archive for Visual C++; it has no arm64 libraries)
+        if: matrix.os == 'windows-latest'
         run: |
           curl -fsSL -o "$RUNNER_TEMP/sdl2.zip" https://github.com/libsdl-org/SDL/releases/download/release-2.30.10/SDL2-devel-2.30.10-VC.zip
           (cd "$RUNNER_TEMP" && powershell -NoProfile -Command "Expand-Archive -Path sdl2.zip -DestinationPath .")
           echo "SDL2_DIR=$(cygpath -w "$RUNNER_TEMP/SDL2-2.30.10")" >> "$GITHUB_ENV"
       - name: Toolchain tests (formatter, language server, packages, demos with SDL2, self-hosting)
-        run: SOARER_SKIP_GPU=1 tests/tools/run_tools_tests.sh
+        run: |
+          [ "${{ matrix.os }}" = windows-latest ] || export SOARER_SKIP_SDL=1
+          SOARER_SKIP_GPU=1 tests/tools/run_tools_tests.sh
       - name: Stress tests
         run: python tests/fuzz/stress.py
       - name: Pack and try the archive
@@ -47,5 +54,5 @@ jobs:
           & "$env:RUNNER_TEMP\soarer-install\0.2.0\bin\soarer.exe" run examples/hello.soar
       - uses: actions/upload-artifact@v4
         with:
-          name: package-windows
+          name: package-${{ matrix.os }}
           path: dist/*

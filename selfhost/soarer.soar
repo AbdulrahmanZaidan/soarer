@@ -381,7 +381,8 @@ task generate_ir(comp: Compilation, path: str, o: Options, debug: bool, dwarf: b
     arch = when t != "" => t.split("-")[0] otherwise process.host_arch()
     triple = when o.freestanding => o.target otherwise ""
     opts = CgOptions(debug: debug, dwarf: dwarf, freestanding: o.freestanding, triple: triple,
-                     source: last_part(path), arch: arch)
+                     source: last_part(path), arch: arch,
+                     codeview: not o.freestanding and target_os(o) == "windows")
     cg = CodeGen(ch, opts, comp.prog.paths, comp.prog.texts, comp.home.stdlib, comp.cwd)
     cg.debug = debug
     ir = ""
@@ -509,7 +510,7 @@ task sdl_lib_dir(lib: str) -> str
     root = env(lib + "_DIR") ?? ""
     when root == "" => give ""
     root = root.replace("\\", "/")
-    each sub in ["lib/x64", "lib", ""]
+    each sub in [when process.host_arch() == "aarch64" => "lib/arm64" otherwise "lib/x64", "lib", ""]
         d = when sub == "" => root otherwise path_join(root, sub)
         when exists(path_join(d, lib + ".lib")) => give d
     end
@@ -799,11 +800,13 @@ task build_freestanding(home: Home, path: str, output: str, o: Options)
         skip_nothing()
     end
     when res.status != 0 => fail "freestanding build failed:\n" + res.text.trim()
-    nm = process.output(["nm", "-u", output])
+    nm = process.output([when on_path("nm") => "nm" otherwise "llvm-nm", "-u", output])
     undefined: [str] = []
     each w in nm.text.split("\n")
         s = w.trim()
         when s == "" => skip
+        -- weak symbols ("w", "v": COFF lists them as undefined) have a default in the object
+        when s.startsWith("w ") or s.startsWith("v ") => skip
         when s.startsWith("U ") => s = s[2..<s.len].trim()
         name = when s.startsWith("_") => s[1..<s.len] otherwise s
         when not undefined.contains(name) => undefined.push(name)

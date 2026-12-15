@@ -12,10 +12,15 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/bootstrap"
 CC="${SOARER_CC:-clang}"
-case "$(uname -m)" in
+CPU="$(uname -m)"
+case "$(uname -s)" in
+  # Windows on Arm runs Git Bash as x86_64: what counts is the CPU clang compiles for
+  MINGW*|MSYS*|CYGWIN*) CPU="$("$CC" -dumpmachine | cut -d- -f1)" ;;
+esac
+case "$CPU" in
   arm64|aarch64) ARCH=aarch64 ;;
   x86_64|amd64) ARCH=x86_64 ;;
-  *) echo "bootstrap: no seed for this CPU ($(uname -m)); build with the Python toolchain instead:" >&2
+  *) echo "bootstrap: no seed for this CPU ($CPU); build with the Python toolchain instead:" >&2
      echo "  bin/soarer build --release selfhost/soarer.soar -o build/soarer" >&2
      exit 1 ;;
 esac

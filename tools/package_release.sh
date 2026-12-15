@@ -23,7 +23,8 @@ case "$(uname -s)" in
       *) ARCH=x86_64 ;;
     esac ;;
   MINGW*|MSYS*|CYGWIN*) OS=windows
-    case "$(uname -m)" in
+    # Git Bash runs as x86_64 on Windows on Arm: ask clang which CPU it builds for
+    case "$(clang -dumpmachine | cut -d- -f1)" in
       arm64|aarch64) ARCH=arm64 ;;
       *) ARCH=x86_64 ;;
     esac ;;

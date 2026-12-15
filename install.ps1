@@ -1,4 +1,4 @@
-# Installs a released Soarer toolchain on Windows (x86_64):
+# Installs a released Soarer toolchain on Windows (x86_64 or arm64):
 #
 #   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.ps1 | iex"
 #
@@ -13,7 +13,6 @@ $ErrorActionPreference = "Stop"
 $Repo = "AbdulrahmanZaidan/soarer"
 $Dir = if ($env:SOARER_INSTALL_DIR) { $env:SOARER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Soarer" }
 $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x86_64" }
-if ($Arch -ne "x86_64") { throw "install: no Windows release for $Arch yet (x86_64 only)" }
 
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("soarer-install-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Tmp | Out-Null

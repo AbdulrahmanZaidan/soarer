@@ -75,6 +75,13 @@ if command -v atos >/dev/null && command -v nm >/dev/null; then
   addr=$(nm "$TMP/oopg" | awk '/Dog.sound/ {print "0x"$1; exit}')
   atos -o "$TMP/oopg.dSYM/Contents/Resources/DWARF/oopg" -l 0x100000000 "$addr" | grep -q "oop.soar:"
 fi
+# on Windows the debug info is CodeView in a PDB: function names and Soarer source lines
+if [ -n "$WINDOWS" ] && command -v llvm-pdbutil >/dev/null 2>&1; then
+  llvm-pdbutil dump --symbols "$TMP/oopg.pdb" > "$TMP/pdb.txt"
+  grep -q "Dog.sound" "$TMP/pdb.txt" || { echo "no Dog.sound in the PDB"; head -40 "$TMP/pdb.txt"; exit 1; }
+  llvm-pdbutil dump --l "$TMP/oopg.pdb" | grep -qi "oop.soar" || { echo "no oop.soar lines in the PDB"; exit 1; }
+  pass "debug info (PDB: names and source lines)"
+fi
 # every run test also builds and runs correctly as a debugger build (-g, -O0)
 for t in "$ROOT"/tests/run/*.soar; do
   b="${t%.soar}"
@@ -154,12 +161,15 @@ pass "memory (leak check, cycles)"
 "$PY" "$ROOT/tests/fuzz/stress.py" > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
 pass "fuzz and stress (short pass)"
 
-# headless demos (SDL dummy video driver + software renderer)
-export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
-for demo in window_input comet_garden render3d ecs_swarm scene_picking physics_playground character_walk; do
-  SOARER_FRAMES=20 SWARM=2000 COMET_BOT=1 "$SOARER" run --release "examples/games/$demo.soar" > "$TMP/$demo.txt"
-done
-pass "demos (headless)"
+# headless demos (SDL dummy video driver + software renderer); SOARER_SKIP_SDL=1 where
+# there is no SDL2
+if [ -z "$SOARER_SKIP_SDL" ]; then
+  export SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software
+  for demo in window_input comet_garden render3d ecs_swarm scene_picking physics_playground character_walk; do
+    SOARER_FRAMES=20 SWARM=2000 COMET_BOT=1 "$SOARER" run --release "examples/games/$demo.soar" > "$TMP/$demo.txt"
+  done
+  pass "demos (headless)"
+fi
 for mode in "" --release; do
   "$SOARER" run $mode examples/games/allocators.soar > "$TMP/alloc.txt"
   grep -q "blocks in use after run: 0" "$TMP/alloc.txt"

@@ -193,7 +193,9 @@ def generate(cg, reporter):
 def compile_ir(path, reporter, text=None, debug=True, dwarf=False):
     prog, ch = frontend(path, reporter, text, debug)
     cg = CodeGen(ch, {"debug": debug, "source": os.path.basename(path), "dwarf": dwarf,
-                      "arch": (hosted_target() or platform.machine()).split("-")[0]})
+                      "arch": (hosted_target() or platform.machine()).split("-")[0],
+                      "codeview": "windows" in (hosted_target() or sys.platform)
+                                  or sys.platform == "win32"})
     ir = generate(cg, reporter)
     reporter.check()
     return ir, ch
@@ -325,8 +327,15 @@ def build_freestanding(path, output, reporter=None, target=None, emit_ir=None):
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode != 0:
                 raise CompileError("freestanding build failed:\n" + res.stderr.strip())
-        nm = subprocess.run(["nm", "-u", output], capture_output=True, text=True).stdout.split()
-        undefined = sorted({s.lstrip("_") if s.startswith("_") else s for s in nm})
+        nm_tool = "nm" if shutil.which("nm") else "llvm-nm"
+        names = []
+        for line in subprocess.run([nm_tool, "-u", output], capture_output=True, text=True).stdout.splitlines():
+            line = line.strip()
+            # weak symbols ("w", "v": COFF lists them as undefined) have a default in the object
+            if not line or line.startswith(("w ", "v ")):
+                continue
+            names.append(line[2:].strip() if line.startswith("U ") else line)
+        undefined = sorted({s[1:] if s.startswith("_") else s for s in names})
         # compiler-rt / libgcc helpers (64-bit division on 32-bit targets, soft float) are
         # provided by every bare-metal toolchain
         helper = re.compile(r"^_?_(aeabi_|(u?(div|mod)|mul|ashl|ashr|lshr)[dt]i3|.*[sdt]f[0-9]?$|fix|float|extend|trunc)")

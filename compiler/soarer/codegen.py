@@ -971,7 +971,11 @@ class CodeGen:
             self.di_finish_unit()
             v1 = self.md('!{i32 7, !"Dwarf Version", i32 4}')
             v2 = self.md('!{i32 2, !"Debug Info Version", i32 3}')
-            parts += [f"!llvm.dbg.cu = !{{{self.di_cu}}}", f"!llvm.module.flags = !{{{v1}, {v2}}}"]
+            if self.opts.get("codeview"):  # debug info for Windows debuggers (CodeView, in the PDB)
+                v3 = self.md('!{i32 2, !"CodeView", i32 1}')
+                parts += [f"!llvm.dbg.cu = !{{{self.di_cu}}}", f"!llvm.module.flags = !{{{v1}, {v2}, {v3}}}"]
+            else:
+                parts += [f"!llvm.dbg.cu = !{{{self.di_cu}}}", f"!llvm.module.flags = !{{{v1}, {v2}}}"]
         parts += self.mds
         return "\n".join(parts) + "\n"
 

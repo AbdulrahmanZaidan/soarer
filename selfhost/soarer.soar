@@ -863,6 +863,12 @@ task parse_args(argv: [str]) -> Options
         end
         k += 1
     end
+    -- Windows paths may use "\\"; the compiler works with "/" (which Windows accepts)
+    when process.host_os() == "windows"
+        o.file = o.file.replace("\\", "/")
+        o.output = o.output.replace("\\", "/")
+        o.emit_ir = o.emit_ir.replace("\\", "/")
+    end
     give o
 end
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 (in progress)
+
+- Windows (x86_64): the runtime (threads, locks, processes through CreateProcessW, files
+  with UTF-8 paths, Winsock, crash and stack-overflow reports, stack traces from the PDB
+  of debug builds) and the compiler driver (`.exe` names, PATH with `;`, drive letters,
+  USERPROFILE and TEMP, linking with LLD and the Microsoft C libraries) work on Windows.
+  The compiler builds itself there from the same x86_64 seed; the test suite passes in
+  debug and release builds. Release archives for Windows (`.zip`) and `install.ps1`.
+- `fs.temp_dir()`: the folder for temporary files on every system.
+- `.gitattributes`: text files keep `\n` line endings in a Windows checkout.
+- Faster: `str(x)` of a string returns it instead of copying it (`join` of strings no
+  longer copies every element: `records` 13% faster), and the runtime keeps up to 8192
+  freed small blocks per size class instead of 256 (`trees` 21% faster, now faster than
+  the C version on an M4; peak memory unchanged).
 ## 0.2.0 (2026-12-15)
 
 - Distribution: release archives for macOS (one universal binary for arm64 and x86_64)

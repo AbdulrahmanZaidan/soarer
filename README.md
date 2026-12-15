@@ -48,13 +48,24 @@ end
 
 ## Install
 
-Requirements: macOS or Linux (x86_64 or arm64) and clang (`xcode-select --install` on
-macOS, `apt-get install clang` on Linux). Windowed programs also need SDL2 (`brew install
-sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
+Requirements: macOS, Linux (x86_64 or arm64) or Windows (x86_64), and clang
+(`xcode-select --install` on macOS, `apt-get install clang` on Linux; on Windows LLVM and
+the Visual Studio Build Tools, see below). Windowed programs also need SDL2 (`brew install
+sdl2` or `apt-get install libsdl2-dev`).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.sh | sh
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.ps1 | iex"
+```
+
+Soarer on Windows compiles through clang and links with the Microsoft C libraries:
+`winget install LLVM.LLVM` and `winget install Microsoft.VisualStudio.2022.BuildTools`
+(with "Desktop development with C++").
 
 The script downloads the release archive for your system from
 [Releases](https://github.com/AbdulrahmanZaidan/soarer/releases), checks its SHA-256, puts

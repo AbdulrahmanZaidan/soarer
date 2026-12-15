@@ -78,7 +78,8 @@ and cached in `~/.cache/soarer`.
 | macOS, x86_64 | test suite, stress tests and examples built with `--target x86_64-apple-macos13` and run through Rosetta 2, outputs identical to arm64 |
 | Linux, arm64 | every push on GitHub's `ubuntu-24.04-arm` runner: bootstrap, every test, tool test (including OpenGL demos on Mesa's software renderer under Xvfb), stress tests at 10x scale |
 | Linux, x86_64 | every push on GitHub's `ubuntu-24.04` runner (Intel Xeon): the same as arm64; the full benchmark set has been measured there ([results](../benchmarks/RESULTS-x86_64.md)) |
-| Windows | not supported yet |
+| Windows, x86_64 | every push on GitHub's `windows-latest` runner: bootstrap from the seed with clang and the Microsoft C libraries (stages 1 and 2 identical), the test suite in debug and release builds, stress tests, and the release archive packed and installed with `install.ps1`. Not tested there yet: windowed programs (SDL2, OpenGL), the toolchain tests (formatter, language server, packages), the debugger. |
+| Windows, arm64 | not built yet |
 
 Release archives are built for macOS (one universal binary for both CPUs) and for Linux
 on x86_64 and arm64; see [Releases](#releases) below.

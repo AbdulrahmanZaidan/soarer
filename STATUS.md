@@ -15,9 +15,9 @@ that is checked, and what is still missing before it could be a language people 
 | Standard library | 15 modules, 5,400 lines: prelude, math, fs, json, net, time, process, window (SDL2), gl, ecs, memory, mesh, spatial, scene, physics | Run tests, documentation examples compiled and run, headless demos with screenshots |
 | Game foundations | Transforms, culling, picking, meshes and OBJ loading, a broad-phase grid, a scene graph, rigid-body physics (spheres, boxes and capsules that turn, joints, sleeping), a character controller, a fixed time step | Physics tests check resting, stacking, conservation laws, tipping, rolling, joints, ropes, springs, a ragdoll and the character on stairs, slopes and platforms; demos run headless in CI |
 | Tools | `build`, `run`, `check`, `test`, `format`, `lint`, `docs`, `repl`, `lsp`, `debug`, `profile`, `bench`, and a package manager (`new`, `add`, `remove`, `update`, `publish`); a VS Code extension | The native tools must give the same results as the Python ones (formatting 459 files, linting, docs pages, REPL sessions, language-server requests) |
-| Platforms | macOS (Apple silicon; x86_64 through Rosetta), Linux x86_64 and arm64 | CI on every push on all three; the Linux jobs bootstrap with no Python |
-| Performance | Within a few percent of C on numeric code; behind C by 1.2x to 1.7x on allocation-heavy programs | 9 benchmarks against C, C++, Rust, Go and Python, outputs compared, on an Apple M4 ([results](benchmarks/RESULTS.md)) and on an Intel Xeon x86-64 runner ([results](benchmarks/RESULTS-x86_64.md)); every optimization kept or dropped is in [docs/performance.md](docs/performance.md) |
-| Distribution | Release archives (macOS universal, Linux x86_64 and arm64), an installer with checksum checks, a draft-release workflow, a website workflow | The packing script unpacks each archive and tries it as a user would; the installer was tried on a local archive |
+| Platforms | macOS (Apple silicon; x86_64 through Rosetta), Linux x86_64 and arm64, Windows x86_64 | CI on every push on all four; the Linux and Windows jobs bootstrap from the seed with no Python. On Windows the test suite (debug and release) and the stress tests pass; windowed programs, the toolchain tests and the debugger are not tested there yet |
+| Performance | On an Apple M4: within a few percent of C on numeric code; faster than the C versions of `sort`, `strings_maps` and `trees`; behind C by 1.1x to 1.5x on `entities`, `records` and `ecs_world`. Not faster than C in general: both go through LLVM | 9 benchmarks against C, C++, Rust, Go and Python, outputs compared, on an Apple M4 ([results](benchmarks/RESULTS.md)) and on an Intel Xeon x86-64 runner ([results](benchmarks/RESULTS-x86_64.md)); every optimization kept or dropped is in [docs/performance.md](docs/performance.md) |
+| Distribution | Release archives (macOS universal, Linux x86_64 and arm64, Windows x86_64), installers with checksum checks (`install.sh`, `install.ps1`), a draft-release workflow, a website workflow | The packing script unpacks each archive and tries it as a user would; CI installs the Windows archive with `install.ps1` and runs a program |
 | Documentation | 11 guides, 18,800 words, and a generated website | Every code example in the docs is compiled and run by the tool tests |
 
 ## What it is ready for
@@ -25,16 +25,19 @@ that is checked, and what is still missing before it could be a language people 
 Learning to program, small tools and scripts, simulations, game prototypes and
 experiments with the engine pieces above, and people who want to read or work on a
 self-hosting compiler. It is not ready for production systems, or for anything that needs
-Windows, a stable language, or a library ecosystem.
+a stable language or a library ecosystem.
 
 ## What is missing
 
 Work that still needs doing in the code:
 
-- **Windows.** Not started: the runtime, the build driver and the window module assume a
-  Unix system. This is the largest gap for a language meant for everyone.
-- **Performance of allocation-heavy code**, especially on x86-64 (`records` 1.73x and
-  `trees` 1.43x C there). These have not been profiled on x86-64 yet.
+- **Windows, the rest.** The compiler, runtime and test suite work on Windows x86_64.
+  Not yet tested there: windowed programs (SDL2 and OpenGL), the formatter, language
+  server and package tests, and debugging. Stack traces of panics need a debug build
+  (they read a PDB). There is no Windows arm64 build yet.
+- **Performance of allocation-heavy code**: `ecs_world` is 1.5x C on the M4 (loads
+  repeated after bounds checks), and on x86-64 `records` and `trees` were 1.73x and 1.43x
+  C before the latest runtime changes; the x86-64 table has not been measured again.
 - **Cycles** are not collected; programs must break them with `Weak` (documented).
 - **Physics**: no continuous collision detection, no convex-hull or triangle-mesh bodies.
 - **Debugging** works through lldb or gdb with a formatter for Soarer values, but has had

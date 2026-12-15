@@ -337,6 +337,25 @@ both compilers.
 
 The output is byte-identical. C took about 110 ms in the same session.
 
+### Keeping more freed small blocks (runtime)
+
+The runtime kept at most 256 freed blocks per size class and thread. `trees` frees a
+whole tree (up to 2^16 nodes) and then builds one of the same size, so nearly all of its
+frees and allocations still went to `free` and `malloc`, which were the top of its
+profile. The limit is now 8192. The blocks kept are ones the program had allocated
+anyway, so its peak memory does not grow: it measured the same for `trees`, `records` and
+`strings_maps` (17.8, 110.8 and 19.0 MB).
+
+| Apple M4, median of 15, interleaved | Before | After |
+|---|---|---|
+| trees | 328 ms | 258 ms |
+| records | 160 ms | 157 ms |
+| strings_maps | 59.8 ms | 60.1 ms |
+| ecs_world | 45.2 ms | 44.9 ms |
+| sort | 44.2 ms | 44.3 ms |
+
+C took about 333 ms for `trees` in the same session: Soarer is now faster there.
+
 ## Tried and not kept
 
 ### Telling LLVM that object pointers can be read early

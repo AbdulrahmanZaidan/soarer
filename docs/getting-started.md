@@ -4,9 +4,11 @@
 
 You need:
 
-- macOS (Apple silicon or Intel) or Linux (x86_64 or arm64). Windows is not supported yet.
+- macOS (Apple silicon or Intel), Linux (x86_64 or arm64) or Windows (x86_64).
 - clang. On macOS it comes with the Xcode command-line tools: `xcode-select --install`.
-  On Debian or Ubuntu: `sudo apt-get install clang`.
+  On Debian or Ubuntu: `sudo apt-get install clang`. On Windows: `winget install
+  LLVM.LLVM`, and the Visual Studio Build Tools for the C libraries: `winget install
+  Microsoft.VisualStudio.2022.BuildTools` (choose "Desktop development with C++").
 - SDL2, only for windowed programs: `brew install sdl2`, or `sudo apt-get install libsdl2-dev`
   (add `libgl-dev` for the OpenGL demos).
 
@@ -16,7 +18,14 @@ Then install a release:
 curl -fsSL https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.sh | sh
 ```
 
-It puts Soarer in `~/.soarer` and prints the line that adds it to your `PATH`. Or build
+It puts Soarer in `~/.soarer` and prints the line that adds it to your `PATH`. On
+Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.ps1 | iex"
+```
+
+which installs it in `%LOCALAPPDATA%\Soarer` and adds it to your user `PATH`. Or build
 it from source: clone the repository, run `bootstrap/build.sh` (clang only, no Python) and
 put the repository's `bin` folder on your `PATH`.
 
@@ -24,8 +33,8 @@ put the repository's `bin` folder on your `PATH`.
 soarer --version
 ```
 
-Every change is tested on macOS (Apple silicon, and x86_64 through Rosetta) and on Linux
-x86_64 and arm64 (GitHub's runners). See
+Every change is tested on macOS (Apple silicon, and x86_64 through Rosetta), on Linux
+x86_64 and arm64, and on Windows x86_64 (GitHub's runners). See
 [Platforms](tooling.md#platforms-and-cross-compiling).
 
 ## Your first program

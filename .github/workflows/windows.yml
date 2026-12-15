@@ -27,3 +27,18 @@ jobs:
         run: bin/soarer test
       - name: Test suite (release builds)
         run: bin/soarer test --release
+      - name: Stress tests
+        run: python tests/fuzz/stress.py
+      - name: Pack and try the archive
+        run: tools/package_release.sh dist
+      - name: Install the archive with install.ps1
+        shell: pwsh
+        run: |
+          $env:SOARER_ARCHIVE = (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName
+          $env:SOARER_INSTALL_DIR = "$env:RUNNER_TEMP\soarer-install"
+          ./install.ps1
+          & "$env:RUNNER_TEMP\soarer-install\0.2.0\bin\soarer.exe" run examples/hello.soar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows
+          path: dist/*

@@ -16,6 +16,11 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOARER = os.path.join(ROOT, "bin", "soarer")
+EXE = ""
+if os.name == "nt":
+    # bin/soarer is a shell script; on Windows run the compiler itself
+    SOARER = os.path.join(ROOT, "build", "soarer.exe")
+    EXE = ".exe"
 
 
 def lcg(seed):
@@ -580,7 +585,7 @@ def main():
             fh.write(src.replace("{N}", str(n)))
         for mode in ([], ["--release"]):
             label = f"{name} ({'release' if mode else 'debug'}, n={n})"
-            exe = path[:-5] + ("_r" if mode else "_d")
+            exe = path[:-5] + ("_r" if mode else "_d") + EXE
             b = subprocess.run([SOARER, "build", "-q", path, "-o", exe] + mode, capture_output=True, text=True)
             if b.returncode != 0:
                 print(f"FAIL {label}: build failed\n{b.stdout}{b.stderr}"[:3000])

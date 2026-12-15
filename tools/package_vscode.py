@@ -82,7 +82,8 @@ def referenced_paths(pkg):
         out.append(pkg["icon"])
     for l in c.get("languages", []):
         out += list(l.get("icon", {}).values())
-    return [os.path.normpath(p) for p in out]
+    # package paths always use "/", on Windows too
+    return [os.path.normpath(p).replace(os.sep, "/") for p in out]
 
 
 def check(path, pkg):
@@ -109,7 +110,7 @@ def main():
     a = ap.parse_args()
     pkg = json.load(open(os.path.join(EXT, "package.json")))
     for p in referenced_paths(pkg):
-        if p not in [os.path.normpath(f) for f in FILES]:
+        if p not in [os.path.normpath(f).replace(os.sep, "/") for f in FILES]:
             sys.exit(f"package.json refers to {p}; add it to FILES in {__file__}")
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, f"{pkg['name']}-{pkg['version']}.vsix")

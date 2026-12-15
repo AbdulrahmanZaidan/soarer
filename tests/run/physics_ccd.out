@@ -1,0 +1,6 @@
+slow, swept: true
+slow, not swept: true
+fast, swept: true
+fast, not swept: false
+floor held: true
+capsule held: true

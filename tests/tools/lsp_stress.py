@@ -21,11 +21,15 @@ MAX_DOCS = 8
 
 
 def rss_kb(pid):
+    if os.name == "nt":  # no ps: memory is not watched on Windows
+        return 0
     out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout
     return int(out.strip() or 0)
 
 
 def children(pid):
+    if os.name == "nt":  # no worker processes on Windows: the server analyses in process
+        return []
     out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout
     return [int(x) for x in out.split()]
 

@@ -1,0 +1,101 @@
+-- Triangle-mesh bodies (std physics): a floor and a ramp made of triangles hold spheres,
+-- capsules and boxes; a ball rolls down the ramp; rays and the character controller see
+-- the mesh; a fast ball does not pass through it; a body below a triangle passes up.
+use physics
+use math
+
+task r2(x: float) -> float => round(x * 100.0) / 100.0
+
+-- a 10 x 10 m floor of 2 x 10 x 10 triangles at y = 0, and a ramp rising along +x
+task floor_mesh() -> ([Vec3], [int])
+    verts: [Vec3] = []
+    tris: [int] = []
+    n = 10
+    loop i from 0 to n
+        loop j from 0 to n
+            verts.push(Vec3(i as float - 5.0, 0.0, j as float - 5.0))
+        end
+    end
+    loop i from 0 until n
+        loop j from 0 until n
+            a = i * (n + 1) + j
+            b = a + n + 1
+            -- counter-clockwise seen from above
+            each k in [a, a + 1, b, b, a + 1, b + 1]
+                tris.push(k)
+            end
+        end
+    end
+    give (verts, tris)
+end
+
+task world_with_floor() -> PhysicsWorld
+    w = PhysicsWorld()
+    m = floor_mesh()
+    w.add(mesh_body(Vec3(0.0, 0.0, 0.0), m.0, m.1))
+    give w
+end
+
+task run(w: PhysicsWorld, seconds: float)
+    loop (seconds * 60.0) as int times
+        w.step(1.0 / 60.0)
+    end
+end
+
+w = world_with_floor()
+ball = w.add(sphere_body(Vec3(0.3, 3.0, 0.7), 0.5))
+cap = w.add(capsule_body(Vec3(-2.0, 3.0, 1.0), 0.3, 0.6))
+w.bodies[cap].rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(80.0))
+crate = w.add(box_body(Vec3(2.0, 3.0, -1.0), Vec3(0.5, 0.5, 0.5)))
+w.bodies[crate].rot = quat_euler(0.3, 0.2, 0.1)
+run(w, 4.0)
+show "ball rests at:", r2(w.bodies[ball].pos.y)
+show "capsule lies at:", r2(w.bodies[cap].pos.y)
+show "box rests at:", r2(w.bodies[crate].pos.y), "upright:", abs(w.bodies[crate].axis(1).y) > 0.99 or abs(w.bodies[crate].axis(0).y) > 0.99 or abs(w.bodies[crate].axis(2).y) > 0.99
+show "settled:", w.kinetic_energy() < 0.01
+
+-- a ramp: two triangles rising 2 m over 4 m along x, a ball rolls down toward -x
+rw = PhysicsWorld()
+m = floor_mesh()
+rw.add(mesh_body(Vec3(0.0, 0.0, 0.0), m.0, m.1))
+ramp = [Vec3(0.0, 0.0, -2.0), Vec3(4.0, 2.0, -2.0), Vec3(4.0, 2.0, 2.0), Vec3(0.0, 0.0, 2.0)]
+rw.add(mesh_body(Vec3(0.0, 0.0, 0.0), ramp, [0, 2, 1, 0, 3, 2]))
+rb = rw.add(sphere_body(Vec3(3.5, 2.6, 0.0), 0.3))
+run(rw, 2.0)
+show "rolled down the ramp:", rw.bodies[rb].pos.x < 0.5, "on the floor:", abs(rw.bodies[rb].pos.y - 0.3) < 0.05
+
+-- rays
+hit = w.raycast(Ray(Vec3(4.5, 5.0, 4.5), Vec3(0.0, -1.0, 0.0)))
+when hit != empty
+    show "ray down hits body", hit.0, "at", r2(hit.1)
+end
+show "ray from below passes:", w.raycast(Ray(Vec3(4.5, -1.0, 4.5), Vec3(0.0, 1.0, 0.0))) == empty
+
+-- a fast ball does not pass through the mesh; one below it rises through (one-sided)
+fw = world_with_floor()
+fw.gravity = Vec3(0.0, 0.0, 0.0)
+fast = sphere_body(Vec3(0.2, 8.0, 0.2), 0.2)
+fast.vel = Vec3(0.0, -300.0, 0.0)
+fi = fw.add(fast)
+up = sphere_body(Vec3(-3.0, -2.0, -3.0), 0.2)
+up.vel = Vec3(0.0, 5.0, 0.0)
+ui = fw.add(up)
+run(fw, 1.0)
+show "fast ball held:", fw.bodies[fi].pos.y > 0.0, "ball from below passed:", fw.bodies[ui].pos.y > 1.0
+
+-- the character controller walks on the mesh and up the ramp
+cw = PhysicsWorld()
+cm = floor_mesh()
+cw.add(mesh_body(Vec3(0.0, 0.0, 0.0), cm.0, cm.1))
+cw.add(mesh_body(Vec3(0.0, 0.0, 0.0), ramp, [0, 2, 1, 0, 3, 2]))
+hero = Character(cw, Vec3(-2.0, 1.0, 0.0))
+loop 60 times
+    hero.move(Vec3(0.0, 0.0, 0.0), 1.0 / 60.0)
+    cw.step(1.0 / 60.0)
+end
+show "hero on the ground:", hero.on_ground, "feet at:", r2(hero.feet().y)
+loop 90 times
+    hero.move(Vec3(3.0, 0.0, 0.0), 1.0 / 60.0)
+    cw.step(1.0 / 60.0)
+end
+show "hero walked up the ramp:", hero.pos().x > 2.0, "and is higher:", hero.feet().y > 0.8

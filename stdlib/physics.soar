@@ -34,6 +34,7 @@ object Body
     radius: float = 0.5
     half: Vec3 = Vec3(0.5, 0.5, 0.5)
     half_height: float = 0.5
+    mesh: CollisionMesh? = empty    -- a triangle mesh (static level geometry): see mesh_body
     mass: float = 1.0           -- 0 makes a static body: it never moves
     restitution: float = 0.3    -- bounciness: 0 stops dead, 1 keeps all its speed
     friction: float = 0.5
@@ -133,6 +134,20 @@ object Body
     end
 
     task bounds() -> AABB
+        m = mesh
+        when m != empty
+            c = (m.lo + m.hi) * 0.5
+            hx = (m.hi.x - m.lo.x) * 0.5
+            hy = (m.hi.y - m.lo.y) * 0.5
+            hz = (m.hi.z - m.lo.z) * 0.5
+            x = axis(0) * hx
+            y = axis(1) * hy
+            z = axis(2) * hz
+            e = Vec3(abs(x.x) + abs(y.x) + abs(z.x), abs(x.y) + abs(y.y) + abs(z.y),
+                     abs(x.z) + abs(y.z) + abs(z.z))
+            wc = pos + rot.rotate(c)
+            give AABB(wc - e, wc + e)
+        end
         when not box
             ends = segment()
             e = Vec3(radius, radius, radius)
@@ -221,6 +236,62 @@ task box_body(pos: Vec3, half: Vec3, mass: float = 1.0) -> Body
     b.box = true
     b.half = half
     b.mass = mass
+    give b
+end
+
+-- A triangle mesh for collisions: vertices in the body's own space and three indices per
+-- triangle, counter-clockwise seen from outside (the side bodies rest on). The bounds of
+-- each triangle are kept, so only triangles near a body are tested.
+object CollisionMesh
+    verts: [Vec3] = []
+    tris: [int] = []
+    lo: Vec3 = Vec3(0.0, 0.0, 0.0)
+    hi: Vec3 = Vec3(0.0, 0.0, 0.0)
+    _boxes: [AABB] = []
+    _normals: [Vec3] = []
+
+    task triangle_count() -> int => tris.len / 3
+    task _a(t: int) -> Vec3 => verts[tris[3 * t]]
+    task _b(t: int) -> Vec3 => verts[tris[3 * t + 1]]
+    task _c(t: int) -> Vec3 => verts[tris[3 * t + 2]]
+end
+
+task collision_mesh(verts: [Vec3], tris: [int]) -> CollisionMesh
+    when tris.len % 3 != 0 => fail "collision_mesh: the index count ${tris.len} is not a multiple of 3"
+    m = CollisionMesh(verts: verts, tris: tris)
+    each k in tris
+        when k < 0 or k >= verts.len => fail "collision_mesh: index $k is out of range (${verts.len} vertices)"
+    end
+    when verts.len > 0
+        m.lo = verts[0]
+        m.hi = verts[0]
+    end
+    each v in verts
+        m.lo = Vec3(min(m.lo.x, v.x), min(m.lo.y, v.y), min(m.lo.z, v.z))
+        m.hi = Vec3(max(m.hi.x, v.x), max(m.hi.y, v.y), max(m.hi.z, v.z))
+    end
+    loop t from 0 until tris.len / 3
+        a = m._a(t)
+        b = m._b(t)
+        c = m._c(t)
+        lo = Vec3(min(a.x, min(b.x, c.x)), min(a.y, min(b.y, c.y)), min(a.z, min(b.z, c.z)))
+        hi = Vec3(max(a.x, max(b.x, c.x)), max(a.y, max(b.y, c.y)), max(a.z, max(b.z, c.z)))
+        m._boxes.push(AABB(lo, hi))
+        n = (b - a).cross(c - a)
+        m._normals.push(when n.length_sq() > 0.0 => n.normalized() otherwise Vec3(0.0, 1.0, 0.0))
+    end
+    give m
+end
+
+-- A static body made of triangles (ground with hills, ramps, rooms, a level loaded from a
+-- file). It never moves. Spheres, capsules and boxes collide with it; two meshes do not.
+--
+--   floor = world.add(mesh_body(Vec3(0.0, 0.0, 0.0), verts, tris))
+task mesh_body(pos: Vec3, verts: [Vec3], tris: [int]) -> Body
+    b = Body(pos: pos)
+    b.mesh = collision_mesh(verts, tris)
+    b.mass = 0.0
+    b.radius = 0.0
     give b
 end
 
@@ -592,6 +663,19 @@ end
 -- Contact points between two bodies as (normal from a to b, depth, point); none when
 -- they do not touch.
 task collide(a: Body, b: Body) -> [(Vec3, float, Vec3)]
+    when a.mesh != empty or b.mesh != empty
+        when a.mesh != empty and b.mesh != empty
+            give []
+        end
+        when b.mesh != empty
+            give when a.box => _box_mesh(a, b) otherwise _round_mesh(a, b)
+        end
+        out: [(Vec3, float, Vec3)] = []
+        each h in collide(b, a)
+            out.push((h.0.neg(), h.1, h.2))
+        end
+        give out
+    end
     when not a.box and not b.box
         give _round_round(a, b)
     end
@@ -606,6 +690,206 @@ task collide(a: Body, b: Body) -> [(Vec3, float, Vec3)]
         give out
     end
     give _box_box(a, b)
+end
+
+-- The point of triangle abc nearest to p (Ericson, Real-Time Collision Detection 5.1.5).
+task _tri_point(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> Vec3
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = ab.dot(ap)
+    d2 = ac.dot(ap)
+    when d1 <= 0.0 and d2 <= 0.0 => give a
+    bp = p - b
+    d3 = ab.dot(bp)
+    d4 = ac.dot(bp)
+    when d3 >= 0.0 and d4 <= d3 => give b
+    vc = d1 * d4 - d3 * d2
+    when vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0 => give a + ab * (d1 / (d1 - d3))
+    cp = p - c
+    d5 = ab.dot(cp)
+    d6 = ac.dot(cp)
+    when d6 >= 0.0 and d5 <= d6 => give c
+    vb = d5 * d2 - d1 * d6
+    when vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0 => give a + ac * (d2 / (d2 - d6))
+    va = d3 * d6 - d5 * d4
+    when va <= 0.0 and d4 - d3 >= 0.0 and d5 - d6 >= 0.0
+        give b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)))
+    end
+    den = 1.0 / (va + vb + vc)
+    give a + ab * (vb * den) + ac * (vc * den)
+end
+
+-- Whether point p (on the triangle's plane) lies inside triangle abc with normal n.
+task _in_tri(a: Vec3, b: Vec3, c: Vec3, n: Vec3, p: Vec3) -> bool
+    give (b - a).cross(p - a).dot(n) >= 0.0 and (c - b).cross(p - b).dot(n) >= 0.0 and
+        (a - c).cross(p - c).dot(n) >= 0.0
+end
+
+-- The nearest points of segment p0-p1 and triangle t of mesh m: (on the segment, on the
+-- triangle).
+task _seg_tri(p0: Vec3, p1: Vec3, m: CollisionMesh, t: int) -> (Vec3, Vec3)
+    a = m._a(t)
+    b = m._b(t)
+    c = m._c(t)
+    n = m._normals[t]
+    -- the segment crosses the triangle: they meet
+    s0 = n.dot(p0 - a)
+    s1 = n.dot(p1 - a)
+    when (s0 < 0.0) != (s1 < 0.0) and s0 != s1
+        x = p0 + (p1 - p0) * (s0 / (s0 - s1))
+        when _in_tri(a, b, c, n, x) => give (x, x)
+    end
+    q0 = _tri_point(a, b, c, p0)
+    best = (p0, q0)
+    bd = (p0 - q0).length_sq()
+    q1 = _tri_point(a, b, c, p1)
+    when (p1 - q1).length_sq() < bd
+        best = (p1, q1)
+        bd = (p1 - q1).length_sq()
+    end
+    each e in [(a, b), (b, c), (c, a)]
+        near = _seg_seg(p0, p1, e.0, e.1)
+        when (near.0 - near.1).length_sq() < bd
+            best = near
+            bd = (near.0 - near.1).length_sq()
+        end
+    end
+    give best
+end
+
+-- A ball at local point p (radius r) against triangle t: a contact in the mesh's own space
+-- (the normal from the ball into the mesh), or nothing. Only the front of a triangle
+-- holds bodies: a ball whose centre is behind it passes.
+task _ball_tri(p: Vec3, r: float, q: Vec3, m: CollisionMesh, t: int, out: [(Vec3, float, Vec3)])
+    n = m._normals[t]
+    when n.dot(p - m._a(t)) < 0.0 => give
+    d = q - p
+    l2 = d.length_sq()
+    when l2 >= r * r => give
+    l = sqrt(l2)
+    dir = when l > 0.000001 => d / l otherwise n.neg()
+    depth = r - l
+    out.push((dir, depth, q + dir * (depth * 0.5)))
+end
+
+-- A sphere or capsule against a mesh body: normals from the round body into the mesh. A
+-- capsule lying on a triangle gets a point at each end.
+task _round_mesh(s: Body, mb: Body) -> [(Vec3, float, Vec3)]
+    m = mb.mesh ?? CollisionMesh()
+    inv = mb.rot.conjugate()
+    ends = s.segment()
+    p0 = inv.rotate(ends.0 - mb.pos)
+    p1 = inv.rotate(ends.1 - mb.pos)
+    r = s.radius
+    e = Vec3(r, r, r)
+    box = AABB(p0 - e, p0 + e).union(AABB(p1 - e, p1 + e))
+    local: [(Vec3, float, Vec3)] = []
+    loop t from 0 until m._boxes.len
+        when not m._boxes[t].overlaps(box) => skip
+        when not s.capsule
+            _ball_tri(p0, r, _tri_point(m._a(t), m._b(t), m._c(t), p0), m, t, local)
+            skip
+        end
+        near = _seg_tri(p0, p1, m, t)
+        _ball_tri(near.0, r, near.1, m, t, local)
+        -- the ends too, when they are not the nearest point (a capsule lying down)
+        each q in [p0, p1]
+            when (q - near.0).length_sq() > 0.0001
+                _ball_tri(q, r, _tri_point(m._a(t), m._b(t), m._c(t), q), m, t, local)
+            end
+        end
+    end
+    out: [(Vec3, float, Vec3)] = []
+    each h in local
+        out.push((mb.rot.rotate(h.0), h.1, mb.pos + mb.rot.rotate(h.2)))
+    end
+    give out
+end
+
+-- A box against a mesh body: each corner of the box that is behind a triangle (inside the
+-- surface, by less than the box's size) over the triangle gives a point; normals from the
+-- box into the mesh.
+task _box_mesh(bx: Body, mb: Body) -> [(Vec3, float, Vec3)]
+    m = mb.mesh ?? CollisionMesh()
+    inv = mb.rot.conjugate()
+    corners: [Vec3] = []
+    each sx in [-1.0, 1.0]
+        each sy in [-1.0, 1.0]
+            each sz in [-1.0, 1.0]
+                w = bx.pos + bx.axis(0) * (sx * bx.half.x) + bx.axis(1) * (sy * bx.half.y) +
+                    bx.axis(2) * (sz * bx.half.z)
+                corners.push(inv.rotate(w - mb.pos))
+            end
+        end
+    end
+    lo = corners[0]
+    hi = corners[0]
+    each c in corners
+        lo = Vec3(min(lo.x, c.x), min(lo.y, c.y), min(lo.z, c.z))
+        hi = Vec3(max(hi.x, c.x), max(hi.y, c.y), max(hi.z, c.z))
+    end
+    box = AABB(lo, hi)
+    reach = 2.0 * min(bx.half.x, min(bx.half.y, bx.half.z))
+    centre = inv.rotate(bx.pos - mb.pos)
+    out: [(Vec3, float, Vec3)] = []
+    loop t from 0 until m._boxes.len
+        when not m._boxes[t].overlaps(box) => skip
+        a = m._a(t)
+        n = m._normals[t]
+        -- the box's centre must be in front: a box behind a triangle passes
+        when n.dot(centre - a) < 0.0 => skip
+        each c in corners
+            sd = n.dot(c - a)
+            when sd >= 0.0 or sd < -reach => skip
+            on = c - n * sd
+            when not _in_tri(a, m._b(t), m._c(t), n, on) => skip
+            depth = -sd
+            out.push((mb.rot.rotate(n.neg()), depth, mb.pos + mb.rot.rotate(c + n * (depth * 0.5))))
+        end
+    end
+    give out
+end
+
+-- A ray against a mesh body: the nearest triangle hit from its front, or nothing.
+task _ray_mesh(ray: Ray, mb: Body) -> float?
+    m = mb.mesh ?? CollisionMesh()
+    inv = mb.rot.conjugate()
+    local = Ray(inv.rotate(ray.origin - mb.pos), inv.rotate(ray.dir))
+    best: float? = empty
+    loop t from 0 until m._boxes.len
+        when m._normals[t].dot(local.dir) >= 0.0 => skip
+        when ray_aabb(local, m._boxes[t]) == empty => skip
+        d = ray_triangle(local, m._a(t), m._b(t), m._c(t))
+        when d != empty and (best == empty or d < best)
+            best = d
+        end
+    end
+    give best
+end
+
+-- A sphere of radius r at p moving along unit dir against a mesh body: how far it goes
+-- before touching the front of a triangle (each triangle moved out by r), or nothing.
+task _sweep_mesh(p: Vec3, dir: Vec3, r: float, mb: Body) -> float?
+    m = mb.mesh ?? CollisionMesh()
+    inv = mb.rot.conjugate()
+    lp = inv.rotate(p - mb.pos)
+    ld = inv.rotate(dir)
+    best: float? = empty
+    loop t from 0 until m._boxes.len
+        n = m._normals[t]
+        when n.dot(ld) >= 0.0 => skip
+        a = m._a(t)
+        -- already touching (or behind): the contacts handle it
+        q = _tri_point(a, m._b(t), m._c(t), lp)
+        when (lp - q).length_sq() <= r * r or n.dot(lp - a) < 0.0 => skip
+        o = n * r
+        d = ray_triangle(Ray(lp, ld), a + o, m._b(t) + o, m._c(t) + o)
+        when d != empty and (best == empty or d < best)
+            best = d
+        end
+    end
+    give best
 end
 
 -- A unit vector at right angles to the unit vector n.
@@ -684,6 +968,7 @@ object PhysicsWorld
     sleep_time: float = 0.5     -- seconds; set it to 0 to turn sleeping off
     joints: [Joint] = []
     fix_passes: int = 8         -- position passes that put joints back together each step
+    continuous: bool = true     -- sweep fast bodies, so they cannot pass through thin ones
     _dt: float = 0.016666666666666666
     _grid: SpatialGrid = SpatialGrid(2.0)
     _points: [_Point] = []
@@ -763,7 +1048,7 @@ object PhysicsWorld
         _spring_forces()
         -- semi-implicit Euler: velocities first, then positions and orientations
         damp = max(0.0, 1.0 - angular_damping * dt)
-        each b in bodies
+        each bi, b in bodies
             -- a sleeping body is still; a velocity the game gave it wakes it
             when b.sleeping and b.vel.length_sq() + b.ang_vel.length_sq() > 0.0
                 b.wake()
@@ -778,7 +1063,7 @@ object PhysicsWorld
             when b.lock_rotation
                 b.ang_vel = Vec3(0.0, 0.0, 0.0)
             end
-            b.pos = b.pos + b.vel * dt
+            b.pos = b.pos + _swept_move(bi, b, b.vel * dt)
             w = b.ang_vel
             when w.length_sq() > 0.0
                 -- a turning body keeps its angular momentum L = I w, not w: when its
@@ -1406,12 +1691,71 @@ object PhysicsWorld
     end
 
     -- The nearest body the ray hits: (index, distance), or empty.
+    -- Continuous collision. A body that moves further in one step than a fraction of its
+    -- size could pass through a thin body without ever overlapping it. Such a move is
+    -- swept instead: the body, as a sphere of its smallest size, is cast along the move
+    -- against every other body (grown by that radius), and stops just inside the first
+    -- one it meets, so this step's contacts find it and the solver bounces it. Bodies it
+    -- already touches at the start do not stop it (the contacts handle those).
+    task _swept_move(self_i: int, b: Body, move: Vec3) -> Vec3
+        r = when b.box => min(b.half.x, min(b.half.y, b.half.z)) otherwise b.radius
+        len = move.length()
+        when not continuous or len <= 0.5 * r or r <= 0.0
+            give move
+        end
+        dir = move * (1.0 / len)
+        ray = Ray(b.pos, dir)
+        best = len
+        each i, o in bodies
+            when i == self_i or _tied(self_i, i) => skip
+            -- the ray tests give the exit point from inside, so a body already inside
+            -- the grown shape (touching it) is left to the contacts
+            d: float? = empty
+            when o.mesh != empty
+                d = _sweep_mesh(b.pos, dir, r, o)
+            otherwise when o.box
+                inv = o.rot.conjugate()
+                lp = inv.rotate(b.pos - o.pos)
+                g = o.half + Vec3(r, r, r)
+                when abs(lp.x) <= g.x and abs(lp.y) <= g.y and abs(lp.z) <= g.z => skip
+                d = ray_aabb(Ray(lp, inv.rotate(dir)), AABB(g.neg(), g))
+            otherwise when o.capsule
+                p0, p1 = o.segment()
+                when (_seg_point(p0, p1, b.pos) - b.pos).length() <= o.radius + r => skip
+                d = _ray_capsule_r(ray, o, o.radius + r)
+            otherwise
+                when (b.pos - o.pos).length() <= o.radius + r => skip
+                d = ray_sphere(ray, o.pos, o.radius + r)
+            end
+            when d != empty and d > 0.0 and d < best
+                best = d
+            end
+        end
+        when best >= len
+            give move
+        end
+        -- a little past the touching point, so the contact is found this step
+        give dir * min(len, best + 0.05 * r)
+    end
+
+    -- Whether an enabled joint that turns off collision ties bodies a and b.
+    task _tied(a: int, b: int) -> bool
+        each j in joints
+            when j.enabled and not j.collide and ((j.a == a and j.b == b) or (j.a == b and j.b == a))
+                give true
+            end
+        end
+        give false
+    end
+
     task raycast(ray: Ray) -> (int, float)?
         best = -1
         dist = 0.0
         each i, b in bodies
             d: float? = empty
-            when b.box
+            when b.mesh != empty
+                d = _ray_mesh(ray, b)
+            otherwise when b.box
                 -- in the box's own space it is an axis-aligned box
                 inv = b.rot.conjugate()
                 local = Ray(inv.rotate(ray.origin - b.pos), inv.rotate(ray.dir))
@@ -1444,11 +1788,14 @@ end
 
 -- A ray against a capsule: its side (a cylinder, in the capsule's own space) and its two
 -- rounded ends.
-task _ray_capsule(ray: Ray, b: Body) -> float?
+task _ray_capsule(ray: Ray, b: Body) -> float? => _ray_capsule_r(ray, b, b.radius)
+
+-- The same with another radius (a capsule grown for sweeping a sphere against it).
+task _ray_capsule_r(ray: Ray, b: Body, radius: float) -> float?
     inv = b.rot.conjugate()
     o = inv.rotate(ray.origin - b.pos)
     d = inv.rotate(ray.dir)
-    r = b.radius
+    r = radius
     h = b.half_height
     best = -1.0
     -- the side: x^2 + z^2 = r^2 with |y| <= h
@@ -1611,6 +1958,22 @@ object Character
     -- The outward normal of the face of b at `point` that faces most upward (an edge or
     -- corner of a box lies on two or three faces; other shapes have one surface normal).
     task _top_face(b: Body, point: Vec3) -> Vec3
+        m = b.mesh
+        when m != empty
+            -- the face of the nearest triangle
+            lp = b.rot.conjugate().rotate(point - b.pos)
+            best = Vec3(0.0, 1.0, 0.0)
+            bd = 1.0e30
+            loop t from 0 until m._normals.len
+                q = _tri_point(m._a(t), m._b(t), m._c(t), lp)
+                d = (q - lp).length_sq()
+                when d < bd - 0.000001 or (d < bd + 0.000001 and m._normals[t].y > best.y)
+                    bd = min(bd, d)
+                    best = m._normals[t]
+                end
+            end
+            give b.rot.rotate(best)
+        end
         when not b.box
             ends = b.segment()
             give (point - _seg_point(ends.0, ends.1, point)).normalized()

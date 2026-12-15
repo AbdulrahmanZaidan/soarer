@@ -1,0 +1,42 @@
+-- Continuous collision: a fast ball does not pass through a thin wall.
+use physics
+use math
+
+task shoot(continuous: bool, speed: float) -> float
+    w = PhysicsWorld()
+    w.gravity = Vec3(0.0, 0.0, 0.0)
+    w.continuous = continuous
+    w.add(box_body(Vec3(0.0, 0.0, 0.0), Vec3(0.05, 2.0, 2.0), 0.0))   -- a wall 10 cm thick
+    ball = sphere_body(Vec3(-5.0, 0.0, 0.0), 0.1)
+    ball.vel = Vec3(speed, 0.0, 0.0)
+    ball.restitution = 0.5
+    i = w.add(ball)
+    loop 120 times
+        w.step(1.0 / 60.0)
+    end
+    give w.bodies[i].pos.x
+end
+
+-- slow: hits the wall either way
+show "slow, swept:", shoot(true, 5.0) < 0.0
+show "slow, not swept:", shoot(false, 5.0) < 0.0
+-- fast (2.3 m per step, 11 ball widths): passes through the wall unless swept
+show "fast, swept:", shoot(true, 138.0) < 0.0
+show "fast, not swept:", shoot(false, 138.0) < 0.0
+
+-- a ball falling fast onto a thin floor stays above it, and a fast one at a capsule bounces
+w = PhysicsWorld()
+w.add(box_body(Vec3(0.0, 0.0, 0.0), Vec3(5.0, 0.02, 5.0), 0.0))
+f = sphere_body(Vec3(0.0, 10.0, 0.0), 0.2)
+f.vel = Vec3(0.0, -200.0, 0.0)
+fi = w.add(f)
+w.add(capsule_body(Vec3(10.0, 0.0, 0.0), 0.3, 1.0, 0.0))
+c = sphere_body(Vec3(0.0, 1.0, 0.0), 0.1)
+c.pos = Vec3(4.0, 0.5, 0.0)
+c.vel = Vec3(300.0, 0.0, 0.0)
+ci = w.add(c)
+loop 60 times
+    w.step(1.0 / 60.0)
+end
+show "floor held:", w.bodies[fi].pos.y > 0.0
+show "capsule held:", w.bodies[ci].pos.x < 10.0

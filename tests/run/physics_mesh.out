@@ -1,0 +1,10 @@
+ball rests at: 0.5
+capsule lies at: 0.3
+box rests at: 0.5 upright: true
+settled: true
+rolled down the ramp: true on the floor: true
+ray down hits body 0 at 5.0
+ray from below passes: true
+fast ball held: true ball from below passed: true
+hero on the ground: true feet at: 0.0
+hero walked up the ramp: true and is higher: true

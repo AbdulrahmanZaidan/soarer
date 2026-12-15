@@ -11,7 +11,7 @@ import time
 
 from .diagnostics import CompileError, Reporter
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def _out_name(path):

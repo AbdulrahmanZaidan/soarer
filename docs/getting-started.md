@@ -5,25 +5,28 @@
 You need:
 
 - macOS (Apple silicon or Intel) or Linux (x86_64 or arm64). Windows is not supported yet.
-- Python 3.11 or newer (the bootstrap compiler is written in Python).
 - clang. On macOS it comes with the Xcode command-line tools: `xcode-select --install`.
   On Debian or Ubuntu: `sudo apt-get install clang`.
 - SDL2, only for windowed programs: `brew install sdl2`, or `sudo apt-get install libsdl2-dev`
   (add `libgl-dev` for the OpenGL demos).
 
-Tested on macOS 27 (Apple M4) and on Ubuntu 26.04 arm64; x86_64 builds were tested
-through Rosetta (macOS and Linux), not on an Intel or AMD machine. See
-[Platforms](tooling.md#platforms-and-cross-compiling).
-
-Put the `bin` folder of this repository on your `PATH`:
+Then install a release:
 
 ```bash
-export PATH="/path/to/soarer/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.sh | sh
 ```
+
+It puts Soarer in `~/.soarer` and prints the line that adds it to your `PATH`. Or build
+it from source: clone the repository, run `bootstrap/build.sh` (clang only, no Python) and
+put the repository's `bin` folder on your `PATH`.
 
 ```bash
 soarer --version
 ```
+
+Every change is tested on macOS (Apple silicon, and x86_64 through Rosetta) and on Linux
+x86_64 and arm64 (GitHub's runners). See
+[Platforms](tooling.md#platforms-and-cross-compiling).
 
 ## Your first program
 

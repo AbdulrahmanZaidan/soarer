@@ -25,8 +25,11 @@ PAGES = [  # (source, slug, title)
     ("docs/tooling.md", "tooling", "Toolchain and packages"),
     ("docs/grammar.md", "grammar", "Grammar"),
     ("docs/design.md", "design", "Design decisions"),
+    ("STATUS.md", "status", "Where Soarer stands"),
     ("CHECKLIST.md", "checklist", "Implementation checklist"),
+    ("docs/performance.md", "performance", "Performance log"),
     ("benchmarks/RESULTS.md", "benchmarks", "Benchmarks"),
+    ("benchmarks/RESULTS-x86_64.md", "benchmarks-x86-64", "Benchmarks on x86-64"),
 ]
 LINKS = {os.path.normpath(src): slug for src, slug, _ in PAGES}
 

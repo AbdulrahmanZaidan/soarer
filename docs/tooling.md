@@ -76,13 +76,12 @@ and cached in `~/.cache/soarer`.
 |---|---|
 | macOS, Apple silicon | developed and tested here: every test, tool test, stress test and demo |
 | macOS, x86_64 | test suite, stress tests and examples built with `--target x86_64-apple-macos13` and run through Rosetta 2, outputs identical to arm64 |
-| Linux, arm64 | Ubuntu 26.04 VM: every test, tool test (including OpenGL demos on Mesa's software renderer under Xvfb and the VS Code extension test), stress test at 10x scale |
-| Linux, x86_64 | test suite and stress tests cross-built with `--target x86_64-linux-gnu` and run through Rosetta for Linux; vector code compiles to SSE |
+| Linux, arm64 | every push on GitHub's `ubuntu-24.04-arm` runner: bootstrap, every test, tool test (including OpenGL demos on Mesa's software renderer under Xvfb), stress tests at 10x scale |
+| Linux, x86_64 | every push on GitHub's `ubuntu-24.04` runner (Intel Xeon): the same as arm64; the full benchmark set has been measured there ([results](../benchmarks/RESULTS-x86_64.md)) |
 | Windows | not supported yet |
 
-x86_64 has only been run through Rosetta, a translator, not on an Intel or AMD processor.
-CI (`.github/workflows/ci.yml`) adds hosted Linux x86_64 and arm64 jobs, which have not run
-yet because the repository has no remote.
+Release archives are built for macOS (one universal binary for both CPUs) and for Linux
+on x86_64 and arm64; see [Releases](#releases) below.
 
 `--target <triple>` (or the `SOARER_TARGET` environment variable, which also applies to
 `soarer test` and `soarer run`) builds for another CPU. The runtime is rebuilt and cached
@@ -258,9 +257,30 @@ documents the standard library. It is part of the self-hosted compiler
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on macOS: both test-suite modes, the test suite built for
-x86_64 and run through Rosetta, the toolchain tests (formatter, language server, packages,
-headless demos, documentation examples), a formatting check, and one benchmark pass. A
-Linux job runs on x86_64 and arm64 runners: both test-suite modes, the toolchain tests
-with the OpenGL demos on Mesa under Xvfb, stress tests at 10x scale, and a benchmark pass.
-The Linux job mirrors what was run by hand in a VM, but has not run on GitHub yet.
+`.github/workflows/ci.yml` runs on every push. On macOS: both test-suite modes, the test
+suite built for x86_64 and run through Rosetta, the toolchain tests (formatter, language
+server, packages, headless demos, documentation examples), a formatting check, and one
+benchmark pass. On Linux x86_64 and arm64 runners: a bootstrap from the seed with no
+Python, both test-suite modes, the toolchain tests with the OpenGL demos on Mesa under
+Xvfb, stress tests at 10x scale, and a benchmark pass.
+
+`.github/workflows/bench.yml`, run by hand, measures the full benchmark set on an x86-64
+runner and uploads the results table.
+
+## Releases
+
+`tools/package_release.sh OUTDIR` packs the toolchain for the machine it runs on into
+`soarer-VERSION-OS-ARCH.tar.gz` (with a `.sha256` file): `bin/soarer`, `stdlib/`,
+`runtime/`, `examples/`, `docs/` and the debugger helper. On macOS the compiler is a
+universal binary: the arm64 compiler builds the x86_64 one and `lipo` joins them. The
+script then unpacks the archive in a temporary folder and tries it as a user would, with
+no `SOARER_HOME`: a program runs, a new project builds and runs, formatting works (on
+Apple silicon, the x86_64 half is tried through Rosetta too).
+
+`.github/workflows/release.yml` does this on macOS and on Linux x86_64 and arm64 when a
+tag such as `v0.2.0` is pushed (after the test suite passes on each), checks that the tag
+matches the compiler's version, and creates a draft GitHub release with the archives and
+the matching section of `CHANGELOG.md` as notes. `install.sh` downloads the archive for
+the user's system from the latest release, checks its SHA-256 and installs it in
+`~/.soarer`. `.github/workflows/pages.yml` publishes the documentation website when a
+release is published.

@@ -1,7 +1,16 @@
 # Changelog
 
-## 0.2.0 (in progress)
+## 0.2.0 (2026-12-15)
 
+- Distribution: release archives for macOS (one universal binary for arm64 and x86_64)
+  and Linux (x86_64 and arm64) with `bin/soarer` and `bin/soarer-lsp`
+  (`tools/package_release.sh`, which also tries each unpacked archive), an installer
+  that checks SHA-256 sums (`install.sh`), a release workflow that builds and tests them
+  on all three systems and drafts a GitHub release with the VS Code extension, and a
+  workflow that publishes the documentation website.
+- Documentation: `STATUS.md` (where the language stands and what is missing),
+  `CONTRIBUTING.md`, `SECURITY.md`, issue templates; install instructions use releases;
+  the platform and CI pages describe the GitHub runs.
 - Physics: a character controller (`Character`): a capsule moved by collide-and-slide
   that climbs steps and walkable slopes, keeps to the ground going down, rides moving
   bodies, jumps and pushes dynamic bodies. Demo `examples/games/character_walk.soar`,

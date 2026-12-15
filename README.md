@@ -41,23 +41,40 @@ loop while win.is_open()
 end
 ```
 
-> **Status: experimental (0.1.0).** Soarer is a working language with a native compiler,
+> **Status: experimental (0.2.0).** Soarer is a working language with a native compiler,
 > runtime, standard library, tooling, tests and demos, but it is young and not
-> production-ready. See [CHECKLIST.md](CHECKLIST.md) for what is implemented,
-> tested and documented, and the known gaps.
+> production-ready. See [STATUS.md](STATUS.md) for an honest account of where it stands
+> and what is missing, and [CHECKLIST.md](CHECKLIST.md) for each feature.
 
-## Quick start
+## Install
 
-Requirements: macOS or Linux (x86_64 or arm64), clang, and SDL2 for windowed programs
-(`brew install sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
-Python 3.11+ is needed only for the original compiler and for the commands that exist
-only there so far (`format`, `lint`, `lsp`, `docs`, `repl`, `bench`, `profile`).
+Requirements: macOS or Linux (x86_64 or arm64) and clang (`xcode-select --install` on
+macOS, `apt-get install clang` on Linux). Windowed programs also need SDL2 (`brew install
+sdl2` or `apt-get install libsdl2-dev`). Windows is not supported yet.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AbdulrahmanZaidan/soarer/master/install.sh | sh
+```
+
+The script downloads the release archive for your system from
+[Releases](https://github.com/AbdulrahmanZaidan/soarer/releases), checks its SHA-256, puts
+it in `~/.soarer` and tells you the line to add to your PATH. You can also download an
+archive yourself, unpack it anywhere and put its `bin` folder on your PATH.
+
+```bash
+soarer new mygame && cd mygame && soarer run
+```
+
+## Build from source
 
 ```bash
 git clone https://github.com/AbdulrahmanZaidan/soarer && cd soarer
 ```
 
-Build the compiler, which is written in Soarer, from its seed with clang (about 7 s on an Apple M4):
+Build the compiler, which is written in Soarer, from its seed with clang (about 7 s on an
+Apple M4). No Python is needed: every command (`build`, `run`, `test`, `format`, `lint`,
+`lsp`, `docs`, `repl` and the rest) is in the native compiler. Python 3.11+ runs the
+original reference compiler in `compiler/`, which the test suite compares against.
 
 ```bash
 bootstrap/build.sh
@@ -81,13 +98,14 @@ soarer new mygame && cd mygame && soarer run
 |---|---|
 | Compiler (lexer, parser, type checker, LLVM IR code generator) | [compiler/soarer](compiler/soarer) |
 | Runtime (reference counting, strings, collections, threads, panics, I/O) | [runtime](runtime) |
-| Standard library (prelude, math, fs, json, net, time, window, gl, ecs, memory) | [stdlib](stdlib) |
-| `soarer` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [compiler/soarer/cli.py](compiler/soarer/cli.py) |
+| Standard library (prelude, math, fs, json, net, time, window, gl, ecs, memory, mesh, spatial, scene, physics) | [stdlib](stdlib) |
+| `soarer` CLI: build, run, check, test, bench, format, lint, debug, profile, new, add, remove, update, publish, docs, repl | [selfhost/soarer.soar](selfhost/soarer.soar) (reference: [compiler/soarer/cli.py](compiler/soarer/cli.py)) |
 | Language server and VS Code extension | [selfhost/lsp.soar](selfhost/lsp.soar) (reference: [compiler/soarer/lsp.py](compiler/soarer/lsp.py)), [editors/vscode](editors/vscode) |
 | Tests (compiler suite, diagnostics, panics, toolchain) | [tests](tests) |
-| Game-development demos (2D game, 3D renderer, ECS swarm, allocators, OpenGL interop) | [examples/games](examples/games) |
+| Game-development demos (2D game, 3D renderer, ECS swarm, physics playground, character controller, OpenGL interop) | [examples/games](examples/games) |
 | Freestanding builds for kernels and microcontrollers | [examples/freestanding](examples/freestanding) |
-| Benchmarks against C, C++, Rust, Go and Python, with measured results | [benchmarks](benchmarks) |
+| Benchmarks against C, C++, Rust, Go and Python, measured on an Apple M4 and on x86-64 Linux | [benchmarks](benchmarks) |
+| Release archives, installer and CI (macOS, Linux x86_64 and arm64) | [install.sh](install.sh), [tools/package_release.sh](tools/package_release.sh), [.github/workflows](.github/workflows) |
 | The compiler written in Soarer: it builds itself from a seed (stages 1 and 2 identical) and gives the same results as the original Python compiler | [selfhost](selfhost) |
 | Documentation and website | [docs](docs), [website](website) |
 
@@ -104,7 +122,12 @@ soarer new mygame && cd mygame && soarer run
 - [Toolchain and packages](docs/tooling.md)
 - [Grammar](docs/grammar.md)
 - [Design decisions](docs/design.md)
-- [Implementation checklist](CHECKLIST.md) and [project state](STATE.md)
+- [Where Soarer stands](STATUS.md), [implementation checklist](CHECKLIST.md) and [project state](STATE.md)
+
+## Contributing
+
+Bug reports and fixes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and
+[SECURITY.md](SECURITY.md) for reporting security problems.
 
 ## License
 

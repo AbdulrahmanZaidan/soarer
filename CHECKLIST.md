@@ -6,7 +6,7 @@ Status meanings:
 **Verified** (documented, and checked end to end on real hardware or by an external tool,
 e.g. leak checker, GPU read-back, benchmark comparison against C).
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-15.
 
 ## Compiler
 
@@ -80,7 +80,8 @@ Last updated: 2026-12-13.
 | `repl` | Documented | tried manually |
 | Language server (diagnostics, hover, definition, completion, symbols, formatting) | Tested | Native (`soarer lsp`, `selfhost/lsp.soar`), with one forked worker per open document. `tests/tools/lsp_smoke.py`, and `tests/selfhost/check_lsp.py` compares every reply with the Python server's on the repository's programs |
 | VS Code extension (grammar, snippets, LSP client) | Tested | No dependencies (built-in LSP client). `editors/vscode/test/extension.test.js` drives the real extension against the real soarer-lsp, using a stand-in `vscode` module: diagnostics, hover, definition, completion, formatting, symbols, run command, restart, bad server path, shutdown. Packaged as a 9 KB .vsix by `tools/package_vscode.py --check`. Not run inside VS Code itself (not installed here) |
-| CI workflow | Implemented | written for GitHub Actions; not run (no remote) |
+| CI workflow | Verified | runs on every push: macOS, Linux x86_64, Linux arm64 |
+| Release archives and installer | Implemented | `tools/package_release.sh` (tries the unpacked archive), `install.sh`, `.github/workflows/release.yml` (draft releases); no release published yet |
 | Hosted package registry | Not started | the registry is a directory |
 
 ## Game-development foundations
@@ -112,6 +113,7 @@ Last updated: 2026-12-13.
 | Rust and Go benchmark versions | Verified | `benchmarks/rust/` (std only: `Vec`, `sort_unstable`, `HashMap`) and `benchmarks/go/` (slices, `slices.Sort`, `map`); outputs match C; in `benchmarks/RESULTS.md` |
 | Linux support | Verified | Ubuntu 26.04 arm64 VM: 50/50 tests (debug and release), all tool tests incl. OpenGL demos on Mesa and the VS Code extension, stress at 10x; fixes: `_GNU_SOURCE`, `-lm`/`-ldl`, unwind tables for stack traces, exported drop functions for leak reports. Benchmarks in `benchmarks/RESULTS-linux.md` |
 | x86_64 (`--target`, `SOARER_TARGET`) | Tested | macOS x86_64 and Linux x86_64 builds pass the test suite and stress tests through Rosetta; example outputs identical to arm64. Not run on Intel/AMD hardware |
-| Linux CI jobs (x86_64 and arm64 runners) | Implemented | `.github/workflows/ci.yml`; mirrors the VM run, not yet run on GitHub (no remote) |
+| Linux CI jobs (x86_64 and arm64 runners) | Verified | `.github/workflows/ci.yml`, passing on GitHub |
+| Benchmarks on x86-64 | Verified | `benchmarks/RESULTS-x86_64.md`, GitHub runner (Intel Xeon) |
 | Windows support | Not started | |
 | Version control with meaningful commits | Verified | |

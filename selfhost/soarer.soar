@@ -97,8 +97,9 @@ end
 -- which Soarer never uses): a probe compile, once per clang version, tells which it is.
 task for_clang(ir: str, o: Options) -> str
     when not ir.contains("@llvm.coro.end(") or not coro_end_void(o) => give ir
-    out = ir.replace("declare i1 @llvm.coro.end(", "declare void @llvm.coro.end(")
-    give out.replace("%g.end = call i1 @llvm.coro.end(", "call void @llvm.coro.end(")
+    -- whole lines only: the same text inside a string constant must stay as it is
+    out = ir.replace("\ndeclare i1 @llvm.coro.end(", "\ndeclare void @llvm.coro.end(")
+    give out.replace("\n  %g.end = call i1 @llvm.coro.end(", "\n  call void @llvm.coro.end(")
 end
 
 task coro_end_void(o: Options) -> bool

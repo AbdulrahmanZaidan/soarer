@@ -48,7 +48,7 @@ printf 'declare i1 @llvm.coro.end(ptr, i1, token)\ndefine void @probe(ptr %%h) {
 if ! "$CC" -S -emit-llvm -x ir "$OUT/probe.ll" -o "$OUT/probe.out" -Wno-override-module >/dev/null 2>&1; then
   echo "stage 0: this clang wants llvm.coro.end to return void"
   sed -e 's/^declare i1 @llvm\.coro\.end(/declare void @llvm.coro.end(/' \
-      -e 's/%[A-Za-z0-9_.]* = call i1 @llvm\.coro\.end(/call void @llvm.coro.end(/' \
+      -e 's/^\( *\)%[A-Za-z0-9_.]* = call i1 @llvm\.coro\.end(/\1call void @llvm.coro.end(/' \
       "$OUT/seed.ll" > "$OUT/seed2.ll" && mv "$OUT/seed2.ll" "$OUT/seed.ll"
 fi
 for f in soar_rt soar_sys soar_net; do

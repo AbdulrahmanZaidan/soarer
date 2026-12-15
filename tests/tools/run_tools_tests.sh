@@ -7,6 +7,8 @@ SOARER="$ROOT/bin/soarer"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass() { echo "ok   $1"; }
+# the Python tools read and write UTF-8 everywhere (Windows defaults to its code page)
+export PYTHONUTF8=1
 WINDOWS=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
 # python3 is called python on Windows

@@ -225,8 +225,9 @@ def for_clang(ir, cc):
     i1, which Soarer never uses): a probe compile, once per clang version, tells which."""
     if "@llvm.coro.end(" not in ir or not coro_end_void(cc):
         return ir
-    return ir.replace("declare i1 @llvm.coro.end(", "declare void @llvm.coro.end(").replace(
-        "%g.end = call i1 @llvm.coro.end(", "call void @llvm.coro.end(")
+    # whole lines only: the same text inside a string constant must stay as it is
+    return ir.replace("\ndeclare i1 @llvm.coro.end(", "\ndeclare void @llvm.coro.end(").replace(
+        "\n  %g.end = call i1 @llvm.coro.end(", "\n  call void @llvm.coro.end(")
 
 
 def coro_end_void(cc):

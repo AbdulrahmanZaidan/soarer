@@ -445,27 +445,27 @@ like this one: on a busy machine, wall time varies by more than the difference m
 ## On x86-64
 
 [`benchmarks/RESULTS-x86_64.md`](../benchmarks/RESULTS-x86_64.md) is the full set
-measured on a GitHub-hosted x86-64 runner (4 virtual CPUs of an Intel Xeon 6975P-C, a
-shared virtual machine, so expect some noise). Soarer's time against C there, next to the
-same ratio on the M4 in [`RESULTS.md`](../benchmarks/RESULTS.md):
+measured on a GitHub-hosted x86-64 runner (a shared virtual machine, so expect some
+noise). Soarer's time against C there, before and after the changes of 2026-12-15 (`str`
+of a string, the larger small-block cache, `push` in place), next to the M4:
 
-| benchmark | x86-64 | M4 |
-|---|---:|---:|
-| fib | 0.90x | 0.97x |
-| sieve | 1.05x | 1.16x |
-| nbody | 1.02x | 1.01x |
-| sort (C: qsort) | 0.22x | 0.24x |
-| strings_maps | 1.23x | 0.73x |
-| entities | 1.15x | 1.13x |
-| trees | 1.43x | 1.22x |
-| records | 1.73x | 1.28x |
-| ecs_world | 1.28x | 1.67x |
+| benchmark | x86-64, 2026-12-14 (Intel Xeon) | x86-64, 2026-12-15 (AMD EPYC) | M4, 2026-12-15 |
+|---|---:|---:|---:|
+| fib | 0.90x | 1.00x | 0.93x |
+| sieve | 1.05x | 1.11x | 1.10x |
+| nbody | 1.02x | 1.02x | 1.02x |
+| sort (C: qsort) | 0.22x | 0.20x | 0.24x |
+| strings_maps | 1.23x | 1.19x | 0.69x |
+| entities | 1.15x | 1.02x | 1.16x |
+| trees | 1.43x | 1.21x | 0.93x |
+| records | 1.73x | 1.67x | 1.08x |
+| ecs_world | 1.28x | 1.27x | 1.50x |
 
-Number crunching (fib, sieve, nbody, entities) lands within a few percent of C on both.
-The allocation-heavy benchmarks (trees, records, strings_maps) are further behind on
-x86-64: there the C programs use glibc's malloc and Soarer its own allocator on top of
-the system's, and the gap is larger than on macOS. `ecs_world` is closer to C on x86-64.
-These have not been profiled on x86-64 yet; that is the next place to look.
+The two x86-64 runs were on different CPUs, so compare their ratios only roughly. Number
+crunching lands within about 10% of C everywhere. `records` is the largest gap left on
+x86-64 (1.67x, against 1.08x on the M4): there the C program uses glibc's malloc and
+`memcpy`, and Soarer's string building and sorting by key cost more than on macOS. It has
+not been profiled on an x86-64 machine yet.
 
 ## Where the time goes now
 

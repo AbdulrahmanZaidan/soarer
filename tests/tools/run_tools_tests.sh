@@ -14,8 +14,9 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
 # python3 is called python on Windows
 PY=python3
 "$PY" -c "" >/dev/null 2>&1 || PY=python
-NM=nm
-command -v nm >/dev/null 2>&1 || NM=llvm-nm
+# llvm-nm reads every object format (Git's nm on Windows does not read ARM64 objects)
+NM=llvm-nm
+command -v llvm-nm >/dev/null 2>&1 || NM=nm
 CC="${CC:-cc}"
 command -v "$CC" >/dev/null 2>&1 || CC=clang
 RTLIBS="-lpthread -lm"
@@ -196,25 +197,32 @@ if [ -z "$SOARER_SKIP_GPU" ]; then
   grep -q "particles rendered: yes" "$TMP/particles.txt"
   pass "gpu interop"
 fi
-# self-hosting: the lexer written in Soarer matches the Python lexer token for token
-"$PY" "$ROOT/tests/selfhost/check_lexer.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
-pass "selfhost lexer ($(tail -1 "$TMP/selfhost.txt" | sed 's/^lexer: //'))"
-"$PY" "$ROOT/tests/selfhost/check_parser.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
-pass "selfhost parser ($(tail -1 "$TMP/selfhost.txt" | sed 's/^parser: //'))"
-"$PY" "$ROOT/tests/selfhost/check_checker.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
-pass "selfhost checker ($(tail -1 "$TMP/selfhost.txt" | sed 's/^checker: //'))"
-for mode in "" --nodebug --dwarf --freestanding; do
-  "$PY" "$ROOT/tests/selfhost/check_codegen.py" --strict $mode > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
-  pass "selfhost codegen ${mode:-(debug)} ($(tail -1 "$TMP/selfhost.txt" | sed 's/^codegen: //'))"
-done
-"$PY" "$ROOT/tests/selfhost/check_project.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
-pass "selfhost projects ($(tail -1 "$TMP/selfhost.txt" | sed 's/^project: //'))"
-"$PY" "$ROOT/tests/selfhost/check_native.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
-pass "selfhost compiler ($(tail -2 "$TMP/selfhost.txt" | tr '\n' ' ' | sed 's/native: //'))"
-out=$("$PY" "$ROOT/tests/selfhost/check_format.py")
-pass "selfhost format, lint, docs and repl ($out)"
-"$PY" "$ROOT/tests/selfhost/check_lsp.py" "$ROOT" --limit 25 --points 10 > "$TMP/lsp_cmp.txt" || { cat "$TMP/lsp_cmp.txt"; exit 1; }
-pass "selfhost language server ($(grep -c 'alike' "$TMP/lsp_cmp.txt") request kinds alike on $(tail -1 "$TMP/lsp_cmp.txt" | cut -d';' -f1))"
+# self-hosting: the compiler written in Soarer matches the Python reference compiler. These
+# run the Python toolchain through bin/soarer (a shell script), so they run on macOS and
+# Linux; Windows uses the self-hosted compiler only.
+if [ -z "$WINDOWS" ]; then
+  # self-hosting: the lexer written in Soarer matches the Python lexer token for token
+  "$PY" "$ROOT/tests/selfhost/check_lexer.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  pass "selfhost lexer ($(tail -1 "$TMP/selfhost.txt" | sed 's/^lexer: //'))"
+  "$PY" "$ROOT/tests/selfhost/check_parser.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  pass "selfhost parser ($(tail -1 "$TMP/selfhost.txt" | sed 's/^parser: //'))"
+  "$PY" "$ROOT/tests/selfhost/check_checker.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  pass "selfhost checker ($(tail -1 "$TMP/selfhost.txt" | sed 's/^checker: //'))"
+  for mode in "" --nodebug --dwarf --freestanding; do
+    "$PY" "$ROOT/tests/selfhost/check_codegen.py" --strict $mode > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+    pass "selfhost codegen ${mode:-(debug)} ($(tail -1 "$TMP/selfhost.txt" | sed 's/^codegen: //'))"
+  done
+  "$PY" "$ROOT/tests/selfhost/check_project.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  pass "selfhost projects ($(tail -1 "$TMP/selfhost.txt" | sed 's/^project: //'))"
+  "$PY" "$ROOT/tests/selfhost/check_native.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  pass "selfhost compiler ($(tail -2 "$TMP/selfhost.txt" | tr '\n' ' ' | sed 's/native: //'))"
+  out=$("$PY" "$ROOT/tests/selfhost/check_format.py")
+  pass "selfhost format, lint, docs and repl ($out)"
+  "$PY" "$ROOT/tests/selfhost/check_lsp.py" "$ROOT" --limit 25 --points 10 > "$TMP/lsp_cmp.txt" || { cat "$TMP/lsp_cmp.txt"; exit 1; }
+  pass "selfhost language server ($(grep -c 'alike' "$TMP/lsp_cmp.txt") request kinds alike on $(tail -1 "$TMP/lsp_cmp.txt" | cut -d';' -f1))"
+else
+  pass "self-hosting comparisons (skipped on Windows: they run on macOS and Linux)"
+fi
 # documentation: every example compiles and runs; the website builds
 "$PY" "$ROOT/tests/tools/check_docs.py" >/dev/null
 "$PY" "$ROOT/website/build.py" >/dev/null

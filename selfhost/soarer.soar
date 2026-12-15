@@ -830,7 +830,8 @@ task build_freestanding(home: Home, path: str, output: str, o: Options)
         skip_nothing()
     end
     when res.status != 0 => fail "freestanding build failed:\n" + res.text.trim()
-    nm = process.output([when on_path("nm") => "nm" otherwise "llvm-nm", "-u", output])
+    -- llvm-nm reads every object format (Git's nm on Windows does not read ARM64 objects)
+    nm = process.output([when on_path("llvm-nm") => "llvm-nm" otherwise "nm", "-u", output])
     undefined: [str] = []
     each w in nm.text.split("\n")
         s = w.trim()

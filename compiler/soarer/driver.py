@@ -359,7 +359,8 @@ def build_freestanding(path, output, reporter=None, target=None, emit_ir=None):
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode != 0:
                 raise CompileError("freestanding build failed:\n" + res.stderr.strip())
-        nm_tool = "nm" if shutil.which("nm") else "llvm-nm"
+        # llvm-nm reads every object format (Git's nm on Windows does not read ARM64 objects)
+        nm_tool = "llvm-nm" if shutil.which("llvm-nm") else "nm"
         names = []
         for line in subprocess.run([nm_tool, "-u", output], capture_output=True, text=True).stdout.splitlines():
             line = line.strip()

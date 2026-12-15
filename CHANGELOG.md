@@ -8,6 +8,20 @@
   USERPROFILE and TEMP, linking with LLD and the Microsoft C libraries) work on Windows.
   The compiler builds itself there from the same x86_64 seed; the test suite passes in
   debug and release builds. Release archives for Windows (`.zip`) and `install.ps1`.
+- Windows: windowed programs link SDL2 from `SDL2_DIR` (the "SDL2-devel-VC" archive) and
+  get `SDL2.dll` copied next to them; `-o name` gives `name.exe`; paths with `\` work on
+  the command line; debug builds carry CodeView debug info in their PDB (function names
+  and Soarer source lines); the VS Code extension starts `soarer lsp` itself. The
+  toolchain tests (formatter, language server, VS Code extension, packages, debug info,
+  freestanding objects, leak checks, fuzzers, self-hosting checks, headless SDL demos)
+  run on Windows in CI.
+- LLVM 22 (where `llvm.coro.end` returns `void`): a one-time probe picks the form the
+  installed clang reads, in the drivers and in bootstrap.
+- Physics: fast bodies are swept (`continuous`, on by default), so they cannot pass
+  through thin bodies; `mesh_body` (static triangle meshes: level geometry, one-sided)
+  and `hull_body` / `convex_hull` (convex shapes from points) collide with every other
+  kind of body, take rays, and carry the character controller.
+- `push` stores the item in place when the list has room (2-5% on six benchmarks).
 - `fs.temp_dir()`: the folder for temporary files on every system.
 - `.gitattributes`: text files keep `\n` line endings in a Windows checkout.
 - Faster: `str(x)` of a string returns it instead of copying it (`join` of strings no

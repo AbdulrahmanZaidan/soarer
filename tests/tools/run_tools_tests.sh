@@ -19,6 +19,8 @@ NM=llvm-nm
 command -v llvm-nm >/dev/null 2>&1 || NM=nm
 CC="${CC:-cc}"
 command -v "$CC" >/dev/null 2>&1 || CC=clang
+# on Windows, clang (a `cc` on the PATH there may be a GCC that does not read ARM64 objects)
+[ -n "$WINDOWS" ] && CC=clang
 RTLIBS="-lpthread -lm"
 [ -n "$WINDOWS" ] && RTLIBS="-lws2_32 -ldbghelp -lshell32 -fuse-ld=lld"
 # `timeout` is not on every macOS (GitHub's runners lack it): fall back to gtimeout, then perl

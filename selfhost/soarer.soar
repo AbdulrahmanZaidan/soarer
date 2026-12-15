@@ -469,6 +469,12 @@ end
 task link_flags(libs: [str], os: str) -> [str]
     out: [str] = []
     each lib in sorted(libs)
+        -- Windows keeps the C library, maths and threads in its C runtime
+        when os == "windows" and (lib == "m" or lib == "pthread" or lib == "dl") => skip
+        when os == "windows" and lib == "OpenGL"
+            out.push("-lopengl32")
+            skip
+        end
         match lib
             "c" => skip_nothing()
             "m" => out.push("-lm")
@@ -616,7 +622,7 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
     end
     ch = comp.ch
     when ch is empty => fail "internal: the program was not checked"
-    push_all(cmd, link_flags(ch.foreign_libs, process.host_os()))
+    push_all(cmd, link_flags(ch.foreign_libs, target_os(o)))
     push_all(cmd, extra)
     res = process.output(cmd)
     each f in temps

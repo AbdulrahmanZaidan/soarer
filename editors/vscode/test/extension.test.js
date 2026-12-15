@@ -30,11 +30,24 @@ function fire(name, arg) {
 
 class Position { constructor(line, character) { this.line = line; this.character = character; } }
 class Range { constructor(start, end) { this.start = start; this.end = end; } }
+// As in VS Code: file:///C:/x/y has the path C:\x\y on Windows, and Uri.file takes
+// either kind of slash there.
+const WIN = process.platform === "win32";
 class Uri {
-  constructor(s) { this.s = s; this.scheme = s.split(":")[0]; this.fsPath = decodeURIComponent(s.replace(/^file:\/\//, "")); }
+  constructor(s) {
+    this.s = s;
+    this.scheme = s.split(":")[0];
+    let p = decodeURIComponent(s.replace(/^file:\/\//, ""));
+    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+    this.fsPath = WIN ? p.replace(/\//g, "\\") : p;
+  }
   toString() { return this.s; }
   static parse(s) { return new Uri(s); }
-  static file(p) { return new Uri("file://" + p.split("/").map(encodeURIComponent).join("/")); }
+  static file(p) {
+    if (WIN) p = p.replace(/\\/g, "/");
+    if (/^[A-Za-z]:/.test(p)) p = "/" + p;
+    return new Uri("file://" + p.split("/").map((part) => (/^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part))).join("/"));
+  }
 }
 class Diagnostic { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity; } }
 class Hover { constructor(contents, range) { this.contents = contents; this.range = range; } }

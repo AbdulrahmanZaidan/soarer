@@ -1,0 +1,92 @@
+-- Convex hull bodies (std physics): building hulls from points, and hulls resting on
+-- boxes, meshes and each other; balls and capsules on hulls; rays against hulls.
+use physics
+use math
+
+task r2(x: float) -> float => round(x * 100.0) / 100.0
+
+task cube_points(h: float) -> [Vec3]
+    out: [Vec3] = []
+    each x in [-h, h]
+        each y in [-h, h]
+            each z in [-h, h]
+                out.push(Vec3(x, y, z))
+            end
+        end
+    end
+    give out
+end
+
+-- a cube with a point inside and one in the middle of an edge: 8 corners, 6 faces, 12 edges
+pts = cube_points(0.5)
+pts.push(Vec3(0.1, 0.0, -0.2))
+pts.push(Vec3(0.5, 0.5, 0.0))
+h = convex_hull(pts)
+show "cube hull:", h.verts.len, "corners", h.face_count(), "faces", h.edges.len, "edges"
+wedge = [Vec3(-0.5, -0.5, -0.5), Vec3(0.5, -0.5, -0.5), Vec3(-0.5, 0.5, -0.5),
+         Vec3(-0.5, -0.5, 0.5), Vec3(0.5, -0.5, 0.5), Vec3(-0.5, 0.5, 0.5)]
+wh = convex_hull(wedge)
+show "wedge hull:", wh.verts.len, "corners", wh.face_count(), "faces", wh.edges.len, "edges"
+attempt
+    convex_hull([Vec3(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(1.0, 1.0, 0.0)])
+recover e
+    show "flat points:", e.message
+end
+
+task run(w: PhysicsWorld, seconds: float)
+    loop (seconds * 60.0) as int times
+        w.step(1.0 / 60.0)
+    end
+end
+
+task upright(b: Body) -> bool => abs(b.axis(1).y) > 0.99 or abs(b.axis(0).y) > 0.99 or abs(b.axis(2).y) > 0.99
+
+-- on a box floor: a hull cube dropped tilted, a wedge, a ball on top of a hull, a capsule
+w = PhysicsWorld()
+w.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))
+c = w.add(hull_body(Vec3(0.0, 2.0, 0.0), cube_points(0.5)))
+w.bodies[c].rot = quat_euler(0.5, 0.3, 0.2)
+wd = w.add(hull_body(Vec3(3.0, 1.0, 0.0), wedge))
+base = w.add(hull_body(Vec3(-3.0, 0.5, 0.0), cube_points(0.5), 0.0))
+ball = w.add(sphere_body(Vec3(-3.0, 2.5, 0.0), 0.3))
+cap = w.add(capsule_body(Vec3(6.0, 2.0, 0.0), 0.25, 0.5))
+w.bodies[cap].rot = quat_axis_angle(Vec3(0.0, 0.0, 1.0), radians(90.0))
+run(w, 5.0)
+show "hull cube rests at:", r2(w.bodies[c].pos.y), "upright:", upright(w.bodies[c])
+show "wedge rests on a face:", r2(w.bodies[wd].pos.y), upright(w.bodies[wd])
+show "ball on the hull:", r2(w.bodies[ball].pos.y)
+show "capsule lies at:", r2(w.bodies[cap].pos.y)
+show "settled:", w.kinetic_energy() < 0.01
+
+-- a stack of three hull cubes, and hulls on a box: the boxes' faces are clipped too
+s = PhysicsWorld()
+s.add(box_body(Vec3(0.0, -0.5, 0.0), Vec3(20.0, 0.5, 20.0), 0.0))
+stack: [int] = []
+loop k from 0 until 3
+    stack.push(s.add(hull_body(Vec3(0.0, 0.5 + k as float * 1.01, 0.0), cube_points(0.5))))
+end
+crate = s.add(box_body(Vec3(3.0, 0.5, 0.0), Vec3(0.5, 0.5, 0.5)))
+on_box = s.add(hull_body(Vec3(3.0, 1.6, 0.0), cube_points(0.4)))
+run(s, 4.0)
+show "stack heights:", r2(s.bodies[stack[0]].pos.y), r2(s.bodies[stack[1]].pos.y), r2(s.bodies[stack[2]].pos.y)
+show "hull on a box:", r2(s.bodies[on_box].pos.y), "box:", r2(s.bodies[crate].pos.y)
+show "stack stayed put:", abs(s.bodies[stack[2]].pos.x) < 0.05 and abs(s.bodies[stack[2]].pos.z) < 0.05
+
+-- on a triangle-mesh floor
+m = PhysicsWorld()
+m.add(mesh_body(Vec3(0.0, 0.0, 0.0), [Vec3(-5.0, 0.0, -5.0), Vec3(5.0, 0.0, -5.0), Vec3(5.0, 0.0, 5.0),
+                                      Vec3(-5.0, 0.0, 5.0)], [0, 2, 1, 0, 3, 2]))
+mh = m.add(hull_body(Vec3(0.5, 2.0, 0.3), cube_points(0.5)))
+m.bodies[mh].rot = quat_euler(0.2, 0.0, 0.4)
+run(m, 4.0)
+show "hull on a mesh:", r2(m.bodies[mh].pos.y), "upright:", upright(m.bodies[mh])
+
+-- rays
+hit = w.raycast(Ray(Vec3(-3.0, 10.0, 0.0), Vec3(0.0, -1.0, 0.0)))
+when hit != empty
+    show "ray hits body", hit.0
+end
+side = w.raycast(Ray(Vec3(-8.0, 0.5, 0.0), Vec3(1.0, 0.0, 0.0)))
+when side != empty
+    show "ray from the side hits body", side.0, "at", r2(side.1)
+end

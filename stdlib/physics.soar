@@ -35,6 +35,7 @@ object Body
     half: Vec3 = Vec3(0.5, 0.5, 0.5)
     half_height: float = 0.5
     mesh: CollisionMesh? = empty    -- a triangle mesh (static level geometry): see mesh_body
+    hull: ConvexHull? = empty       -- a convex shape made of points: see hull_body
     mass: float = 1.0           -- 0 makes a static body: it never moves
     restitution: float = 0.3    -- bounciness: 0 stops dead, 1 keeps all its speed
     friction: float = 0.5
@@ -74,7 +75,8 @@ object Body
             ix = mc * (h * h / 3.0 + r * r / 4.0) + ms * (0.4 * r * r + h * h + 0.75 * h * r)
             give Vec3(1.0 / ix, 1.0 / iy, 1.0 / ix)
         end
-        when not box
+        -- a hull turns like its bounding box (`half`, set by hull_body)
+        when not box and hull == empty
             i = 0.4 * mass * radius * radius
             give Vec3(1.0 / i, 1.0 / i, 1.0 / i)
         end
@@ -135,11 +137,14 @@ object Body
 
     task bounds() -> AABB
         m = mesh
-        when m != empty
-            c = (m.lo + m.hi) * 0.5
-            hx = (m.hi.x - m.lo.x) * 0.5
-            hy = (m.hi.y - m.lo.y) * 0.5
-            hz = (m.hi.z - m.lo.z) * 0.5
+        h = hull
+        when m != empty or h != empty
+            lo = when m != empty => m.lo otherwise (h ?? ConvexHull()).lo
+            hi = when m != empty => m.hi otherwise (h ?? ConvexHull()).hi
+            c = (lo + hi) * 0.5
+            hx = (hi.x - lo.x) * 0.5
+            hy = (hi.y - lo.y) * 0.5
+            hz = (hi.z - lo.z) * 0.5
             x = axis(0) * hx
             y = axis(1) * hy
             z = axis(2) * hz
@@ -292,6 +297,165 @@ task mesh_body(pos: Vec3, verts: [Vec3], tris: [int]) -> Body
     b.mesh = collision_mesh(verts, tris)
     b.mass = 0.0
     b.radius = 0.0
+    give b
+end
+
+-- A convex shape: the convex hull of some points, kept as its corners, its faces (corner
+-- indices counter-clockwise seen from outside, with outward normals) and its edges.
+object ConvexHull
+    verts: [Vec3] = []
+    faces: [[int]] = []
+    normals: [Vec3] = []
+    dists: [float] = []         -- each face's plane: normal . p = dist
+    edges: [(int, int)] = []
+    lo: Vec3 = Vec3(0.0, 0.0, 0.0)
+    hi: Vec3 = Vec3(0.0, 0.0, 0.0)
+
+    task face_count() -> int => faces.len
+end
+
+-- The convex hull of points (in the body's own space, around its centre of mass). Every
+-- plane through three of the points that has all the points on one side is a face, so
+-- building costs about n^4 / 6 steps: meant for shapes of up to a few dozen points (rocks,
+-- crates with bevels, wedges, gems). Points inside the hull are left out.
+task convex_hull(points: [Vec3]) -> ConvexHull
+    n = points.len
+    when n < 4 => fail "convex_hull: needs at least 4 points, got $n"
+    lo = points[0]
+    hi = points[0]
+    each v in points
+        lo = Vec3(min(lo.x, v.x), min(lo.y, v.y), min(lo.z, v.z))
+        hi = Vec3(max(hi.x, v.x), max(hi.y, v.y), max(hi.z, v.z))
+    end
+    eps = 0.000001 * max(1.0, (hi - lo).length())
+    planes: [(Vec3, float)] = []
+    loop i from 0 until n
+        loop j from i + 1 until n
+            loop k from j + 1 until n
+                nn = (points[j] - points[i]).cross(points[k] - points[i])
+                when nn.length_sq() <= eps * eps => skip
+                nn = nn.normalized()
+                d = nn.dot(points[i])
+                above = false
+                below = false
+                each v in points
+                    sd = nn.dot(v) - d
+                    when sd > eps => above = true
+                    when sd < -eps => below = true
+                    when above and below => stop
+                end
+                when above and below => skip
+                when above
+                    nn = nn.neg()
+                    d = -d
+                end
+                known = false
+                each pl in planes
+                    when pl.0.dot(nn) > 0.99999 and abs(pl.1 - d) <= eps * 10.0
+                        known = true
+                        stop
+                    end
+                end
+                when not known => planes.push((nn, d))
+            end
+        end
+    end
+    when planes.len < 4 => fail "convex_hull: the points are flat (they make no solid)"
+    h = ConvexHull(lo: lo, hi: hi)
+    -- corners: points on at least three faces; faces: their corners in order around the normal
+    index: {int: int} = {}
+    each pl in planes
+        on: [int] = []
+        loop i from 0 until n
+            when abs(pl.0.dot(points[i]) - pl.1) <= eps * 10.0 => on.push(i)
+        end
+        c = Vec3(0.0, 0.0, 0.0)
+        each i in on
+            c = c + points[i]
+        end
+        c = c / on.len as float
+        u = _perp(pl.0)
+        v = pl.0.cross(u)
+        angles: [float] = []
+        each i in on
+            d = points[i] - c
+            angles.push(atan2(v.dot(d), u.dot(d)))
+        end
+        -- insertion sort by angle; points at the same angle (on an edge) keep the far one
+        order: [int] = []
+        loop a from 0 until on.len
+            order.push(a)
+        end
+        loop a from 1 until order.len
+            b = a
+            loop while b > 0 and angles[order[b - 1]] > angles[order[b]]
+                tmp = order[b - 1]
+                order[b - 1] = order[b]
+                order[b] = tmp
+                b -= 1
+            end
+        end
+        ring: [int] = []
+        each o in order
+            ring.push(on[o])
+        end
+        -- points in the middle of an edge are not corners
+        face: [int] = []
+        each pi in _drop_collinear(ring, points)
+            when not index.has(pi)
+                index[pi] = h.verts.len
+                h.verts.push(points[pi])
+            end
+            face.push(index[pi])
+        end
+        h.faces.push(face)
+        h.normals.push(pl.0)
+        h.dists.push(pl.1)
+    end
+    seen: {int: bool} = {}
+    each f in h.faces
+        loop i from 0 until f.len
+            a = f[i]
+            b = f[(i + 1) % f.len]
+            key = min(a, b) * 1000003 + max(a, b)
+            when not seen.has(key)
+                seen[key] = true
+                h.edges.push((a, b))
+            end
+        end
+    end
+    give h
+end
+
+-- A face's corners without those in the middle of a straight run.
+task _drop_collinear(face: [int], verts: [Vec3]) -> [int]
+    out: [int] = []
+    n = face.len
+    loop i from 0 until n
+        p = verts[face[(i + n - 1) % n]]
+        q = verts[face[i]]
+        r = verts[face[(i + 1) % n]]
+        when (q - p).cross(r - q).length_sq() > 0.0000000001 * (r - p).length_sq() => out.push(face[i])
+    end
+    give when out.len >= 3 => out otherwise face
+end
+
+-- A body shaped as the convex hull of points around its centre (a rock, a wedge, a gem).
+-- It collides with every other kind of body; it turns like its bounding box.
+--
+--   rock = world.add(hull_body(Vec3(0.0, 4.0, 0.0), points, 2.0))
+task hull_body(pos: Vec3, points: [Vec3], mass: float = 1.0) -> Body
+    h = convex_hull(points)
+    b = Body(pos: pos, mass: mass)
+    b.hull = h
+    b.half = (h.hi - h.lo) * 0.5
+    -- the radius of the largest ball around the centre inside every face: used by the
+    -- sweep of a fast body
+    r = 1.0e30
+    loop i from 0 until h.faces.len
+        r = min(r, h.dists[i])
+    end
+    b.radius = max(0.0, r)
     give b
 end
 
@@ -668,13 +832,29 @@ task collide(a: Body, b: Body) -> [(Vec3, float, Vec3)]
             give []
         end
         when b.mesh != empty
-            give when a.box => _box_mesh(a, b) otherwise _round_mesh(a, b)
+            when a.box or a.hull != empty
+                give _points_mesh(_corners(a), a.pos, 2.0 * min(a.half.x, min(a.half.y, a.half.z)), b)
+            end
+            give _round_mesh(a, b)
         end
         out: [(Vec3, float, Vec3)] = []
         each h in collide(b, a)
             out.push((h.0.neg(), h.1, h.2))
         end
         give out
+    end
+    when a.hull != empty or b.hull != empty
+        when not a.box and a.hull == empty
+            give _round_hull(a, b)
+        end
+        when not b.box and b.hull == empty
+            out: [(Vec3, float, Vec3)] = []
+            each h in _round_hull(b, a)
+                out.push((h.0.neg(), h.1, h.2))
+            end
+            give out
+        end
+        give _hull_hull(_world_hull(a), _world_hull(b))
     end
     when not a.box and not b.box
         give _round_round(a, b)
@@ -807,21 +987,36 @@ task _round_mesh(s: Body, mb: Body) -> [(Vec3, float, Vec3)]
     give out
 end
 
--- A box against a mesh body: each corner of the box that is behind a triangle (inside the
--- surface, by less than the box's size) over the triangle gives a point; normals from the
--- box into the mesh.
-task _box_mesh(bx: Body, mb: Body) -> [(Vec3, float, Vec3)]
-    m = mb.mesh ?? CollisionMesh()
-    inv = mb.rot.conjugate()
-    corners: [Vec3] = []
+-- The corners of a box or hull body, in world space.
+task _corners(b: Body) -> [Vec3]
+    out: [Vec3] = []
+    h = b.hull
+    when h != empty
+        each v in h.verts
+            out.push(b.pos + b.rot.rotate(v))
+        end
+        give out
+    end
     each sx in [-1.0, 1.0]
         each sy in [-1.0, 1.0]
             each sz in [-1.0, 1.0]
-                w = bx.pos + bx.axis(0) * (sx * bx.half.x) + bx.axis(1) * (sy * bx.half.y) +
-                    bx.axis(2) * (sz * bx.half.z)
-                corners.push(inv.rotate(w - mb.pos))
+                out.push(b.pos + b.axis(0) * (sx * b.half.x) + b.axis(1) * (sy * b.half.y) +
+                         b.axis(2) * (sz * b.half.z))
             end
         end
+    end
+    give out
+end
+
+-- A box or hull (its corners, centre and size) against a mesh body: each corner behind a
+-- triangle (inside the surface, by less than `reach`) and over it gives a point; normals
+-- from the body into the mesh. A body whose centre is behind a triangle passes it.
+task _points_mesh(world_corners: [Vec3], world_centre: Vec3, reach: float, mb: Body) -> [(Vec3, float, Vec3)]
+    m = mb.mesh ?? CollisionMesh()
+    inv = mb.rot.conjugate()
+    corners: [Vec3] = []
+    each w in world_corners
+        corners.push(inv.rotate(w - mb.pos))
     end
     lo = corners[0]
     hi = corners[0]
@@ -830,14 +1025,12 @@ task _box_mesh(bx: Body, mb: Body) -> [(Vec3, float, Vec3)]
         hi = Vec3(max(hi.x, c.x), max(hi.y, c.y), max(hi.z, c.z))
     end
     box = AABB(lo, hi)
-    reach = 2.0 * min(bx.half.x, min(bx.half.y, bx.half.z))
-    centre = inv.rotate(bx.pos - mb.pos)
+    centre = inv.rotate(world_centre - mb.pos)
     out: [(Vec3, float, Vec3)] = []
     loop t from 0 until m._boxes.len
         when not m._boxes[t].overlaps(box) => skip
         a = m._a(t)
         n = m._normals[t]
-        -- the box's centre must be in front: a box behind a triangle passes
         when n.dot(centre - a) < 0.0 => skip
         each c in corners
             sd = n.dot(c - a)
@@ -849,6 +1042,271 @@ task _box_mesh(bx: Body, mb: Body) -> [(Vec3, float, Vec3)]
         end
     end
     give out
+end
+
+-- A box or hull body in world space, for the separating-axis test.
+object _WH
+    verts: [Vec3] = []
+    faces: [[int]] = []
+    normals: [Vec3] = []
+    dists: [float] = []
+    edges: [(int, int)] = []
+    centre: Vec3 = Vec3(0.0, 0.0, 0.0)
+end
+
+fixed _BOX_FACES = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+
+task _world_hull(b: Body) -> _WH
+    w = _WH(centre: b.pos)
+    w.verts = _corners(b)
+    h = b.hull
+    when h != empty
+        w.faces = h.faces
+        w.edges = h.edges
+        loop i from 0 until h.faces.len
+            n = b.rot.rotate(h.normals[i])
+            w.normals.push(n)
+            w.dists.push(h.dists[i] + n.dot(b.pos))
+        end
+        give w
+    end
+    -- the corners of _corners come in the order x, y, z = -+ (bit 2: x, bit 1: y, bit 0: z)
+    w.faces = _BOX_FACES
+    each f in _BOX_FACES
+        n = (w.verts[f[1]] - w.verts[f[0]]).cross(w.verts[f[2]] - w.verts[f[0]]).normalized()
+        w.normals.push(n)
+        w.dists.push(n.dot(w.verts[f[0]]))
+    end
+    each f in _BOX_FACES
+        loop i from 0 until 4
+            a = f[i]
+            c = f[(i + 1) % 4]
+            when a < c => w.edges.push((a, c))
+        end
+    end
+    give w
+end
+
+-- The deepest face of `a` against `b`: (face, separation); a positive separation means
+-- the shapes are apart along that face's normal.
+task _face_sep(a: _WH, b: _WH) -> (int, float)
+    best = -1
+    bs = -1.0e30
+    loop i from 0 until a.faces.len
+        n = a.normals[i]
+        low = 1.0e30
+        each v in b.verts
+            low = min(low, n.dot(v))
+        end
+        sep = low - a.dists[i]
+        when sep > bs
+            bs = sep
+            best = i
+        end
+    end
+    give (best, bs)
+end
+
+-- Two convex shapes (boxes and hulls) by separating axes: the face normals of both and the
+-- cross products of their edges. Touching along a face, the other shape's most opposed
+-- face is clipped against the sides of that face (up to four points); along two edges,
+-- one point. Normals from a into b.
+task _hull_hull(a: _WH, b: _WH) -> [(Vec3, float, Vec3)]
+    out: [(Vec3, float, Vec3)] = []
+    fa = _face_sep(a, b)
+    when fa.1 > 0.0 => give out
+    fb = _face_sep(b, a)
+    when fb.1 > 0.0 => give out
+    eb = -1.0e30
+    en = Vec3(0.0, 1.0, 0.0)
+    ea_i = -1
+    eb_i = -1
+    d_ab = b.centre - a.centre
+    loop i from 0 until a.edges.len
+        a0 = a.verts[a.edges[i].0]
+        da = a.verts[a.edges[i].1] - a0
+        loop j from 0 until b.edges.len
+            b0 = b.verts[b.edges[j].0]
+            axis = da.cross(b.verts[b.edges[j].1] - b0)
+            l2 = axis.length_sq()
+            when l2 < 0.000001 * da.length_sq() => skip
+            axis = axis / sqrt(l2)
+            when axis.dot(d_ab) < 0.0 => axis = axis.neg()
+            hi_a = -1.0e30
+            each v in a.verts
+                hi_a = max(hi_a, axis.dot(v))
+            end
+            lo_b = 1.0e30
+            each v in b.verts
+                lo_b = min(lo_b, axis.dot(v))
+            end
+            sep = lo_b - hi_a
+            when sep > 0.0 => give out
+            when sep > eb
+                eb = sep
+                en = axis
+                ea_i = i
+                eb_i = j
+            end
+        end
+    end
+    -- faces are preferred unless an edge pair is clearly shallower
+    face_best = max(fa.1, fb.1)
+    when ea_i >= 0 and eb > face_best + 0.01
+        e1 = a.edges[ea_i]
+        e2 = b.edges[eb_i]
+        near = _seg_seg(a.verts[e1.0], a.verts[e1.1], b.verts[e2.0], b.verts[e2.1])
+        out.push((en, -eb, (near.0 + near.1) * 0.5))
+        give out
+    end
+    rw = a
+    iw = b
+    rf = fa.0
+    flip = false
+    when fb.1 > fa.1 + 0.001
+        rw = b
+        iw = a
+        rf = fb.0
+        flip = true
+    end
+    n = rw.normals[rf]
+    -- the incident face: the one of the other shape most opposed to n
+    best = 0
+    bd = 1.0e30
+    loop i from 0 until iw.faces.len
+        d = iw.normals[i].dot(n)
+        when d < bd
+            bd = d
+            best = i
+        end
+    end
+    poly: [Vec3] = []
+    each k in iw.faces[best]
+        poly.push(iw.verts[k])
+    end
+    face = rw.faces[rf]
+    loop i from 0 until face.len
+        p = rw.verts[face[i]]
+        q = rw.verts[face[(i + 1) % face.len]]
+        side = (q - p).cross(n)
+        sl = side.length()
+        when sl <= 0.0 => skip
+        side = side / sl
+        poly = _clip(poly, side, side.dot(p))
+    end
+    pts: [(Vec3, float)] = []
+    each x in poly
+        sep = n.dot(x) - rw.dists[rf]
+        when sep < 0.0
+            pts.push((x + n * (-sep * 0.5), -sep))
+        end
+    end
+    -- n points out of the reference shape: from a into b when that is a
+    normal = when flip => n.neg() otherwise n
+    each pd in _four(pts)
+        out.push((normal, pd.1, pd.0))
+    end
+    give out
+end
+
+-- The point of face i of hull w nearest to p.
+task _face_point(w: _WH, i: int, p: Vec3) -> Vec3
+    f = w.faces[i]
+    best = w.verts[f[0]]
+    bd = 1.0e30
+    loop k from 1 until f.len - 1
+        q = _tri_point(w.verts[f[0]], w.verts[f[k]], w.verts[f[k + 1]], p)
+        d = (q - p).length_sq()
+        when d < bd
+            bd = d
+            best = q
+        end
+    end
+    give best
+end
+
+-- A ball (centre p, radius r) against a hull in world space; normal from the ball into it.
+task _ball_hull(p: Vec3, r: float, w: _WH, out: [(Vec3, float, Vec3)])
+    deepest = -1.0e30
+    df = 0
+    loop i from 0 until w.faces.len
+        sep = w.normals[i].dot(p) - w.dists[i]
+        when sep > r => give
+        when sep > deepest
+            deepest = sep
+            df = i
+        end
+    end
+    when deepest <= 0.0
+        -- the centre is inside: out through the nearest face
+        n = w.normals[df]
+        depth = r - deepest
+        out.push((n.neg(), depth, p - n * (r - depth * 0.5)))
+        give
+    end
+    best = p
+    bd = 1.0e30
+    loop i from 0 until w.faces.len
+        when w.normals[i].dot(p) - w.dists[i] <= 0.0 => skip
+        q = _face_point(w, i, p)
+        d = (q - p).length_sq()
+        when d < bd
+            bd = d
+            best = q
+        end
+    end
+    when bd >= r * r => give
+    l = sqrt(bd)
+    dir = when l > 0.000001 => (best - p) / l otherwise w.normals[df].neg()
+    depth = r - l
+    out.push((dir, depth, best + dir * (depth * 0.5)))
+end
+
+-- A sphere or capsule against a hull body; normals from the round body into the hull. A
+-- capsule is tested at its ends and at its point nearest the hull's centre.
+task _round_hull(s: Body, hb: Body) -> [(Vec3, float, Vec3)]
+    w = _world_hull(hb)
+    out: [(Vec3, float, Vec3)] = []
+    ends = s.segment()
+    when not s.capsule
+        _ball_hull(ends.0, s.radius, w, out)
+        give out
+    end
+    mid = _seg_point(ends.0, ends.1, hb.pos)
+    _ball_hull(ends.0, s.radius, w, out)
+    _ball_hull(ends.1, s.radius, w, out)
+    when (mid - ends.0).length_sq() > 0.0001 and (mid - ends.1).length_sq() > 0.0001
+        _ball_hull(mid, s.radius, w, out)
+    end
+    give out
+end
+
+-- A ray against a hull body (its faces grown by `grow`): the distance where it enters, or
+-- nothing (also when it starts inside).
+task _ray_hull(ray: Ray, hb: Body, grow: float) -> float?
+    w = _world_hull(hb)
+    tmin = 0.0
+    tmax = 1.0e30
+    inside = true
+    loop i from 0 until w.faces.len
+        n = w.normals[i]
+        dist = w.dists[i] + grow - n.dot(ray.origin)
+        denom = n.dot(ray.dir)
+        when dist < 0.0 => inside = false
+        when denom == 0.0
+            when dist < 0.0 => give empty
+            skip
+        end
+        t = dist / denom
+        when denom < 0.0
+            tmin = max(tmin, t)
+        otherwise
+            tmax = min(tmax, t)
+        end
+        when tmin > tmax => give empty
+    end
+    when inside => give empty
+    give tmin
 end
 
 -- A ray against a mesh body: the nearest triangle hit from its front, or nothing.
@@ -1591,7 +2049,7 @@ object PhysicsWorld
     -- rolling_friction * (normal impulse) * radius of angular impulse; friction at the
     -- contact then slows its rolling too, so balls come to rest (and sleep).
     task _roll_resist(b: Body, jn: float)
-        when b.box or b.inv_mass() == 0.0 or b.rolling_friction <= 0.0
+        when b.box or b.hull != empty or b.inv_mass() == 0.0 or b.rolling_friction <= 0.0
             give
         end
         w = b.ang_vel.length()
@@ -1713,6 +2171,8 @@ object PhysicsWorld
             d: float? = empty
             when o.mesh != empty
                 d = _sweep_mesh(b.pos, dir, r, o)
+            otherwise when o.hull != empty
+                d = _ray_hull(ray, o, r)
             otherwise when o.box
                 inv = o.rot.conjugate()
                 lp = inv.rotate(b.pos - o.pos)
@@ -1755,6 +2215,8 @@ object PhysicsWorld
             d: float? = empty
             when b.mesh != empty
                 d = _ray_mesh(ray, b)
+            otherwise when b.hull != empty
+                d = _ray_hull(ray, b, 0.0)
             otherwise when b.box
                 -- in the box's own space it is an axis-aligned box
                 inv = b.rot.conjugate()
@@ -1973,6 +2435,22 @@ object Character
                 end
             end
             give b.rot.rotate(best)
+        end
+        when b.hull != empty
+            -- the most upward face the point is on, else the face it is farthest out of
+            w = _world_hull(b)
+            best = Vec3(0.0, -2.0, 0.0)
+            far = -1.0e30
+            fn = Vec3(0.0, 1.0, 0.0)
+            loop i from 0 until w.faces.len
+                sep = w.normals[i].dot(point) - w.dists[i]
+                when abs(sep) < 0.01 and w.normals[i].y > best.y => best = w.normals[i]
+                when sep > far
+                    far = sep
+                    fn = w.normals[i]
+                end
+            end
+            give when best.y > -2.0 => best otherwise fn
         end
         when not b.box
             ends = b.segment()

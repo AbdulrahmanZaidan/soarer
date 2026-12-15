@@ -356,7 +356,46 @@ anyway, so its peak memory does not grow: it measured the same for `trees`, `rec
 
 C took about 333 ms for `trees` in the same session: Soarer is now faster there.
 
+### `push` in place (compiler)
+
+`xs.push(v)` called `soar_list_push`, which copies the item with a `memcpy` whose size it
+reads from the list. Now the compiler stores the item itself when the list has room, and
+only a full list calls the runtime (which grows it):
+
+```
+len < cap:  data[len] = v; len += 1
+otherwise:  soar_list_push(xs, &v)
+```
+
+| Apple M4, median of 15, interleaved | Before | After |
+|---|---|---|
+| ecs_world | 46.4 ms | 44.0 ms |
+| sort | 52.1 ms | 50.2 ms |
+| records | 165.0 ms | 159.3 ms |
+| entities | 48.6 ms | 47.4 ms |
+| strings_maps | 60.8 ms | 59.6 ms |
+| sieve | 41.4 ms | 40.5 ms |
+| trees | 260.5 ms | 260.5 ms |
+
+Outputs are byte-identical. The compiler grew from 1,715,448 to 1,747,736 bytes (1.9%).
+
 ## Tried and not kept
+
+### A fixed-size copy in `soar_list_push` (runtime)
+
+Before `push` was compiled in place, the runtime's push and pop got a `switch` on the item
+size, so that 8- and 16-byte items were copied with a load and a store instead of a call
+to `memmove`. The six benchmarks it should help changed by less than the noise (for
+example `ecs_world` 42.0 to 41.7 ms, `entities` 49.9 to 51.2 ms); not kept.
+
+### Cycle collection
+
+Reference cycles are not collected; programs break them with `Weak`, a debug build's
+leak check names the types of the objects in a cycle, and the compiler warns about
+fields that point back to their owner. A collector (trial deletion) would need a
+function per type that visits its references, in both compilers, and a record of every
+object whose count is lowered but not to zero, including where the compiler lowers counts
+inline. That costs every program, not only those with cycles; not done.
 
 ### Telling LLVM that object pointers can be read early
 

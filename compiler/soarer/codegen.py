@@ -5413,8 +5413,29 @@ class CodeGen:
             self.list_type()
             if name == "push":
                 v = self.gen_expr(args[0])
+                # with room in the list the item is stored in place; only a full list calls
+                # the runtime, which grows it
+                lenp = self.gep("%SoarList", l, 0, 2)
+                n = self.load("i64", lenp)
+                cap = self.load("i64", self.gep("%SoarList", l, 0, 3))
+                full = self.tmp()
+                self.emit(f"{full} = icmp sge i64 {n}, {cap}")
+                grow, room = self.label("pgrow"), self.label("proom")
+                done = self.label("pdone")
+                self.emit(f"br i1 {full}, label %{grow}, label %{room}, !prof !{self.weights()}")
+                self.f.term = True
+                self.block(grow)
                 p = self.spill(et, v)
                 self.rt("soar_list_push", "void", ["ptr", "ptr"], [l, p])
+                self.br(done)
+                self.block(room)
+                data = self.load("ptr", self.gep("%SoarList", l, 0, 5))
+                self.store(elt, v, self.gep(elt, data, f"i64 {n}"))
+                n1 = self.tmp()
+                self.emit(f"{n1} = add nuw nsw i64 {n}, 1")
+                self.store("i64", n1, lenp)
+                self.br(done)
+                self.block(done)
                 return None
             if name == "pop":
                 out = self.alloca(elt)

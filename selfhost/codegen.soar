@@ -5001,6 +5001,8 @@ object CodeGen
 
     -- ============================================================ text
     task to_str(e: CNode) -> str
+        -- str of a string is the string itself: no copy
+        when resolve(ty(e)) == STR => give gen_expr(e)
         sb = build_string([e])
         give rt("soar_sb_finish", "ptr", ["ptr"], [sb])
     end

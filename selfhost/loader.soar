@@ -62,6 +62,8 @@ task norm_path(path: str) -> str
         end
         parts.push(p)
     end
+    -- on Windows the root is a drive (C:/), which stays the first part
+    when path.len >= 3 and path[1] == 58 and path[2] == 47 => give join(parts, "/")
     give "/" + join(parts, "/")
 end
 

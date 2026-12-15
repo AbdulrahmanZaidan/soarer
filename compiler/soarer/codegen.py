@@ -5009,6 +5009,9 @@ class CodeGen:
 
     # ---------------------------------------------------------------- to-string
     def to_str(self, e):
+        # str of a string is the string itself: no copy
+        if resolve(self.ty(e)) is STR:
+            return self.gen_expr(e)
         sb = self.build_string([e])
         return self.rt("soar_sb_finish", "ptr", ["ptr"], [sb])
 

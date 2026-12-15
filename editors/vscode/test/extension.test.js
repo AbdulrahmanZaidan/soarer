@@ -12,7 +12,8 @@ const Module = require("module");
 const assert = require("assert");
 
 const ROOT = path.resolve(__dirname, "..", "..", "..");
-const SERVER = path.join(ROOT, "bin", "soarer-lsp");
+// bin/soarer-lsp is a shell script; on Windows the extension runs soarer.exe with `lsp`
+const SERVER = process.platform === "win32" ? path.join(ROOT, "build", "soarer.exe") : path.join(ROOT, "bin", "soarer-lsp");
 
 // ------------------------------------------------------------------ fake vscode API
 const emitters = {};

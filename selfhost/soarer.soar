@@ -475,12 +475,18 @@ task link_flags(libs: [str], os: str) -> [str]
             out.push("-lopengl32")
             skip
         end
+        when os == "windows" and (lib == "SDL2" or lib == "SDL3")
+            d = sdl_lib_dir(lib)
+            when d != "" => out.push("-L" + d)
+            out.push("-l" + lib)
+            skip
+        end
         match lib
             "c" => skip_nothing()
             "m" => out.push("-lm")
             "pthread" => out.push("-lpthread")
-            "SDL2" => push_all(out, ["-L/opt/homebrew/lib", "-lSDL2"])
-            "SDL3" => push_all(out, ["-L/opt/homebrew/lib", "-lSDL3"])
+            "SDL2" => push_all(out, ["-L/opt/homebrew/lib", "-L/usr/local/lib", "-lSDL2"])
+            "SDL3" => push_all(out, ["-L/opt/homebrew/lib", "-L/usr/local/lib", "-lSDL3"])
             "OpenGL" => push_all(out, when os == "macos" => ["-framework", "OpenGL"] otherwise ["-lGL"])
             default =>
                 when lib.startsWith("framework:")
@@ -495,6 +501,37 @@ task link_flags(libs: [str], os: str) -> [str]
         end
     end
     give out
+end
+
+-- Windows: the folder with SDL2.lib and SDL2.dll, from SDL2_DIR (SDL3_DIR), the unpacked
+-- "SDL2-devel-VC" archive of SDL's releases ("" if not set)
+task sdl_lib_dir(lib: str) -> str
+    root = env(lib + "_DIR") ?? ""
+    when root == "" => give ""
+    root = root.replace("\\", "/")
+    each sub in ["lib/x64", "lib", ""]
+        d = when sub == "" => root otherwise path_join(root, sub)
+        when exists(path_join(d, lib + ".lib")) => give d
+    end
+    give root
+end
+
+-- Windows: copies SDL2.dll next to a program that uses SDL, so it starts from anywhere
+task copy_sdl_dlls(libs: [str], output: str)
+    each lib in libs
+        when lib != "SDL2" and lib != "SDL3" => skip
+        d = sdl_lib_dir(lib)
+        when d == "" => skip
+        src = path_join(d, lib + ".dll")
+        dst = path_join(dir_of(output), lib + ".dll")
+        when exists(src) and not exists(dst)
+            attempt
+                write_file(dst, read_file(src))
+            recover
+                skip_nothing()
+            end
+        end
+    end
 end
 
 task push_all(xs: [str], ys: [str])
@@ -629,6 +666,7 @@ task build(home: Home, path: str, output: str, debug: bool, o: Options, extra: [
         when f != ll or not o.keep_ir => remove_quietly(f)
     end
     when res.status != 0 => fail link_error_message(res.text, ch.foreign_libs)
+    when target_os(o) == "windows" => copy_sdl_dlls(ch.foreign_libs, output)
 end
 
 -- debug builds whose IR is at least this big are compiled in parts at the same time
@@ -994,7 +1032,10 @@ task cmd_build(home: Home, o: Options) -> int
         when not o.quiet => process.eprint("built $out (freestanding object, ${fixed2(clock() - t0)}s)\n")
         give 0
     end
-    out = when o.output != "" => o.output otherwise exe_name(default_output(f), o)
+    -- on Windows "-o name" gives name.exe, as clang does
+    out = when o.output == "" => exe_name(default_output(f), o)
+        otherwise when not last_part(o.output).contains(".") => exe_name(o.output, o)
+        otherwise o.output
     extra: [str] = []
     when o.g => extra.push("-g")
     build(home, f, out, not o.release, o, extra)

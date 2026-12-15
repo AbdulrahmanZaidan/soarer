@@ -170,8 +170,12 @@ class SoarerExtension {
 
   startServer() {
     const cfg = vscode.workspace.getConfiguration("soarer");
-    const cmd = cfg.get("serverPath") || "soarer-lsp";
-    const client = new LspClient(cmd, [], (t) => this.log(t));
+    // The server is `soarer lsp`. Unix installs also have a `soarer-lsp` script; on Windows
+    // (where a .cmd script cannot be started without a shell) run soarer.exe itself.
+    let cmd = cfg.get("serverPath") || (process.platform === "win32" ? "soarer" : "soarer-lsp");
+    let args = [];
+    if (/(^|[\\/])soarer(\.exe)?$/i.test(cmd)) args = ["lsp"];
+    const client = new LspClient(cmd, args, (t) => this.log(t));
     this.client = client;
     client.onNotification("textDocument/publishDiagnostics", (p) => {
       const uri = vscode.Uri.parse(p.uri);

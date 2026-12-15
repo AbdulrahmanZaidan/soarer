@@ -18,6 +18,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOARER = os.path.join(ROOT, "bin", "soarer")
+if os.name == "nt":  # bin/soarer is a shell script; on Windows run the compiler itself
+    SOARER = os.path.join(ROOT, "build", "soarer.exe")
 ALPHABET = ["a", "b", "A", "z", ",", ", ", " ", "\t", "\n", "é", "ö", "€", "😀", "ab", "--", "\"", "\\", "x"]
 
 

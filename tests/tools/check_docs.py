@@ -11,6 +11,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOARER = os.path.join(ROOT, "bin", "soarer")
+if os.name == "nt":  # bin/soarer is a shell script; on Windows run the compiler itself
+    SOARER = os.path.join(ROOT, "build", "soarer.exe")
 files = [os.path.join(ROOT, "README.md")] + sorted(
     os.path.join(ROOT, "docs", f) for f in os.listdir(os.path.join(ROOT, "docs")) if f.endswith(".md"))
 bad = 0

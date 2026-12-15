@@ -1,6 +1,9 @@
 import json, subprocess, sys, os
 root = sys.argv[1]
-p = subprocess.Popen([os.path.join(root, "bin", "soarer-lsp")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+cmd = [os.path.join(root, "bin", "soarer-lsp")]
+if os.name == "nt":  # bin/soarer-lsp is a shell script; on Windows run the compiler itself
+    cmd = [os.path.join(root, "build", "soarer.exe"), "lsp"]
+p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 def send(m):
     d = json.dumps(m).encode(); p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(d) + d); p.stdin.flush()
 def recv():

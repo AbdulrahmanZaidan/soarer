@@ -22,6 +22,8 @@ from fractions import Fraction
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOARER = os.path.join(ROOT, "bin", "soarer")
+if os.name == "nt":  # bin/soarer is a shell script; on Windows run the compiler itself
+    SOARER = os.path.join(ROOT, "build", "soarer.exe")
 I64_MIN, I64_MAX = -(1 << 63), (1 << 63) - 1
 
 

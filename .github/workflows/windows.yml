@@ -27,6 +27,13 @@ jobs:
         run: bin/soarer test
       - name: Test suite (release builds)
         run: bin/soarer test --release
+      - name: SDL2 (the development archive for Visual C++)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sdl2.zip" https://github.com/libsdl-org/SDL/releases/download/release-2.30.10/SDL2-devel-2.30.10-VC.zip
+          (cd "$RUNNER_TEMP" && powershell -NoProfile -Command "Expand-Archive -Path sdl2.zip -DestinationPath .")
+          echo "SDL2_DIR=$(cygpath -w "$RUNNER_TEMP/SDL2-2.30.10")" >> "$GITHUB_ENV"
+      - name: Toolchain tests (formatter, language server, packages, demos with SDL2, self-hosting)
+        run: SOARER_SKIP_GPU=1 tests/tools/run_tools_tests.sh
       - name: Stress tests
         run: python tests/fuzz/stress.py
       - name: Pack and try the archive

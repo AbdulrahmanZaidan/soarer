@@ -7,6 +7,17 @@ SOARER="$ROOT/bin/soarer"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass() { echo "ok   $1"; }
+WINDOWS=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
+# python3 is called python on Windows
+PY=python3
+"$PY" -c "" >/dev/null 2>&1 || PY=python
+NM=nm
+command -v nm >/dev/null 2>&1 || NM=llvm-nm
+CC="${CC:-cc}"
+command -v "$CC" >/dev/null 2>&1 || CC=clang
+RTLIBS="-lpthread -lm"
+[ -n "$WINDOWS" ] && RTLIBS="-lws2_32 -ldbghelp -lshell32 -fuse-ld=lld"
 # `timeout` is not on every macOS (GitHub's runners lack it): fall back to gtimeout, then perl
 limit() {
   secs="$1"; shift
@@ -24,17 +35,17 @@ diff -u "$ROOT/tests/tools/format_expected.soar" "$TMP/f.soar"
 pass "format"
 
 # language server over stdio
-python3 "$ROOT/tests/tools/lsp_smoke.py" "$ROOT" > "$TMP/lsp.txt"
+"$PY" "$ROOT/tests/tools/lsp_smoke.py" "$ROOT" > "$TMP/lsp.txt"
 grep -q "unknown name \`scoer\`" "$TMP/lsp.txt"
 grep -q "task double(x: int) -> int" "$TMP/lsp.txt"
 grep -q "member completion: \['push'" "$TMP/lsp.txt"
 pass "lsp"
 if [ -x "$ROOT/build/soarer" ]; then
-  pass "lsp stability ($(python3 "$ROOT/tests/tools/lsp_stress.py" "$ROOT" 200 | sed 's/^lsp stress: //'))"
+  pass "lsp stability ($("$PY" "$ROOT/tests/tools/lsp_stress.py" "$ROOT" 200 | sed 's/^lsp stress: //'))"
 fi
 
 # VS Code extension: end-to-end against the real soarer-lsp (needs node), and packaging
-python3 "$ROOT/tools/package_vscode.py" --check --out "$TMP" > /dev/null
+"$PY" "$ROOT/tools/package_vscode.py" --check --out "$TMP" > /dev/null
 if command -v node >/dev/null && node --version >/dev/null 2>&1; then
   node "$ROOT/editors/vscode/test/extension.test.js" > "$TMP/vscode.txt" 2>&1 || { cat "$TMP/vscode.txt"; exit 1; }
   pass "vscode extension"
@@ -89,7 +100,7 @@ level = 3
 show play(level)
 SOAR
 "$SOARER" build -g -q "$TMP/vars.soar" -o "$TMP/vars"
-if command -v lldb >/dev/null; then
+if command -v lldb >/dev/null && [ -z "$WINDOWS" ]; then
   limit 120 lldb --batch -o "image lookup -v -r -n ^play" -o "target variable level" "$TMP/vars" > "$TMP/lldb.txt" 2>&1 || true
   for v in 'name = "rounds", type = "int"' 'name = "h", type = "Hero \*"' 'name = "label", type = "str \*"' \
            'name = "best", type = "int?"' '(long) level'; do
@@ -103,8 +114,8 @@ pass "debug info"
 
 # freestanding: an object with no undefined symbols, linked into a C host
 "$SOARER" build --freestanding -q "$ROOT/examples/freestanding/kernel.soar" -o "$TMP/kernel.o"
-[ -z "$(nm -u "$TMP/kernel.o")" ]
-cc "$ROOT/examples/freestanding/host.c" "$TMP/kernel.o" -o "$TMP/host"
+[ -z "$("$NM" -u "$TMP/kernel.o")" ]
+"$CC" "$ROOT/examples/freestanding/host.c" "$TMP/kernel.o" -o "$TMP/host"
 "$TMP/host" > "$TMP/host.txt"
 grep -q "bounced=2  x: 15 1002 -4" "$TMP/host.txt"
 grep -q "= 51440 (expected 51440)" "$TMP/host.txt"
@@ -136,11 +147,11 @@ grep -q "2  Node" "$TMP/cycle.txt"
 pass "memory (leak check, cycles)"
 
 # fuzzers and stress tests, a short pass (tests/fuzz/run_fuzz.sh --long for more)
-python3 "$ROOT/tests/fuzz/fuzz_frontend.py" --cases 600 --seed 11 --ir 4 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
-python3 "$ROOT/tests/fuzz/fuzz_arith.py" --programs 4 --exprs 40 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
-python3 "$ROOT/tests/fuzz/fuzz_strings.py" --programs 2 --ops 100 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
-python3 "$ROOT/tests/fuzz/fuzz_json.py" --docs 150 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
-python3 "$ROOT/tests/fuzz/stress.py" > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+"$PY" "$ROOT/tests/fuzz/fuzz_frontend.py" --cases 600 --seed 11 --ir 4 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+"$PY" "$ROOT/tests/fuzz/fuzz_arith.py" --programs 4 --exprs 40 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+"$PY" "$ROOT/tests/fuzz/fuzz_strings.py" --programs 2 --ops 100 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+"$PY" "$ROOT/tests/fuzz/fuzz_json.py" --docs 150 --seed 11 > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
+"$PY" "$ROOT/tests/fuzz/stress.py" > "$TMP/fuzz.txt" 2>&1 || { cat "$TMP/fuzz.txt"; exit 1; }
 pass "fuzz and stress (short pass)"
 
 # headless demos (SDL dummy video driver + software renderer)
@@ -156,12 +167,11 @@ for mode in "" --release; do
 done
 pass "allocators"
 # the runtime's number sort against qsort, sanitized when the C compiler can
-CC="${CC:-cc}"
 RT="$ROOT/runtime"
 if ! "$CC" -O1 -g -fsanitize=address,undefined -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" \
-     "$RT/soar_sys.c" "$RT/soar_net.c" -o "$TMP/sort_check" -lpthread -lm 2>/dev/null; then
+     "$RT/soar_sys.c" "$RT/soar_net.c" -o "$TMP/sort_check" $RTLIBS 2>/dev/null; then
   "$CC" -O2 -I"$RT" "$ROOT/tests/runtime/sort_check.c" "$RT/soar_rt.c" "$RT/soar_sys.c" "$RT/soar_net.c" \
-    -o "$TMP/sort_check" -lpthread -lm
+    -o "$TMP/sort_check" $RTLIBS
 fi
 "$TMP/sort_check" | grep -q "^ok "
 pass "runtime sort"
@@ -174,26 +184,26 @@ if [ -z "$SOARER_SKIP_GPU" ]; then
   pass "gpu interop"
 fi
 # self-hosting: the lexer written in Soarer matches the Python lexer token for token
-python3 "$ROOT/tests/selfhost/check_lexer.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+"$PY" "$ROOT/tests/selfhost/check_lexer.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost lexer ($(tail -1 "$TMP/selfhost.txt" | sed 's/^lexer: //'))"
-python3 "$ROOT/tests/selfhost/check_parser.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+"$PY" "$ROOT/tests/selfhost/check_parser.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost parser ($(tail -1 "$TMP/selfhost.txt" | sed 's/^parser: //'))"
-python3 "$ROOT/tests/selfhost/check_checker.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+"$PY" "$ROOT/tests/selfhost/check_checker.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost checker ($(tail -1 "$TMP/selfhost.txt" | sed 's/^checker: //'))"
 for mode in "" --nodebug --dwarf --freestanding; do
-  python3 "$ROOT/tests/selfhost/check_codegen.py" --strict $mode > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+  "$PY" "$ROOT/tests/selfhost/check_codegen.py" --strict $mode > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
   pass "selfhost codegen ${mode:-(debug)} ($(tail -1 "$TMP/selfhost.txt" | sed 's/^codegen: //'))"
 done
-python3 "$ROOT/tests/selfhost/check_project.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+"$PY" "$ROOT/tests/selfhost/check_project.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost projects ($(tail -1 "$TMP/selfhost.txt" | sed 's/^project: //'))"
-python3 "$ROOT/tests/selfhost/check_native.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
+"$PY" "$ROOT/tests/selfhost/check_native.py" > "$TMP/selfhost.txt" || { cat "$TMP/selfhost.txt"; exit 1; }
 pass "selfhost compiler ($(tail -2 "$TMP/selfhost.txt" | tr '\n' ' ' | sed 's/native: //'))"
-out=$(python3 "$ROOT/tests/selfhost/check_format.py")
+out=$("$PY" "$ROOT/tests/selfhost/check_format.py")
 pass "selfhost format, lint, docs and repl ($out)"
-python3 "$ROOT/tests/selfhost/check_lsp.py" "$ROOT" --limit 25 --points 10 > "$TMP/lsp_cmp.txt" || { cat "$TMP/lsp_cmp.txt"; exit 1; }
+"$PY" "$ROOT/tests/selfhost/check_lsp.py" "$ROOT" --limit 25 --points 10 > "$TMP/lsp_cmp.txt" || { cat "$TMP/lsp_cmp.txt"; exit 1; }
 pass "selfhost language server ($(grep -c 'alike' "$TMP/lsp_cmp.txt") request kinds alike on $(tail -1 "$TMP/lsp_cmp.txt" | cut -d';' -f1))"
 # documentation: every example compiles and runs; the website builds
-python3 "$ROOT/tests/tools/check_docs.py" >/dev/null
-python3 "$ROOT/website/build.py" >/dev/null
+"$PY" "$ROOT/tests/tools/check_docs.py" >/dev/null
+"$PY" "$ROOT/website/build.py" >/dev/null
 pass "docs and website"
 echo "all tool tests passed"
